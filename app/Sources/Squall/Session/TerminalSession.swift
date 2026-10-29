@@ -109,6 +109,23 @@ actor TerminalSession: Identifiable {
         var res = sc_session_resize(handle, cols, rows)
         try scCheck(&res)
     }
+    /// host key 确认回流
+    func confirmHostKey(accept: Bool, writeKnownHosts: Bool) throws {
+        guard let h = handle else { return }
+        var res = sc_session_confirm_host_key(h, accept, writeKnownHosts)
+        try scCheck(&res)
+    }
+
+    /// 键盘交互（2FA）应答回流
+    func answer(_ responses: [String]) throws {
+        guard let h = handle else { return }
+        let data = try JSONEncoder().encode(responses)
+        let text = String(data: data, encoding: .utf8) ?? "[]"
+        var res = text.withCString { ptr in
+            sc_session_answer(h, ptr)
+        }
+        try scCheck(&res)
+    }
 
     /// 关闭会话（幂等）；返回后回调静默
     func close() {

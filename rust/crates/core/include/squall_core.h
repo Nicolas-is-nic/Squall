@@ -35,17 +35,13 @@ sc_handle sc_session_new(const char *cfg_json, sc_result *result);
 void sc_session_close(sc_handle handle);
 void sc_set_data_cb(sc_handle handle, sc_data_cb cb, void *user);
 void sc_set_event_cb(sc_handle handle, sc_event_cb cb, void *user);
-/* 会话生命周期 */
-sc_handle sc_session_new(const char *cfg_json, sc_result *result);
-void sc_session_close(sc_handle handle);
-void sc_set_data_cb(sc_handle handle, sc_data_cb cb, void *user);
-void sc_set_event_cb(sc_handle handle, sc_event_cb cb, void *user);
 sc_result sc_session_write(sc_handle handle, const uint8_t *buf, size_t len);
 sc_result sc_session_resize(sc_handle handle, uint16_t cols, uint16_t rows);
 
 /* 交互决策回流（host key 确认 / 2FA 键盘交互应答） */
 sc_result sc_session_confirm_host_key(sc_handle handle, bool accept, bool write_known_hosts);
 sc_result sc_session_answer(sc_handle handle, const char *responses_json);
+
 /* 内存回收 */
 void sc_result_free(sc_result *result);
 

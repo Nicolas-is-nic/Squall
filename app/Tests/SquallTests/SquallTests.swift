@@ -61,4 +61,11 @@ final class TerminalSessionE2ETests: XCTestCase {
         closedEvent.fulfill()
         await fulfillment(of: [closedEvent], timeout: 1)
     }
+    func testssh配置编码形状匹配rust契约() throws {
+        let cfg = SessionConfigSwift.ssh(host: "h", port: 2222, username: "u", password: "pw")
+        let data = try JSONEncoder().encode(cfg)
+        let json = String(data: data, encoding: .utf8) ?? ""
+        XCTAssertTrue(json.contains(#""Password":{"password":"pw"}"#), "外部标签形态：\(json)")
+        XCTAssertTrue(json.contains(#""ssh_ready_timeout""#), "超时字段：\(json)")
+    }
 }
