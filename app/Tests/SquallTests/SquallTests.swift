@@ -68,4 +68,38 @@ final class TerminalSessionE2ETests: XCTestCase {
         XCTAssertTrue(json.contains(#""Password":{"password":"pw"}"#), "外部标签形态：\(json)")
         XCTAssertTrue(json.contains(#""ssh_ready_timeout""#), "超时字段：\(json)")
     }
+
+    func test快速连接解析() {
+        XCTAssertEqual(QuickConnectParser.parse("host"), .init(host: "host", port: nil, username: nil))
+        XCTAssertEqual(QuickConnectParser.parse("root@1.2.3.4"), .init(host: "1.2.3.4", port: nil, username: "root"))
+        XCTAssertEqual(QuickConnectParser.parse("1.2.3.4:2222"), .init(host: "1.2.3.4", port: 2222, username: nil))
+        XCTAssertEqual(QuickConnectParser.parse("u@h:22"), .init(host: "h", port: 22, username: "u"))
+        XCTAssertEqual(QuickConnectParser.parse("ssh://u@h:2200/x"), .init(host: "h", port: 2200, username: "u"))
+        XCTAssertNil(QuickConnectParser.parse("  "))
+        XCTAssertNil(QuickConnectParser.parse("host:notaport"))
+    }
+
+    func testsshconfig解析() {
+        let text = """
+        # 注释
+        Host web1 web2
+          HostName 10.0.0.1
+          User deploy
+          Port 2222
+          IdentityFile ~/.ssh/id_ed25519
+
+        Host db
+          HostName db.internal
+        """
+        let entries = SshConfigParser.parse(text)
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertEqual(entries[0].alias, "web1")
+        XCTAssertEqual(entries[0].effectiveHost, "10.0.0.1")
+        XCTAssertEqual(entries[0].user, "deploy")
+        XCTAssertEqual(entries[0].port, 2222)
+        XCTAssertNotNil(entries[0].identityFile)
+        XCTAssertEqual(entries[1].alias, "web2")
+        XCTAssertEqual(entries[2].effectiveHost, "db.internal")
+        XCTAssertNil(entries[2].port)
+    }
 }
