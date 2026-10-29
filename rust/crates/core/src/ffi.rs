@@ -290,6 +290,42 @@ pub extern "C" fn sc_transfer_cancel(handle: ScHandle, task_id: i64) -> ScResult
     })
 }
 
+/// 建立隧道（M3）：tunnel_json {"kind":"L"|"R"|"D","bind_host","bind_port","dest_host","dest_port"}
+/// 返回隧道号；状态经 tunnel_state 事件送达（active/failed/closed）。
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_tunnel_new(
+    handle: ScHandle,
+    tunnel_json: *const c_char,
+    result: *mut ScResult,
+) -> i64 {
+    let (tunnel_id, res) = guard_opt(|| -> Result<i64, ScError> {
+        if tunnel_json.is_null() || result.is_null() {
+            return Err(ScError::new(codes::INVALID_ARG, "tunnel_json 或 result 为空指针"));
+        }
+        // 安全：tunnel_json 指向调用方持有的 NUL 结尾 JSON 文本，仅在此处读取
+        let text = unsafe { std::ffi::CStr::from_ptr(tunnel_json) }
+            .to_str()
+            .map_err(|_| ScError::new(codes::INVALID_ARG, "tunnel_json 非 UTF-8"))?;
+        let cfg: serde_json::Value = serde_json::from_str(text)
+            .map_err(|e| ScError::new(codes::INVALID_ARG, format!("tunnel_json 解析失败: {e}")))?;
+        let session = session_from(handle)?;
+        let id = crate::tunnel::tunnel_new(session, &cfg)?;
+        Ok(id as i64)
+    });
+    // 安全：result 出参由调用方分配，此处写入
+    unsafe { *result = res };
+    tunnel_id.unwrap_or(0)
+}
+
+/// 关闭隧道（幂等；L/D 停监听，R 撤销服务端转发）
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_tunnel_close(handle: ScHandle, tunnel_id: i64) -> ScResult {
+    guard_result(|| {
+        let session = session_from(handle)?;
+        crate::tunnel::tunnel_close(session, tunnel_id as u64)
+    })
+}
+
 /// 释放 sc_value 的 json 内存（幂等，空指针安全）
 #[unsafe(no_mangle)]
 pub extern "C" fn sc_value_free(value: *mut crate::error::ScValue) {

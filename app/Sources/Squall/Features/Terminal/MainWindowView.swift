@@ -16,6 +16,9 @@ struct MainWindowView: View {
     @StateObject private var transfers = TransferQueue()
     @State private var sftpStores: [UUID: SftpStore] = [:]
     @State private var showSftp = false
+    // 隧道（M3）
+    @StateObject private var tunnelStore = TunnelStore()
+    @State private var showTunnels = false
     /// 「新建主机」入口打开管理器时直接进新建表单
     @State private var managerStartsNew = false
     var body: some View {
@@ -36,6 +39,8 @@ struct MainWindowView: View {
                         sftpAvailable: currentSshSession != nil,
                         sftpActive: showSftp && currentSshSession != nil,
                         onToggleSftp: { showSftp.toggle() },
+                        tunnelAvailable: currentSshSession != nil,
+                        onToggleTunnels: { showTunnels.toggle() },
                         onSelect: { store.selectedTabID = $0 },
                         onClose: { store.close($0) }
                     )
@@ -75,6 +80,17 @@ struct MainWindowView: View {
             }
         }
         .animation(p.menuAnimation, value: showManager)
+        // 隧道面板（M3：遮罩浮层，需选中 SSH 会话）
+        .overlay {
+            if showTunnels, let session = currentSshSession {
+                TunnelPanelView(store: tunnelStore, session: session, onClose: {
+                    showTunnels = false
+                })
+                .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                .zIndex(95)
+            }
+        }
+        .animation(p.menuAnimation, value: showTunnels)
         // 传输浮窗（M2：右下角，活动任务存在时展示）
         .overlay(alignment: .bottomTrailing) {
             if !transfers.activeItems.isEmpty {
@@ -89,11 +105,30 @@ struct MainWindowView: View {
         }
     }
 
+    /// 隧道事件泵登记（会话 id -> pump 任务）
+    @State private var tunnelPumps: Set<UUID> = []
+
+    private func pumpTunnelEvents(for session: TerminalSession) {
+        guard !tunnelPumps.contains(session.id) else { return }
+        tunnelPumps.insert(session.id)
+        let store = tunnelStore
+        Task { @MainActor in
+            let stream = await session.subscribeTunnelEvents()
+            for await event in stream {
+                if event.type == "tunnel_state" {
+                    store.handleEvent(event.payload, session: session)
+                }
+            }
+            store.clearRuns(of: session)
+        }
+    }
+
     /// 当前选中的 SSH 会话（SFTP 面板宿主）
     private var currentSshSession: TerminalSession? {
         guard let id = store.selectedTabID,
               let item = store.tabItems.first(where: { $0.id == id }),
               item.kind == "ssh" else { return nil }
+        pumpTunnelEvents(for: item.session)
         return item.session
     }
 

@@ -8,6 +8,8 @@ struct SshConfigEntry: Identifiable, Equatable {
     var user: String?
     var port: UInt16?
     var identityFile: String?
+    /// ProxyJump 目标（user@host:port 语法；M3）
+    var proxyJump: String?
 
     /// 解析后的实际连接目标
     var effectiveHost: String { hostName ?? alias }
@@ -39,7 +41,7 @@ enum SshConfigParser {
                 current = []
                 let aliases = value.split(separator: " ").map(String.init)
                 for alias in aliases where !alias.contains("*") {
-                    current.append(SshConfigEntry(alias: alias, hostName: nil, user: nil, port: nil, identityFile: nil))
+                    current.append(SshConfigEntry(alias: alias, hostName: nil, user: nil, port: nil, identityFile: nil, proxyJump: nil))
                 }
             case "hostname":
                 applyToBlock(&current) { $0.hostName = value }
@@ -49,6 +51,8 @@ enum SshConfigParser {
                 applyToBlock(&current) { $0.port = UInt16(value) }
             case "identityfile":
                 applyToBlock(&current) { $0.identityFile = value.replacingOccurrences(of: "~", with: NSHomeDirectory()) }
+            case "proxyjump":
+                applyToBlock(&current) { $0.proxyJump = value }
             default:
                 break // M1 范围外的关键字忽略
             }
@@ -62,6 +66,37 @@ enum SshConfigParser {
         for i in entries.indices {
             mutate(&entries[i])
         }
+    }
+}
+
+// MARK: - ProxyJump 解析（M3：user@host:port -> 跳板目标）
+
+enum ProxyJumpParser {
+    struct Target: Equatable {
+        var host: String
+        var port: UInt16?
+        var username: String?
+    }
+
+    static func parse(_ input: String) -> Target? {
+        let text = input.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty, !text.hasPrefix("#") else { return nil }
+        var rest = text
+        var username: String?
+        if let at = rest.range(of: "@") {
+            username = String(rest[..<at.lowerBound])
+            rest = String(rest[at.upperBound...])
+        }
+        var port: UInt16?
+        if let colon = rest.lastIndex(of: ":") {
+            let portStr = String(rest[colon...].dropFirst())
+            if let p = UInt16(portStr), !portStr.contains("/") {
+                port = p
+                rest = String(rest[..<colon])
+            }
+        }
+        guard !rest.isEmpty else { return nil }
+        return Target(host: rest, port: port, username: username)
     }
 }
 

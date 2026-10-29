@@ -15,6 +15,9 @@ struct TabbarView: View {
     var sftpAvailable = false
     var sftpActive = false
     var onToggleSftp: () -> Void = {}
+    /// 隧道面板开关（M3；选中 SSH 会话可用）
+    var tunnelAvailable = false
+    var onToggleTunnels: () -> Void = {}
     let onSelect: (UUID) -> Void
     let onClose: (TerminalSession) -> Void
 
@@ -25,6 +28,7 @@ struct TabbarView: View {
             newTabButton
             Spacer(minLength: 0)
             sftpButton
+            tunnelButton
             themeButton
         }
         .padding(.horizontal, 10)
@@ -131,6 +135,32 @@ struct TabbarView: View {
         .onHover { sftpHover = $0 }
         .animation(p.hoverAnimation, value: sftpHover)
         .accessibilityLabel(Text(L10n.t("sftp.toggle")))
+    }
+
+    // MARK: 隧道开关（M3：药丸钮）
+
+    @State private var tunnelHover = false
+
+    private var tunnelButton: some View {
+        Button(action: onToggleTunnels) {
+            HStack(spacing: 6) {
+                Text("L/R/D")
+                    .font(.system(size: 11, design: .monospaced))
+                Text(L10n.t("tunnel.toggle"))
+                    .font(.system(size: 12))
+            }
+            .fixedSize()
+            .foregroundStyle(!tunnelAvailable ? p.dot : (tunnelHover ? p.amber : p.fog))
+            .padding(.horizontal, 12)
+            .frame(height: LayoutMetrics.themeBtnHeight)
+            .overlay(Capsule().stroke(!tunnelAvailable ? p.line : (tunnelHover ? p.amber : p.line), lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!tunnelAvailable)
+        .onHover { tunnelHover = $0 }
+        .animation(p.hoverAnimation, value: tunnelHover)
+        .accessibilityLabel(Text(L10n.t("tunnel.toggle")))
     }
 
     // MARK: 昼夜切换（5.3 anchor-theme-btn：高 26 药丸；亮色显「黑夜」+月亮，暗色显「白天」+太阳）

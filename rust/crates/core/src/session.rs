@@ -126,6 +126,8 @@ pub struct Session {
     pub(crate) ssh: Mutex<Option<SshTransport>>,
     // SFTP 子系统（懒初始化；close 时取消全部任务）
     pub(crate) sftp: Mutex<Option<Arc<crate::sftp::SftpState>>>,
+    // 隧道注册表（close 时取消全部隧道）
+    pub(crate) tunnels: crate::tunnel::TunnelRegistry,
 }
 
 
@@ -161,6 +163,7 @@ impl Session {
             pump: Mutex::new(None),
             ssh: Mutex::new(None),
             sftp: Mutex::new(None),
+            tunnels: crate::tunnel::TunnelRegistry::new(),
         })
     }
 
@@ -346,6 +349,8 @@ impl Session {
             return; // 已关闭，幂等返回
         }
         // SSH 分支：断开连接并等待泵任务退出
+        // 隧道：取消全部（与 SFTP 任务同一生命周期语义）
+        self.tunnels.cancel_all();
         // SFTP：先取消全部在途任务（任务将经 sftp_task_done 上报取消；
         // close 即取消是 4.2 契约：task_id 与会话生命周期绑定）
         if let Some(state) = self.sftp.lock().unwrap().as_ref() {
@@ -372,6 +377,17 @@ impl Session {
         if let Some(mut child) = self.child.lock().unwrap().take() {
             let _ = child.wait();
         }
+    }
+
+    /// 按远程监听端口反查 R 转发隧道（Handler 回连路由用）
+    pub(crate) fn tunnel_for_remote_port(&self, port: u32) -> Option<Arc<crate::tunnel::TunnelState>> {
+        self.tunnels.find_by_remote_port(port)
+    }
+
+    /// SSH 传输是否已挂接（测试轮询用）
+    #[cfg(test)]
+    pub(crate) fn ssh_ready(&self) -> bool {
+        self.ssh.lock().unwrap().is_some()
     }
 
     pub fn is_closed(&self) -> bool {

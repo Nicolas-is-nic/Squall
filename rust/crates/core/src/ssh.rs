@@ -39,6 +39,22 @@ pub struct SshConfig {
     pub term: String,
     #[serde(default)]
     pub known_hosts_path: Option<String>,
+    /// 跳板链（ProxyJump 语义：逐级 direct-tcpip 嵌套至目标；M3）
+    #[serde(default)]
+    pub hops: Vec<SshHop>,
+}
+
+/// 单个跳板参数
+#[derive(Debug, Clone, Deserialize)]
+pub struct SshHop {
+    pub host: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    pub username: String,
+    pub auth: SshAuth,
+    /// 跳板自身 known_hosts 路径（缺省与主配置共用）
+    #[serde(default)]
+    pub known_hosts_path: Option<String>,
 }
 
 fn default_term() -> String {
@@ -113,6 +129,29 @@ impl Handler for SquallHandler {
             Err(_) => Ok(false), // 会话关闭等场景：拒绝
         }
     }
+
+    /// R 转发回连：服务端发起的 forwarded-tcpip 通道路由到本地目标（M3）
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<russh::client::Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        originator_address: &str,
+        originator_port: u32,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut russh::client::Session,
+    ) -> Result<(), Self::Error> {
+        let _ = (connected_address, originator_address, originator_port);
+        let Some(tunnel) = self.session.tunnel_for_remote_port(connected_port) else {
+            reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            crate::tunnel::handle_forwarded_channel(tunnel, channel).await;
+        });
+        Ok(())
+    }
 }
 
 impl Session {
@@ -174,108 +213,84 @@ async fn run_ssh_connect(
     let term = ssh_cfg.term.clone();
     let ready_timeout = Duration::from_millis(cfg.ssh_ready_timeout);
     let username = ssh_cfg.username.clone();
-    let known_path = ssh_cfg.known_hosts_path.clone();
     let config = Arc::new(russh::client::Config {
                 keepalive_interval: Some(Duration::from_millis(cfg.keepalive_interval_ms)),
                 keepalive_max: cfg.keepalive_count_max as usize,
                 ..Default::default()
             });
-    let handler = SquallHandler {
+    // 构造 per-hop Handler 工厂闭包（host key 确认经同一会话事件回路；
+    // 跳板可用自己的 known_hosts 路径，缺省与目标共用同一文件——按 host:port 区分条目）
+    let known_path = ssh_cfg.known_hosts_path.clone();
+    let mk_handler = |host: String, port: u16, kh: Option<String>| SquallHandler {
         session: Arc::clone(session),
-        host: host.clone(),
+        host,
         port,
-        known_hosts_path: known_path,
+        known_hosts_path: kh,
     };
-    // TCP + 握手（host key 确认挂起期间不限时，属用户决策）
-    let mut handle: Handle<SquallHandler> =
-        match russh::client::connect(config, (host.as_str(), port), handler).await {
-            Ok(h) => h,
-            Err(e) => {
-                return Err(ScError::new(codes::CONNECT_FAILED, format!("SSH 连接失败: {e}")))
-            }
-        };
 
-            // 认证（每步受就绪超时约束；交互应答等待属用户决策不限时）
-    let auth = ssh_cfg.auth.clone();
-    match auth {
-                SshAuth::Password { password } => {
-                    let mut pw = password;
-                    let step = tokio::time::timeout(ready_timeout, async {
-                        handle.authenticate_password(&username, &pw).await
-                    })
-                    .await
-                    .map_err(|_| ScError::new(codes::TIMEOUT, "认证超时"))??;
-                    match step {
-                        AuthResult::Success => {}
-                        AuthResult::Failure { .. } => {
-                            // 密码被拒：尝试键盘交互（2FA 场景），首答回填同一密码
-                            interactive_auth(&mut handle, session, &username, Some(&pw)).await?;
-                        }
-                    }
-                    crate::zeroize::zeroize_string(&mut pw);
-                }
-                SshAuth::Key { private_key, passphrase } => {
-                    let mut pk_material = private_key;
-                    let mut key = PrivateKey::from_openssh(&pk_material)
-                        .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("私钥解析失败: {e}")))?;
-                    if key.is_encrypted() {
-                        let pp = passphrase.clone().unwrap_or_default();
-                        key = key
-                            .decrypt(&pp)
-                            .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("私钥解密失败: {e}")))?;
-                    }
-                    crate::zeroize::zeroize_string(&mut pk_material);
-                    let with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), None);
-                    let step = tokio::time::timeout(ready_timeout, async {
-                        handle.authenticate_publickey(&username, with_alg).await
-                    })
-                    .await
-                    .map_err(|_| ScError::new(codes::TIMEOUT, "认证超时"))??;
-                    match step {
-                        AuthResult::Success => {}
-                        AuthResult::Failure { .. } => {
-                            return Err(ScError::new(codes::CONNECT_FAILED, "公钥认证被拒绝"));
-                        }
-                    }
-                }
-                SshAuth::Agent => {
-                    let mut agent = russh::keys::agent::client::AgentClient::connect_env()
-                        .await
-                        .map_err(|e| {
-                            ScError::new(codes::CONNECT_FAILED, format!("连接 ssh-agent 失败: {e}"))
-                        })?;
-                    let identities = agent.request_identities().await.map_err(|e| {
-                        ScError::new(codes::CONNECT_FAILED, format!("枚举 agent 身份失败: {e}"))
-                    })?;
-                    let mut success = false;
-                    for identity in identities {
-                        let key = match &identity {
-                            russh::keys::agent::AgentIdentity::PublicKey { key, .. } => {
-                                key.clone()
-                            }
-                            russh::keys::agent::AgentIdentity::Certificate { .. } => {
-                                continue // 证书身份认证走 M1 后扩展
-                            }
-                        };
-                        let step = tokio::time::timeout(ready_timeout, async {
-                            handle.authenticate_publickey_with(&username, key, None, &mut agent).await
-                        })
-                        .await
-                        .map_err(|_| ScError::new(codes::TIMEOUT, "认证超时"))?;
-                        match step {
-                            Ok(AuthResult::Success) => {
-                                success = true;
-                                break;
-                            }
-                            Ok(_) => continue, // 尝试下一身份
-                            Err(_) => continue,
-                        }
-                    }
-                    if !success {
-                        return Err(ScError::new(codes::CONNECT_FAILED, "ssh-agent 无可用身份或全部被拒"));
-                    }
-                }
-            }
+    // 首段：直连目标，或先连第一跳
+    let mut handle: Handle<SquallHandler> = if ssh_cfg.hops.is_empty() {
+        let mut h = russh::client::connect(Arc::clone(&config), (host.as_str(), port), mk_handler(host.clone(), port, known_path.clone()))
+            .await
+            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("SSH 连接失败: {e}")))?;
+        authenticate(&mut h, &ssh_cfg.auth, &username, session, ready_timeout, host.clone(), port).await?;
+        h
+    } else {
+        let hop0 = &ssh_cfg.hops[0];
+        let hop0_port = hop0.port.unwrap_or(22);
+        let mut h = russh::client::connect(
+            Arc::clone(&config),
+            (hop0.host.as_str(), hop0_port),
+            mk_handler(hop0.host.clone(), hop0_port, hop0.known_hosts_path.clone().or_else(|| known_path.clone())),
+        )
+        .await
+        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("跳板连接失败 {}: {e}", hop0.host)))?;
+        authenticate(
+            &mut h,
+            &hop0.auth,
+            &hop0.username,
+            session,
+            ready_timeout,
+            hop0.host.clone(),
+            hop0_port,
+        )
+        .await?;
+        h
+    };
+
+    // 中间跳板与最终目标：direct-tcpip 嵌套 + connect_stream
+    for (idx, hop) in ssh_cfg.hops.iter().enumerate().skip(1) {
+        let hop_port = hop.port.unwrap_or(22);
+        let channel = handle
+            .channel_open_direct_tcpip(&hop.host, hop_port as u32, "127.0.0.1", 0)
+            .await
+            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("跳板通道失败 {}: {e}", hop.host)))?;
+        let mut h: Handle<SquallHandler> = russh::client::connect_stream(
+            Arc::clone(&config),
+            channel.into_stream(),
+            mk_handler(hop.host.clone(), hop_port, hop.known_hosts_path.clone().or_else(|| known_path.clone())),
+        )
+        .await
+        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("跳板握手失败 {}: {e}", hop.host)))?;
+        let _ = idx;
+        authenticate(&mut h, &hop.auth, &hop.username, session, ready_timeout, hop.host.clone(), hop_port).await?;
+        handle = h;
+    }
+    if !ssh_cfg.hops.is_empty() {
+        let channel = handle
+            .channel_open_direct_tcpip(&host, port as u32, "127.0.0.1", 0)
+            .await
+            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("目标通道失败 {host}: {e}")))?;
+        let mut h: Handle<SquallHandler> = russh::client::connect_stream(
+            Arc::clone(&config),
+            channel.into_stream(),
+            mk_handler(host.clone(), port, known_path.clone()),
+        )
+        .await
+        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("目标握手失败 {host}: {e}")))?;
+        authenticate(&mut h, &ssh_cfg.auth, &username, session, ready_timeout, host.clone(), port).await?;
+        handle = h;
+    }
 
             // 打开 shell 通道
             let channel = tokio::time::timeout(ready_timeout, handle.channel_open_session())
@@ -293,6 +308,92 @@ async fn run_ssh_connect(
 
     let (read_half, write_half) = channel.split();
     Ok((handle, write_half, read_half))
+}
+
+
+/// 对已建立的连接执行认证（密码/私钥/agent；密码被拒自动转键盘交互）
+async fn authenticate(
+    handle: &mut Handle<SquallHandler>,
+    auth: &SshAuth,
+    username: &str,
+    session: &Arc<Session>,
+    ready_timeout: Duration,
+    host: String,
+    port: u16,
+) -> Result<(), ScError> {
+    match auth {
+        SshAuth::Password { password } => {
+            let mut pw = password.clone();
+            let step = tokio::time::timeout(ready_timeout, async {
+                handle.authenticate_password(username, &pw).await
+            })
+            .await
+            .map_err(|_| ScError::new(codes::TIMEOUT, format!("认证超时 {host}:{port}")))??;
+            match step {
+                AuthResult::Success => {}
+                AuthResult::Failure { .. } => {
+                    interactive_auth(handle, session, username, Some(&pw)).await?;
+                }
+            }
+            crate::zeroize::zeroize_string(&mut pw);
+        }
+        SshAuth::Key { private_key, passphrase } => {
+            let mut pk_material = private_key.clone();
+            let mut key = PrivateKey::from_openssh(&pk_material)
+                .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("私钥解析失败: {e}")))?;
+            if key.is_encrypted() {
+                let pp = passphrase.clone().unwrap_or_default();
+                key = key
+                    .decrypt(&pp)
+                    .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("私钥解密失败: {e}")))?;
+            }
+            crate::zeroize::zeroize_string(&mut pk_material);
+            let with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), None);
+            let step = tokio::time::timeout(ready_timeout, async {
+                handle.authenticate_publickey(username, with_alg).await
+            })
+            .await
+            .map_err(|_| ScError::new(codes::TIMEOUT, format!("认证超时 {host}:{port}")))??;
+            match step {
+                AuthResult::Success => {}
+                AuthResult::Failure { .. } => {
+                    return Err(ScError::new(codes::CONNECT_FAILED, "公钥认证被拒绝"));
+                }
+            }
+        }
+        SshAuth::Agent => {
+            let mut agent = russh::keys::agent::client::AgentClient::connect_env()
+                .await
+                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("连接 ssh-agent 失败: {e}")))?;
+            let identities = agent.request_identities().await.map_err(|e| {
+                ScError::new(codes::CONNECT_FAILED, format!("枚举 agent 身份失败: {e}"))
+            })?;
+            let mut success = false;
+            for identity in identities {
+                let key = match &identity {
+                    russh::keys::agent::AgentIdentity::PublicKey { key, .. } => key.clone(),
+                    russh::keys::agent::AgentIdentity::Certificate { .. } => continue,
+                };
+                let step = tokio::time::timeout(ready_timeout, async {
+                    handle.authenticate_publickey_with(username, key, None, &mut agent).await
+                })
+                .await
+                .map_err(|_| ScError::new(codes::TIMEOUT, format!("认证超时 {host}:{port}")))?;
+                match step {
+                    Ok(AuthResult::Success) => {
+                        success = true;
+                        break;
+                    }
+                    Ok(_) => continue,
+                    Err(_) => continue,
+                }
+            }
+            if !success {
+                return Err(ScError::new(codes::CONNECT_FAILED, "ssh-agent 无可用身份或全部被拒"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 键盘交互认证循环：每个 InfoRequest 发 auth_prompt 事件并等 Swift 回填

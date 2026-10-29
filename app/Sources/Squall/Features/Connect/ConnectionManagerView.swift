@@ -332,7 +332,7 @@ struct ConnectionManagerView: View {
     }
 
     private func connectSshConfig(_ entry: SshConfigEntry) {
-        let cfg: SessionConfigSwift
+        var cfg: SessionConfigSwift
         if let key = entry.identityFile {
             cfg = SessionConfigSwift.ssh(
                 host: entry.effectiveHost, port: entry.port,
@@ -343,9 +343,26 @@ struct ConnectionManagerView: View {
                 host: entry.effectiveHost, port: entry.port,
                 username: entry.user ?? NSUserName(), password: "")
         }
-        var fixed = cfg
-        SettingsStore.shared.apply(to: &fixed)
-        onConnect(fixed)
+        // ProxyJump（M3）：解析为跳板链注入 cfg.ssh.hops
+        if let jump = entry.proxyJump,
+           let target = ProxyJumpParser.parse(jump),
+           let all = SshConfigParser.loadDefault().first(where: { $0.alias == target.host }) {
+            let hopAuth: SessionConfigSwift.SshAuthSwift
+            if let keyPath = all.identityFile, let key = try? String(contentsOfFile: keyPath, encoding: .utf8) {
+                hopAuth = .key(privateKey: key, passphrase: nil)
+            } else {
+                hopAuth = .agent
+            }
+            cfg.ssh?.hops = [SessionConfigSwift.SshHopSwift(
+                host: all.effectiveHost,
+                port: all.port ?? target.port ?? 22,
+                username: all.user ?? target.username ?? NSUserName(),
+                auth: hopAuth,
+                knownHostsPath: nil
+            )]
+        }
+        SettingsStore.shared.apply(to: &cfg)
+        onConnect(cfg)
     }
 
     /// 选中态 → 表单草稿

@@ -25,6 +25,9 @@ actor TerminalSession: Identifiable {
     /// SFTP 事件流（M2）：与主事件流并行，保持冲积压语义
     private var sftpContinuation: AsyncStream<ScEvent>.Continuation?
     private var pendingSftpEvents: [ScEvent] = []
+    /// 隧道事件流（M3）：tunnel_state 并行分发
+    private var tunnelContinuation: AsyncStream<ScEvent>.Continuation?
+    private var pendingTunnelEvents: [ScEvent] = []
     /// 订阅前到达的数据/事件缓冲（订阅时冲积压）
     private var pendingData: [Data] = []
     private var pendingEvents: [ScEvent] = []
@@ -77,6 +80,17 @@ actor TerminalSession: Identifiable {
                 continuation.yield(event)
             }
             self.pendingSftpEvents = []
+        }
+    }
+
+    /// 订阅隧道事件流（tunnel_state）：先冲积压事件
+    func subscribeTunnelEvents() -> AsyncStream<ScEvent> {
+        AsyncStream { continuation in
+            self.tunnelContinuation = continuation
+            for event in self.pendingTunnelEvents {
+                continuation.yield(event)
+            }
+            self.pendingTunnelEvents = []
         }
     }
 
@@ -134,6 +148,14 @@ actor TerminalSession: Identifiable {
                 pendingSftpEvents.append(event)
             }
         }
+        // 隧道事件并行分发（M3）
+        if event.type == "tunnel_state" {
+            if let cont = tunnelContinuation {
+                cont.yield(event)
+            } else {
+                pendingTunnelEvents.append(event)
+            }
+        }
     }
 
     /// 键盘输入（热路径）
@@ -179,6 +201,7 @@ actor TerminalSession: Identifiable {
         dataContinuation?.finish()
         eventContinuation?.finish()
         sftpContinuation?.finish()
+        tunnelContinuation?.finish()
     }
 
     // ---- C 回调入口（Rust 线程执行）：仅拷贝，经队列转发 ----
@@ -245,6 +268,28 @@ extension TerminalSession {
     nonisolated func sftpCancelBridge(taskId: Int64) {
         guard let h = handle else { return }
         var res = sc_transfer_cancel(h, taskId)
+        try? scCheck(&res)
+    }
+
+    /// 建立隧道（M3；返回隧道号，状态经 tunnel_state 事件）
+    nonisolated func tunnelNewBridge(_ tunnel: [String: Any]) throws -> Int64 {
+        guard let h = handle else {
+            throw ScErrorFfi(code: 3003, message: L10n.t("sftp.sessionUnavailable"))
+        }
+        let data = try JSONSerialization.data(withJSONObject: tunnel)
+        let text = String(data: data, encoding: .utf8) ?? "{}"
+        var result = sc_result()
+        let id = text.withCString { ptr in
+            sc_tunnel_new(h, ptr, &result)
+        }
+        try scCheck(&result)
+        return id
+    }
+
+    /// 关闭隧道（幂等）
+    nonisolated func tunnelCancelBridge(_ tunnelId: Int64) {
+        guard let h = handle else { return }
+        var res = sc_tunnel_close(h, tunnelId)
         try? scCheck(&res)
     }
 }

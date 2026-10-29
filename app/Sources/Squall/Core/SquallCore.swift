@@ -57,6 +57,22 @@ struct SessionConfigSwift: Codable {
         var username: String
         var auth: SshAuthSwift
         var knownHostsPath: String?
+        /// 跳板链（M3；逐级 ProxyJump）
+        var hops: [SshHopSwift]?
+
+        enum CodingKeys: String, CodingKey {
+            case host, port, username, auth, hops
+            case knownHostsPath = "known_hosts_path"
+        }
+    }
+
+    /// 单跳板（Rust SshHop 对齐）
+    struct SshHopSwift: Codable {
+        var host: String
+        var port: UInt16?
+        var username: String
+        var auth: SshAuthSwift
+        var knownHostsPath: String?
 
         enum CodingKeys: String, CodingKey {
             case host, port, username, auth
