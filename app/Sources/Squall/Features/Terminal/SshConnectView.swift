@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// SSH 连接表单（M1：密码/私钥 + host/user）
+/// SSH 连接表单（M1：密码/私钥/ssh-agent 三种认证）
 struct SshConnectView: View {
     @Environment(\.dismiss) private var dismiss
     let onConnect: (SessionConfigSwift) -> Void
@@ -11,7 +11,7 @@ struct SshConnectView: View {
     @State private var password = ""
     @State private var keyPath = ""
     @State private var passphrase = ""
-    @State private var useKey = false
+    @State private var authMode = 0 // 0 密码 1 私钥 2 ssh-agent
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -36,16 +36,17 @@ struct SshConnectView: View {
                 }
                 GridRow {
                     Text(L10n.t("ssh.auth"))
-                    Picker("", selection: $useKey) {
-                        Text(L10n.t("ssh.auth.password")).tag(false)
-                        Text(L10n.t("ssh.auth.key")).tag(true)
+                    Picker("", selection: $authMode) {
+                        Text(L10n.t("ssh.auth.password")).tag(0)
+                        Text(L10n.t("ssh.auth.key")).tag(1)
+                        Text(L10n.t("ssh.auth.agent")).tag(2)
                     }
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 180)
+                    .frame(maxWidth: 220)
                     Text("")
                     Text("")
                 }
-                if useKey {
+                if authMode == 1 {
                     GridRow {
                         Text(L10n.t("ssh.keyPath"))
                         TextField("~/.ssh/id_ed25519", text: $keyPath)
@@ -60,7 +61,7 @@ struct SshConnectView: View {
                         Text("")
                         Text("")
                     }
-                } else {
+                } else if authMode == 0 {
                     GridRow {
                         Text(L10n.t("ssh.password"))
                         SecureField("", text: $password)
@@ -77,23 +78,28 @@ struct SshConnectView: View {
                     .keyboardShortcut(.cancelAction)
                 Button(L10n.t("ssh.connect"), action: connect)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(host.isEmpty || username.isEmpty || (useKey && keyPath.isEmpty))
-                }
+                    .disabled(host.isEmpty || username.isEmpty || (authMode == 1 && keyPath.isEmpty))
+            }
         }
         .padding()
         .frame(width: 460)
     }
 
     private func connect() {
-        let expandedKey = (keyPath as NSString).expandingTildeInPath
-        let cfg = SessionConfigSwift.ssh(
-            host: host,
-            port: UInt16(port),
-            username: username,
-            password: password,
-            keyPath: useKey ? expandedKey : nil,
-            passphrase: useKey && !passphrase.isEmpty ? passphrase : nil
-        )
+        let cfg: SessionConfigSwift
+        if authMode == 2 {
+            cfg = SessionConfigSwift.sshAgent(host: host, port: UInt16(port), username: username)
+        } else {
+            let expandedKey = (keyPath as NSString).expandingTildeInPath
+            cfg = SessionConfigSwift.ssh(
+                host: host,
+                port: UInt16(port),
+                username: username,
+                password: password,
+                keyPath: authMode == 1 ? expandedKey : nil,
+                passphrase: authMode == 1 && !passphrase.isEmpty ? passphrase : nil
+            )
+        }
         onConnect(cfg)
         dismiss()
     }

@@ -50,8 +50,15 @@ pub struct SessionConfig {
     #[serde(default)]
     pub ssh: Option<crate::ssh::SshConfig>,
     /// 连接就绪超时（毫秒），默认 50000（对齐 ANCHOR sshReadyTimeout）
+    /// 连接就绪超时（毫秒），默认 50000（对齐 ANCHOR sshReadyTimeout）
     #[serde(default = "default_ready_timeout")]
     pub ssh_ready_timeout: u64,
+    /// keepalive 间隔毫秒（对齐 ANCHOR keepaliveInterval）
+    #[serde(default = "default_keepalive_interval")]
+    pub keepalive_interval_ms: u64,
+    /// keepalive 无应答上限（对齐 ANCHOR keepaliveCountMax）
+    #[serde(default = "default_keepalive_max")]
+    pub keepalive_count_max: u32,
 }
 
 fn default_cols() -> u16 {
@@ -62,6 +69,12 @@ fn default_rows() -> u16 {
 }
 fn default_ready_timeout() -> u64 {
     50000
+}
+fn default_keepalive_interval() -> u64 {
+    10000
+}
+fn default_keepalive_max() -> u32 {
+    10
 }
 
 /// 交互挂起句柄：host key 确认与键盘交互答案的 Swift 回填通道

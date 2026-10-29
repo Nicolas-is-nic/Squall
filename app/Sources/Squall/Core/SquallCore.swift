@@ -16,8 +16,9 @@ func scCheck(_ result: inout sc_result) throws {
         return
     }
     let message = result.message == nil ? "" : String(cString: result.message)
+    let code = result.code
     sc_result_free(&result)
-    throw ScErrorFfi(code: result.code, message: message)
+    throw ScErrorFfi(code: code, message: message)
 }
 
 /// 事件信封（契约：common/events.schema.json ver 1）
@@ -39,7 +40,6 @@ struct ScEvent: Sendable {
 }
 
 /// 会话配置（cfg_json 的 Swift 侧形态；契约见 Rust SessionConfig）
-/// 会话配置（cfg_json 的 Swift 侧形态；契约见 Rust SessionConfig）
 struct SessionConfigSwift: Codable {
     var kind: String
     var command: String?
@@ -48,6 +48,8 @@ struct SessionConfigSwift: Codable {
     var rows: UInt16 = 24
     var ssh: SshParamsSwift?
     var sshReadyTimeout: UInt64 = 50000
+    var keepaliveIntervalMs: UInt64 = 10000
+    var keepaliveCountMax: UInt32 = 10
 
     struct SshParamsSwift: Codable {
         var host: String
@@ -62,15 +64,18 @@ struct SessionConfigSwift: Codable {
         }
     }
 
+    /// 认证形态：与 Rust SshAuth 的 serde 外部标签一致
+    /// （{"Password":{"password":...}} / {"Key":{...}} / "Agent"）
     enum SshAuthSwift: Codable {
         case password(String)
         case key(privateKey: String, passphrase: String?)
-
-        enum CodingKeys: String, CodingKey { case password, privateKey = "private_key", passphrase }
+        case agent
 
         func encode(to encoder: Encoder) throws {
             var c = encoder.singleValueContainer()
             switch self {
+            case .agent:
+                try c.encode("Agent")
             case .password(let pw):
                 try c.encode(["Password": ["password": pw]])
             case .key(let pk, let pp):
@@ -80,26 +85,32 @@ struct SessionConfigSwift: Codable {
             }
         }
 
-        static func decode(from decoder: Decoder) throws -> SshAuthSwift {
-            let c = try decoder.singleValueContainer()
-            let dict = try c.decode([String: [String: String]].self)
-            if let p = dict["Password"], let pw = p["password"] {
-                return .password(pw)
-            }
-            if let k = dict["Key"], let pk = k["private_key"] {
-                return .key(privateKey: pk, passphrase: k["passphrase"])
-            }
-            throw DecodingError.dataCorruptedError(in: c, debugDescription: "auth 需为 Password 或 Key 形态")
-        }
-
         init(from decoder: Decoder) throws {
-            self = try SshAuthSwift.decode(from: decoder)
+            let c = try decoder.singleValueContainer()
+            if let s = try? c.decode(String.self), s == "Agent" {
+                self = .agent
+                return
+            }
+            guard let dict = try? c.decode([String: [String: String]].self) else {
+                throw DecodingError.dataCorruptedError(
+                    in: c, debugDescription: "auth 需为 Password/Key/Agent 形态")
+            }
+            if let p = dict["Password"], let pw = p["password"] {
+                self = .password(pw)
+            } else if let k = dict["Key"], let pk = k["private_key"] {
+                self = .key(privateKey: pk, passphrase: k["passphrase"])
+            } else {
+                throw DecodingError.dataCorruptedError(
+                    in: c, debugDescription: "auth 缺少 Password/Key 字段")
+            }
         }
     }
 
     enum CodingKeys: String, CodingKey {
         case kind, command, args, cols, rows, ssh
         case sshReadyTimeout = "ssh_ready_timeout"
+        case keepaliveIntervalMs = "keepalive_interval_ms"
+        case keepaliveCountMax = "keepalive_count_max"
     }
 
     static func local(shell: String? = nil) -> SessionConfigSwift {
@@ -118,6 +129,13 @@ struct SessionConfigSwift: Codable {
         return SessionConfigSwift(
             kind: "ssh", command: nil,
             ssh: SshParamsSwift(host: host, port: port, username: username, auth: auth, knownHostsPath: nil)
+        )
+    }
+
+    static func sshAgent(host: String, port: UInt16?, username: String) -> SessionConfigSwift {
+        SessionConfigSwift(
+            kind: "ssh", command: nil,
+            ssh: SshParamsSwift(host: host, port: port, username: username, auth: .agent, knownHostsPath: nil)
         )
     }
 }

@@ -24,6 +24,8 @@ use std::time::Duration;
 pub enum SshAuth {
     Password { password: String },
     Key { private_key: String, passphrase: Option<String> },
+    /// ssh-agent 认证（经 SSH_AUTH_SOCK 枚举身份逐个尝试）
+    Agent,
 }
 
 /// SSH 会话配置（cfg_json.ssh 字段）
@@ -124,7 +126,11 @@ impl Session {
         let known_path = ssh_cfg.known_hosts_path.clone();
 
         let result = runtime().block_on(async {
-            let config = Arc::new(russh::client::Config::default());
+            let config = Arc::new(russh::client::Config {
+                keepalive_interval: Some(Duration::from_millis(cfg.keepalive_interval_ms)),
+                keepalive_max: cfg.keepalive_count_max as usize,
+                ..Default::default()
+            });
             let handler = SquallHandler {
                 session: Arc::clone(&session),
                 host: connect_host.clone(),
@@ -180,6 +186,43 @@ impl Session {
                         AuthResult::Failure { .. } => {
                             return Err(ScError::new(codes::CONNECT_FAILED, "公钥认证被拒绝"));
                         }
+                    }
+                }
+                SshAuth::Agent => {
+                    let mut agent = russh::keys::agent::client::AgentClient::connect_env()
+                        .await
+                        .map_err(|e| {
+                            ScError::new(codes::CONNECT_FAILED, format!("连接 ssh-agent 失败: {e}"))
+                        })?;
+                    let identities = agent.request_identities().await.map_err(|e| {
+                        ScError::new(codes::CONNECT_FAILED, format!("枚举 agent 身份失败: {e}"))
+                    })?;
+                    let mut success = false;
+                    for identity in identities {
+                        let key = match &identity {
+                            russh::keys::agent::AgentIdentity::PublicKey { key, .. } => {
+                                key.clone()
+                            }
+                            russh::keys::agent::AgentIdentity::Certificate { .. } => {
+                                continue // 证书身份认证走 M1 后扩展
+                            }
+                        };
+                        let step = tokio::time::timeout(ready_timeout, async {
+                            handle.authenticate_publickey_with(&username, key, None, &mut agent).await
+                        })
+                        .await
+                        .map_err(|_| ScError::new(codes::TIMEOUT, "认证超时"))?;
+                        match step {
+                            Ok(AuthResult::Success) => {
+                                success = true;
+                                break;
+                            }
+                            Ok(_) => continue, // 尝试下一身份
+                            Err(_) => continue,
+                        }
+                    }
+                    if !success {
+                        return Err(ScError::new(codes::CONNECT_FAILED, "ssh-agent 无可用身份或全部被拒"));
                     }
                 }
             }
