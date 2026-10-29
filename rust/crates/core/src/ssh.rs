@@ -84,6 +84,10 @@ impl Handler for SquallHandler {
 
         // M1 范围：明文（非哈希）known_hosts 比对
         let known_kind = known_hosts_check(&self.host, self.port, self.known_hosts_path.as_deref(), &key);
+        if known_kind == "same" {
+            // 已知且一致的指纹：静默接受（对齐 ssh 默认行为）
+            return Ok(true);
+        }
 
         let pending = self.session.pending_confirm();
         let Some(pending) = pending else {

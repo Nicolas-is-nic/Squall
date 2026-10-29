@@ -15,8 +15,10 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         view.terminalDelegate = context.coordinator
 
         // 输出流：Rust → actor → SwiftTerm 喂入
-        let dataStream = session.dataStream
-        let streamTask = Task { [weak view] in
+        // 输出流：Rust → actor → SwiftTerm 喂入（订阅即冲积压）
+        let session = self.session
+        let streamTask = Task { @MainActor [weak view] in
+            let dataStream = await session.subscribeData()
             for await chunk in dataStream {
                 guard let view else { return }
                 let bytes = [UInt8](chunk)

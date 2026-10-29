@@ -36,7 +36,7 @@ final class TerminalSessionE2ETests: XCTestCase {
         let session = try TerminalSession(config: SessionConfigSwift.local(shell: "/bin/zsh"))
         await session.start()
 
-        let stream = await session.dataStream
+        let stream = await session.subscribeData()
         let got = expectation(description: "收到回显 marker")
 
         let consumer = Task {

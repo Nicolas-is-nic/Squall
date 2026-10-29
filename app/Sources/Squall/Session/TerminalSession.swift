@@ -3,8 +3,9 @@ import SquallCoreLib
 
 /// 终端会话 actor：持有 C ABI 句柄，把 Rust 回调桥接进 Swift 并发域。
 ///
-/// 桥接方式：C 回调（Rust 线程）经串行 DispatchQueue 异步投递到 actor，
-/// 回调内只做拷贝入队（契约：回调内禁止阻塞/重入/UI 操作）。
+/// 桥接：C 回调（Rust 线程）经串行 DispatchQueue 异步投递到 actor，
+/// 回调内只做拷贝入队（契约：禁止阻塞/重入/UI 操作）。
+/// 订阅前到达的数据/事件在 actor 内缓冲，订阅时冲积压（修复早期事件丢弃竞态）。
 actor TerminalSession: Identifiable {
     nonisolated let id = UUID()
 
@@ -18,9 +19,11 @@ actor TerminalSession: Identifiable {
     private var handle: sc_handle?
     private let relay = Relay()
 
-    /// 终端输出流（供视图消费）
     private var dataContinuation: AsyncStream<Data>.Continuation?
     private var eventContinuation: AsyncStream<ScEvent>.Continuation?
+    /// 订阅前到达的数据/事件缓冲（订阅时冲积压）
+    private var pendingData: [Data] = []
+    private var pendingEvents: [ScEvent] = []
 
     private(set) var closed = false
 
@@ -51,17 +54,25 @@ actor TerminalSession: Identifiable {
         }, user)
     }
 
-    /// 终端输出字节流
-    var dataStream: AsyncStream<Data> {
+    /// 订阅终端输出流：先冲积压数据
+    func subscribeData() -> AsyncStream<Data> {
         AsyncStream { continuation in
             self.dataContinuation = continuation
+            for chunk in self.pendingData {
+                continuation.yield(chunk)
+            }
+            self.pendingData = []
         }
     }
 
-    /// 控制事件流
-    var eventStream: AsyncStream<ScEvent> {
+    /// 订阅控制事件流：先冲积压事件
+    func subscribeEvents() -> AsyncStream<ScEvent> {
         AsyncStream { continuation in
             self.eventContinuation = continuation
+            for event in self.pendingEvents {
+                continuation.yield(event)
+            }
+            self.pendingEvents = []
         }
     }
 
@@ -80,7 +91,11 @@ actor TerminalSession: Identifiable {
     }
 
     private func deliver(_ data: Data) {
-        dataContinuation?.yield(data)
+        if let cont = dataContinuation {
+            cont.yield(data)
+        } else {
+            pendingData.append(data)
+        }
     }
 
     private func deliver(_ json: String) {
@@ -91,7 +106,11 @@ actor TerminalSession: Identifiable {
         if event.type == "session_closed" {
             closed = true
         }
-        eventContinuation?.yield(event)
+        if let cont = eventContinuation {
+            cont.yield(event)
+        } else {
+            pendingEvents.append(event)
+        }
     }
 
     /// 键盘输入（热路径）
@@ -109,6 +128,7 @@ actor TerminalSession: Identifiable {
         var res = sc_session_resize(handle, cols, rows)
         try scCheck(&res)
     }
+
     /// host key 确认回流
     func confirmHostKey(accept: Bool, writeKnownHosts: Bool) throws {
         guard let h = handle else { return }

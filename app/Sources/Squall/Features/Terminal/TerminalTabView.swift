@@ -49,7 +49,7 @@ struct TerminalTabView: View {
     // ---- 事件监听：host key 确认、2FA、断开 ----
 
     private func listenEvents() async {
-        let stream = await session.eventStream
+        let stream = await session.subscribeEvents()
         for await event in stream {
             switch event.type {
             case "host_key_prompt":
