@@ -1,0 +1,165 @@
+//! C ABI 导出（前缀 sc_，契约见设计文档 4.2/4.3 与 common/ 契约文件）。
+//!
+//! 约定：
+//! - 所有导出函数经 panic_guard 包裹（设计文档 4.5）
+//! - 返回 sc_result 的函数：code 为 0 成功；message 用毕须 sc_result_free
+//! - sc_session_new 失败返回 NULL，错误经出参 result 送达，不产生第二种错误通道
+//! - 回调内禁止调用任何 sc_* 函数（重入禁止）
+//! - sc_session_close 幂等；返回后保证该句柄回调静默
+
+// C ABI 函数按约定接收裸指针并由 C/Swift 调用方保证有效性，不标记 unsafe
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
+// edition 2024 起导出符号属性需 unsafe 形式
+use crate::error::codes;
+use crate::error::ScError;
+use crate::error::ScResult;
+use crate::panic_guard::guard_opt;
+use crate::panic_guard::guard_result;
+use crate::session::Session;
+use crate::session::SessionConfig;
+use std::ffi::c_char;
+use std::ffi::c_void;
+use std::sync::Mutex;
+use std::sync::Arc;
+
+/// 句柄类型：即 Session 裸指针
+pub type ScHandle = *mut c_void;
+
+// ---- 会话生命周期 ----
+
+/// 创建会话。cfg_json 见 SessionConfig（kind="local" 为本地 PTY，ssh 分支 M1 接入）。
+/// 成功返回句柄；失败返回 NULL 且 result 出参携带错误（需 sc_result_free）。
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_session_new(cfg_json: *const c_char, result: *mut ScResult) -> ScHandle {
+    let (handle, res) = guard_opt(|| -> Result<ScHandle, ScError> {
+        if cfg_json.is_null() || result.is_null() {
+            return Err(ScError::new(codes::INVALID_ARG, "cfg_json 或 result 为空指针"));
+        }
+        // 安全：cfg_json 指向调用方传入的 NUL 结尾 C 字符串，仅在此处读取
+        let cfg_cstr = unsafe { std::ffi::CStr::from_ptr(cfg_json) };
+        let cfg_str = cfg_cstr
+            .to_str()
+            .map_err(|_| ScError::new(codes::INVALID_CONFIG, "cfg_json 非 UTF-8"))?;
+        let cfg: SessionConfig = serde_json::from_str(cfg_str)
+            .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("cfg_json 解析失败: {e}")))?;
+        match cfg.kind.as_str() {
+            "local" => {
+                let session = Session::new_local(&cfg)?;
+                // 句柄交由 Swift 侧持有；close 时收回
+                Ok(Arc::into_raw(session) as ScHandle)
+            }
+            other => Err(ScError::new(
+                codes::INVALID_CONFIG,
+                format!("未支持的会话种类: {other}（ssh 分支于 M1 接入）"),
+            )),
+        }
+    });
+    // 安全：result 出参由调用方分配，此处写入
+    unsafe { *result = res };
+    handle.unwrap_or(std::ptr::null_mut())
+}
+
+/// 关闭会话：幂等；取消并回收全部资源，返回后保证回调静默。
+/// 关闭后句柄仍可安全传入 sc_*（返回错误），Session 本体由墓园保活至进程结束。
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_session_close(handle: ScHandle) {
+    guard_result(|| {
+        let session = session_from(handle)?;
+        // 安全：收回句柄所有权执行关闭，随后存入墓园保证幂等 close 不悬空
+        let arc = unsafe { Arc::from_raw(session) };
+        arc.close();
+        graveyard().lock().unwrap().push(arc);
+        Ok(())
+    });
+}
+
+/// 已关闭会话墓园：保持 Session 内存有效，幂等 close 与后续调用可安全解引用
+fn graveyard() -> &'static Mutex<Vec<Arc<Session>>> {
+    static GRAVEYARD: std::sync::OnceLock<Mutex<Vec<Arc<Session>>>> = std::sync::OnceLock::new();
+    GRAVEYARD.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 注册终端数据回调（热路径）。注册前到达的数据由 Rust 缓冲，注册后补投。
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_set_data_cb(
+    handle: ScHandle,
+    cb: crate::session::DataCallback,
+    user: *mut c_void,
+) {
+    guard_result(|| {
+        let session = session_from(handle)?;
+        session.set_data_cb(cb, user);
+        Ok(())
+    });
+}
+
+/// 注册控制事件回调（冷路径）。注册前产生的事件入待发队列，注册后补投。
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_set_event_cb(
+    handle: ScHandle,
+    cb: crate::session::EventCallback,
+    user: *mut c_void,
+) {
+    guard_result(|| {
+        let session = session_from(handle)?;
+        session.set_event_cb(cb, user);
+        Ok(())
+    });
+}
+
+/// 向终端写入（键盘输入）。禁止在回调内调用。
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_session_write(handle: ScHandle, buf: *const u8, len: usize) -> ScResult {
+    guard_result(|| {
+        if buf.is_null() && len > 0 {
+            return Err(ScError::new(codes::INVALID_ARG, "buf 为空指针但 len>0"));
+        }
+        let session = session_from(handle)?;
+        // 安全：buf 指向调用方缓冲区，仅拷贝长度 len 的字节
+        let bytes: &[u8] = if len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(buf, len) }
+        };
+        session.write(bytes)
+    })
+}
+
+/// 调整终端尺寸
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_session_resize(handle: ScHandle, cols: u16, rows: u16) -> ScResult {
+    guard_result(|| {
+        let session = session_from(handle)?;
+        session.resize(cols, rows)
+    })
+}
+
+/// 释放 sc_result 的 message 内存（幂等，空指针安全）
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_result_free(result: *mut ScResult) {
+    if !result.is_null() {
+        // 安全：result 指向调用方持有的结构，仅操作其字段
+        unsafe { (*result).free() };
+    }
+}
+
+/// 仅测试用：人为触发 panic，验证 catch_unwind 防护（设计文档 9.2）
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_test_panic() -> ScResult {
+    guard_result(|| -> Result<(), ScError> {
+        panic!("测试用人为 panic");
+    })
+}
+
+// ---- 内部工具 ----
+
+/// 句柄转会话引用（借用，不收回所有权）
+fn session_from(handle: ScHandle) -> Result<&'static Session, ScError> {
+    if handle.is_null() {
+        return Err(ScError::new(codes::NULL_HANDLE, "句柄为空"));
+    }
+    // 安全：句柄由 sc_session_new 产生且未 close；调用方保证生命周期内使用
+    Ok(unsafe { &*(handle as *const Session) })
+}
+

@@ -1,0 +1,74 @@
+//! 错误码与跨 FFI 的结果结构。
+//!
+//! 分段表见 `common/error-codes.md`（契约文件，两侧共享）。
+
+use std::ffi::c_char;
+use std::ffi::CString;
+
+/// 跨 FFI 返回的结果结构：code 为 0 表示成功，非 0 时 message 为错误描述。
+/// Swift 侧用毕必须调用 `sc_result_free` 释放。
+#[repr(C)]
+pub struct ScResult {
+    pub code: i32,
+    pub message: *mut c_char,
+}
+
+impl ScResult {
+    /// 成功结果
+    pub fn ok() -> Self {
+        Self { code: 0, message: std::ptr::null_mut() }
+    }
+
+    /// 由领域错误构造
+    pub fn from_err(err: &ScError) -> Self {
+        let msg = CString::new(err.message.clone()).unwrap_or_else(|_| CString::new("错误消息含非法字节").unwrap());
+        Self { code: err.code, message: msg.into_raw() }
+    }
+
+    /// 释放 message 指针（对应 `sc_result_free`）。传入空指针安全。
+    pub fn free(&mut self) {
+        if !self.message.is_null() {
+            // 安全：message 由 CString::into_raw 产生，此处收回所有权并立即丢弃
+            unsafe { drop(CString::from_raw(self.message)) };
+            self.message = std::ptr::null_mut();
+        }
+    }
+}
+
+/// 领域错误：错误码 + 消息
+#[derive(Debug, Clone)]
+pub struct ScError {
+    pub code: i32,
+    pub message: String,
+}
+
+impl ScError {
+    pub fn new(code: i32, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+}
+
+// ---- 错误码常量（分段见 common/error-codes.md）----
+
+pub mod codes {
+    pub const OK: i32 = 0;
+
+    // 1xxx 参数与契约错误
+    pub const INVALID_ARG: i32 = 1001;
+    pub const INVALID_CONFIG: i32 = 1002;
+    pub const NULL_HANDLE: i32 = 1003;
+    pub const ANSWER_WITHOUT_PROMPT: i32 = 1004;
+
+    // 3xxx 网络与传输层
+    pub const CONNECT_FAILED: i32 = 3001;
+    pub const TIMEOUT: i32 = 3002;
+    pub const PEER_CLOSED: i32 = 3003;
+    pub const BUFFER_OVERFLOW: i32 = 3004;
+
+    // 6xxx 本地资源
+    pub const PTY_SPAWN_FAILED: i32 = 6001;
+    pub const LOCAL_IO: i32 = 6002;
+
+    // 9xxx 内部错误
+    pub const PANIC: i32 = 9001;
+}
