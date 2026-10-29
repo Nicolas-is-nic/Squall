@@ -1,0 +1,285 @@
+import SwiftUI
+
+// MARK: - 通用控件（5.6 表单体系 / 5.7 按钮体系）
+
+/// 普通按钮（5.7 anchor-btn）：边框 line 透明底 文字 snow 12 圆角 5；hover 边框 fog
+struct AnchorButton: View {
+    @Environment(\.palette) private var p
+    let title: String
+    var action: () -> Void
+
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(p.snow)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 6)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radii.button)
+                        .stroke(hover ? p.fog : p.line, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .animation(p.hoverAnimation, value: hover)
+        .accessibilityLabel(Text(title))
+    }
+}
+
+/// 主按钮（5.7 anchor-btn pri）：amber 底，文字暗色（亮色主题白字）；hover 提亮
+struct AnchorPrimaryButton: View {
+    @Environment(\.palette) private var p
+    let title: String
+    var action: () -> Void
+
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(p.priText)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: Radii.button)
+                        .fill(hover ? p.priHoverBg : p.amber)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .animation(p.hoverAnimation, value: hover)
+        .accessibilityLabel(Text(title))
+    }
+}
+
+/// 文字按钮（危险操作用：hover 变 alert）
+struct AnchorTextButton: View {
+    @Environment(\.palette) private var p
+    let title: String
+    var danger = false
+    var action: () -> Void
+
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(hover ? (danger ? p.alert : p.amber) : p.fog)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .animation(p.hoverAnimation, value: hover)
+        .accessibilityLabel(Text(title))
+    }
+}
+
+/// 表单输入框（5.6 fld 输入框）：ink0 底 line 边框 圆角 5；聚焦 wave（不发光）
+struct AnchorTextField: View {
+    @Environment(\.palette) private var p
+    let placeholder: String
+    @Binding var text: String
+    var secure = false
+
+    @State private var focused = false
+    @FocusState private var keyFocused: Bool
+
+    var body: some View {
+        Group {
+            if secure {
+                SecureField(placeholder, text: $text)
+                    .textFieldStyle(.plain)
+            } else {
+                TextField(placeholder, text: $text)
+                    .textFieldStyle(.plain)
+            }
+        }
+        .font(.system(size: 12.5))
+        .foregroundStyle(p.snow)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: Radii.button)
+                .fill(p.ink0)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radii.button)
+                .stroke(focused ? p.wave : p.line, lineWidth: 1)
+        )
+        .focused($keyFocused)
+        .onChange(of: keyFocused) { focused = $0 }
+    }
+}
+
+/// 字段行（5.6 fld）：标签 58 右对齐 fog 12 + 输入框弹性宽
+struct FormFieldRow<Content: View>: View {
+    @Environment(\.palette) private var p
+    let label: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(p.fog)
+                .frame(width: 58, alignment: .trailing)
+            content()
+        }
+    }
+}
+
+/// 可折叠分组（5.6 dr-sec）：边框 line 底 ink1 圆角 7；摘要行 ▸ 展开旋转 90°
+struct CollapseSection<Content: View>: View {
+    @Environment(\.palette) private var p
+    let title: String
+    @ViewBuilder let content: () -> Content
+
+    @State private var expanded = false
+    @State private var headerHover = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button(action: { withAnimation(p.menuAnimation) { expanded.toggle() } }) {
+                HStack(spacing: 6) {
+                    // ▸ 展开 90° 旋转（0.15s）
+                    Text("▸")
+                        .font(.system(size: 10))
+                        .foregroundStyle(p.fog)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Text(title)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(headerHover ? p.amber : p.snow)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { headerHover = $0 }
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    content()
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 12)
+                .padding(.bottom, 12)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: Radii.menu)
+                .fill(p.ink1)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radii.menu)
+                .stroke(p.line, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(title))
+    }
+}
+
+/// 下拉选择（5.6）：ink2 底 line 边框 圆角 5；选中项暗 #2a2216 文字 amber
+struct AnchorDropdown: View {
+    @Environment(\.palette) private var p
+    let options: [String]
+    @Binding var selection: String
+
+    @State private var open = false
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Button(action: { open.toggle() }) {
+                HStack {
+                    Text(selection)
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.snow)
+                    Spacer()
+                    Text("▾")
+                        .font(.system(size: 9))
+                        .foregroundStyle(p.fog)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: Radii.button)
+                        .fill(p.ink2)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radii.button)
+                        .stroke(p.line, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if open {
+                VStack(spacing: 0) {
+                    ForEach(options, id: \.self) { opt in
+                        Button(action: {
+                            selection = opt
+                            open = false
+                        }) {
+                            HStack {
+                                Text(opt)
+                                    .font(.system(size: 12, weight: opt == selection ? .semibold : .regular))
+                                    .foregroundStyle(opt == selection ? p.dropdownSelectedText : p.snow)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(opt == selection ? p.dropdownSelectedBg : Color.clear)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: Radii.button)
+                        .fill(p.ink2)
+                        .shadow(color: Color.black.opacity(p.modalShadow.opacity),
+                                radius: 8, y: 2)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radii.button)
+                        .stroke(p.line, lineWidth: 1)
+                )
+                .zIndex(10)
+            }
+        }
+        .accessibilityLabel(Text(selection))
+    }
+}
+
+/// 开关（5.6 Switch）：轨道选中 amber / 未选 dot，把手白，约 28×16
+struct AnchorToggle: View {
+    @Environment(\.palette) private var p
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Button(action: { isOn.toggle() }) {
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(isOn ? p.amber : p.dot)
+                    .frame(width: 28, height: 16)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 12, height: 12)
+                    .offset(x: isOn ? 14 : 2)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .animation(p.hoverAnimation, value: isOn)
+    }
+}

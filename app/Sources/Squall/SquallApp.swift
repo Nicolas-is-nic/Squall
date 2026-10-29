@@ -7,10 +7,10 @@ struct SquallApp: App {
 
     var body: some Scene {
         WindowGroup(L10n.t("app.title")) {
-            TerminalWindowView()
-                .frame(minWidth: 640, minHeight: 400)
+            MainWindowView()
+                .frame(minWidth: LayoutMetrics.windowMinWidth,
+                       minHeight: LayoutMetrics.windowMinHeight)
         }
-        .windowToolbarStyle(.unified(showsTitle: true))
     }
 }
 
@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         instanceLock = InstanceLock.shared
         instanceLock?.activateExistingOrHold()
 
+        // 注册打包字体（Maple Mono / IBM Plex Mono，SIL OFL）
+        FontAssets.registerAll()
         // 前台激活（swift run 启动时确保成为常规应用并开窗）
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)

@@ -1,0 +1,194 @@
+import SwiftUI
+
+// MARK: - 主窗口（第 4 章布局）
+
+/// 布局：titlebar 全宽 40 → 下部 HStack{ rail 212 | VStack{ tabbar 40 + content } }。
+/// 隔离线：rail 与主区 1px line，tabbar 与 content 1px line。
+struct MainWindowView: View {
+    /// 取色走单例（本视图自身读环境拿不到注入值；子视图经 \.palette 注入获得）
+    private var p: ThemePalette { theme.palette }
+    @ObservedObject private var theme = ThemeManager.shared
+    @StateObject private var store = SessionStore()
+    @StateObject private var bookmarksStore = BookmarkStore()
+    @State private var showSettings = false
+    @State private var showManager = false
+    /// 「新建主机」入口打开管理器时直接进新建表单
+    @State private var managerStartsNew = false
+    var body: some View {
+        VStack(spacing: 0) {
+            TitlebarView()
+            HStack(spacing: 0) {
+                RailView { showSettings = true }
+                VStack(spacing: 0) {
+                    TabbarView(
+                        tabs: store.tabItems,
+                        selectedID: $store.selectedTabID,
+                        onOpenManager: { showManager = true },
+                        onNewTab: {
+                            // 新建钮：回 home 页（5.3）；清空全部会话才无 tab，
+                            // ANCHOR 行为是聚焦 home 语义，这里关闭选中会话的入口在 tab 上
+                            store.selectedTabID = nil
+                        },
+                        onSelect: { store.selectedTabID = $0 },
+                        onClose: { store.close($0) }
+                    )
+                    content
+                }
+            }
+        }
+        .background(p.ink0.ignoresSafeArea())
+        // 主题注入：子视图统一 @Environment(\.palette) 取色（8 章）
+        .environment(\.palette, theme.palette)
+        .background(WindowConfigurator())
+        // 主题切换 0.18s 全窗口过渡（7 章）
+        .animation(p.themeAnimation, value: theme.kind)
+        // 设置抽屉：右侧滑入 380px（方案 6 章；批③替换系统 sheet）
+        .overlay(alignment: .trailing) {
+            if showSettings {
+                SettingsDrawer(onClose: { showSettings = false })
+                    .transition(.move(edge: .trailing))
+                    .zIndex(90)
+            }
+        }
+        .animation(p.menuAnimation, value: showSettings)
+        .overlay {
+            // 连接管理器：页面内遮罩浮层（5.5；非系统 sheet）
+            if showManager {
+                ManagerOverlay(
+                    bookmarks: bookmarksStore,
+                    startsNew: managerStartsNew,
+                    onConnect: { store.newSession($0) },
+                    onClose: {
+                        showManager = false
+                        managerStartsNew = false
+                    }
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                .zIndex(100)
+            }
+        }
+        .animation(p.menuAnimation, value: showManager)
+        // 全局 toast 层（5.9）：最高层级
+        .overlay {
+            ToastOverlay()
+                .zIndex(200)
+        }
+    }
+
+    // MARK: 内容区：无会话 → home 页；有会话 → 全部终端保活叠放（切换不丢缓冲）
+
+    @ViewBuilder
+    private var content: some View {
+        if store.tabItems.isEmpty {
+            HomeView(
+                bookmarks: bookmarksStore,
+                onConnectBookmark: { bookmark in
+                    var cfg = bookmarksStore.config(for: bookmark)
+                    SettingsStore.shared.apply(to: &cfg)
+                    store.newSession(cfg)
+                },
+                onQuickConnect: { target in
+                    // 快速连接直连：密码留空，认证提示经 auth_prompt 事件弹层
+                    var cfg = SessionConfigSwift.ssh(
+                        host: target.host,
+                        port: target.port,
+                        username: target.username ?? NSUserName(),
+                        password: "")
+                    SettingsStore.shared.apply(to: &cfg)
+                    store.newSession(cfg)
+                },
+                onOpenManager: { showManager = true },
+                onNewHost: {
+                    managerStartsNew = true
+                    showManager = true
+                },
+                onLocalSession: { store.newLocalSession() }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ZStack {
+                // 全部会话保活：非选中仅隐藏（opacity 0 + 禁交互），切回不重建、缓冲不丢
+                ForEach(store.tabItems) { item in
+                    terminalPane(item)
+                        .opacity(item.id == store.selectedTabID ? 1 : 0)
+                        .offset(y: item.id == store.selectedTabID ? 0 : 4)
+                        .allowsHitTesting(item.id == store.selectedTabID)
+                        .accessibilityHidden(item.id != store.selectedTabID)
+                }
+            }
+            .background(p.termBg.ignoresSafeArea())
+            .animation(p.contentAnimation, value: store.selectedTabID)
+        }
+    }
+
+    private func terminalPane(_ item: SessionStore.TabItem) -> some View {
+        TerminalTabView(
+            session: item.session,
+            title: item.title,
+            onClose: { store.close(item.session) }
+        )
+        .id(item.id)
+        .padding(LayoutMetrics.terminalPadding) // 终端四边内边距 10（4 章）
+    }
+}
+
+// MARK: - NSWindow 配置（4 章：原生红黄绿保留，标题栏透明 + 全尺寸内容）
+
+struct WindowConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            guard let window = view.window else { return }
+            window.titlebarAppearsTransparent = true   // 标题栏透明
+            window.titleVisibility = .hidden           // 系统标题文字不画
+            window.styleMask.insert(.fullSizeContentView) // 内容延伸到标题栏区
+            window.isMovableByWindowBackground = true  // 背景拖拽（titlebar 整条可拖）
+            window.backgroundColor = .clear
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+// MARK: - 连接管理器占位（批②实现 5.5 弹窗本体）
+
+// MARK: - 管理器遮罩浮层（5.5：遮罩 scrim + 居中弹窗；点遮罩/Esc 关闭）
+
+struct ManagerOverlay: View {
+    @Environment(\.palette) private var p
+    @ObservedObject var bookmarks: BookmarkStore
+    let startsNew: Bool
+    let onConnect: (SessionConfigSwift) -> Void
+    let onClose: () -> Void
+
+    @State private var sshConfigEntries: [SshConfigEntry] = []
+
+    var body: some View {
+        ZStack {
+            // 遮罩 rgba(5,8,13,0.45)，点击关闭
+            Rectangle()
+                .fill(p.scrim)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onClose)
+
+            ConnectionManagerView(
+                bookmarks: bookmarks,
+                sshConfigEntries: sshConfigEntries,
+                onConnect: { cfg in
+                    onConnect(cfg)
+                    onClose()
+                },
+                startInNewMode: startsNew
+            )
+        }
+        .onAppear { sshConfigEntries = SshConfigParser.loadDefault() }
+        // Esc 关闭（5.10 交互底线：Esc 关弹窗）
+        .background {
+            Button("") { onClose() }
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+    }
+}

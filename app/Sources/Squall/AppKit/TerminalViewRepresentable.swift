@@ -2,19 +2,33 @@ import AppKit
 import SwiftUI
 import SwiftTerm
 
-/// SwiftTerm 终端视图的 SwiftUI 包装（AppKit 集成层，设计文档第 3 章）。
+// MARK: - Squall 终端视图（右键捕获子类）
+
+/// 拦截右键弹自绘菜单（5.8）；不调 super 避免系统菜单
+final class SquallTerminalView: TerminalView {
+    var onRightClick: ((NSPoint) -> Void)?
+
+    override func rightMouseDown(with event: NSEvent) {
+        onRightClick?(NSEvent.mouseLocation)
+    }
+}
+
+// MARK: - SwiftTerm 终端视图的 SwiftUI 包装（AppKit 集成层，设计文档第 3 章）
 ///
 /// 职责：NSViewRepresentable 包装、终端输出喂入、尺寸变化回传、
-/// 链接点击走默认处理器（cmd+点击）。
+/// 链接点击走默认处理器（cmd+点击）、终端主题应用（3.2 联动）。
 struct TerminalViewRepresentable: NSViewRepresentable {
     let session: TerminalSession
+    var onRightClick: ((NSPoint) -> Void)?
 
-    func makeNSView(context: Context) -> TerminalView {
-        let view = TerminalView(frame: .zero)
-        view.font = NSFont.monospacedSystemFont(ofSize: 16, weight: .regular)
+    func makeNSView(context: Context) -> SquallTerminalView {
+        let view = SquallTerminalView(frame: .zero)
+        view.font = Self.terminalFont(size: SettingsStore.shared.fontSize)
         view.terminalDelegate = context.coordinator
+        // 终端配色：按当前 UI 主题应用（3.2；UI 暗 → 琥珀暗，UI 亮 → 纸白）
+        Self.applyTerminalTheme(to: view)
+        view.onRightClick = onRightClick
 
-        // 输出流：Rust → actor → SwiftTerm 喂入
         // 输出流：Rust → actor → SwiftTerm 喂入（订阅即冲积压）
         let session = self.session
         let streamTask = Task { @MainActor [weak view] in
@@ -34,9 +48,34 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ nsView: TerminalView, context: Context) {}
+    func updateNSView(_ nsView: SquallTerminalView, context: Context) {
+        // 主题/字号变化经父视图重建抵达（幂等重配；方案 8 章联动）
+        Self.applyTerminalTheme(to: nsView)
+        let size = SettingsStore.shared.fontSize
+        if abs(nsView.font.pointSize - size) > 0.5 {
+            nsView.font = Self.terminalFont(size: size)
+        }
+        nsView.onRightClick = onRightClick
+    }
 
-    static func dismantleNSView(_ nsView: TerminalView, coordinator: Coordinator) {
+    /// 终端字体：Maple Mono（3.4，默认 16，设置可调 12~24）；缺失回退系统等宽
+    static func terminalFont(size: CGFloat) -> NSFont {
+        NSFont(name: "Maple Mono", size: size)
+            ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
+    /// 应用终端主题（背景/前景/光标/选区/ANSI 16 色）
+    @MainActor
+    static func applyTerminalTheme(to view: TerminalView) {
+        let theme = ThemeManager.shared.terminalTheme
+        view.nativeBackgroundColor = theme.background
+        view.nativeForegroundColor = theme.foreground
+        view.caretColor = theme.cursor
+        view.selectedTextBackgroundColor = theme.selection
+        view.terminal.installPalette(colors: theme.ansi.map { SwiftTerm.Color(nsColor: $0) })
+    }
+
+    static func dismantleNSView(_ nsView: SquallTerminalView, coordinator: Coordinator) {
         coordinator.streamTask?.cancel()
     }
 

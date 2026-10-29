@@ -1,0 +1,237 @@
+import SwiftUI
+
+// MARK: - 设置抽屉（方案 6 章：右侧滑入 380px，ink2 底，左边框 line）
+//
+// 内容沿用 M1 设置项（附录 A P0 键全集），容器与字段换皮：
+// 区块用 dr-sec 折叠组（5.6），字段用 fld 体系（标签 58 右对齐 + 自绘输入/下拉/开关）。
+
+struct SettingsDrawer: View {
+    @ObservedObject private var settings = SettingsStore.shared
+    @Environment(\.palette) private var p
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            // 透明捕获层：点击抽屉外关闭
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onClose)
+
+            VStack(spacing: 0) {
+                header
+                ScrollView {
+                    VStack(spacing: 10) {
+                        CollapseSection(title: L10n.t("settings.terminal")) {
+                            terminalFields
+                        }
+                        CollapseSection(title: L10n.t("settings.connection")) {
+                            connectionFields
+                        }
+                        CollapseSection(title: L10n.t("settings.general")) {
+                            generalFields
+                        }
+                    }
+                    .padding(12)
+                }
+            }
+            .frame(width: 380)
+            .frame(maxHeight: .infinity)
+            .background(p.ink2)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(p.line).frame(width: 1)
+            }
+        }
+    }
+
+    // MARK: 头部：标题 + 关闭
+
+    private var header: some View {
+        HStack {
+            Text(L10n.t("settings.title"))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(p.snow)
+            Spacer()
+            Button(action: onClose) {
+                Text("×")
+                    .font(.system(size: 15))
+                    .foregroundStyle(p.fog)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: Radii.small)
+                            .fill(Color.clear)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                // 关闭钮 hover 变琥珀（5.7 文字类 hover）
+            }
+            .accessibilityLabel(Text(L10n.t("common.cancel")))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(p.line).frame(height: 1)
+        }
+    }
+
+    // MARK: 终端区字段
+
+    @State private var fontSizeText = ""
+    @State private var scrollbackText = ""
+    @State private var readyTimeoutText = ""
+    @State private var keepaliveIntervalText = ""
+
+    @ViewBuilder
+    private var terminalFields: some View {
+        // 字号：fld 行 + 数值输入（12~24 约束，应用即改终端字体）
+        FormFieldRow(label: L10n.t("settings.fontSize")) {
+            NumberFieldRow(value: Int(settings.fontSize), range: 12...24) {
+                settings.fontSize = Double($0)
+            }
+        }
+        FormFieldRow(label: L10n.t("settings.scrollback")) {
+            NumberFieldRow(value: settings.scrollback, range: 100...100_000, step: 100) {
+                settings.scrollback = $0
+            }
+        }
+        FormFieldRow(label: L10n.t("settings.cursorStyle")) {
+            AnchorDropdown(
+                options: [L10n.t("settings.cursor.block"), L10n.t("settings.cursor.bar"), L10n.t("settings.cursor.underline")],
+                selection: Binding(
+                    get: { cursorStyleLabel(settings.cursorStyle) },
+                    set: { settings.cursorStyle = cursorStyleKey($0) }
+                ))
+        }
+        FormFieldRow(label: L10n.t("settings.cursorBlink")) {
+            HStack {
+                AnchorToggle(isOn: $settings.cursorBlink)
+                Spacer()
+            }
+        }
+        FormFieldRow(label: L10n.t("settings.terminalType")) {
+            AnchorTextField(placeholder: "xterm-256color", text: $settings.terminalType)
+        }
+    }
+
+    // MARK: 连接区字段
+
+    @ViewBuilder
+    private var connectionFields: some View {
+        FormFieldRow(label: L10n.t("settings.readyTimeout")) {
+            NumberFieldRow(value: Int(settings.sshReadyTimeout), range: 1000...600_000, step: 1000, suffix: "ms") {
+                settings.sshReadyTimeout = Double($0)
+            }
+        }
+        FormFieldRow(label: L10n.t("settings.keepaliveInterval")) {
+            NumberFieldRow(value: Int(settings.keepaliveInterval), range: 0...600_000, step: 1000, suffix: "ms") {
+                settings.keepaliveInterval = Double($0)
+            }
+        }
+        FormFieldRow(label: L10n.t("settings.keepaliveCount")) {
+            NumberFieldRow(value: settings.keepaliveCountMax, range: 1...60) {
+                settings.keepaliveCountMax = $0
+            }
+        }
+    }
+
+    // MARK: 通用区字段
+
+    @ViewBuilder
+    private var generalFields: some View {
+        FormFieldRow(label: L10n.t("settings.execMac")) {
+            AnchorTextField(placeholder: "/bin/zsh", text: $settings.execMac)
+        }
+        FormFieldRow(label: L10n.t("settings.language")) {
+            VStack(alignment: .leading, spacing: 4) {
+                AnchorDropdown(
+                    options: [L10n.t("settings.language.system"), "简体中文", "English"],
+                    selection: Binding(
+                        get: { languageLabel(settings.language) },
+                        set: { settings.language = languageKey($0) }
+                    ))
+                Text(L10n.t("settings.language.restartHint"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.fog.opacity(0.8))
+            }
+        }
+    }
+
+    // MARK: 光标风格 ↔ key 映射
+
+    private func cursorStyleLabel(_ key: String) -> String {
+        switch key {
+        case "bar": return L10n.t("settings.cursor.bar")
+        case "underline": return L10n.t("settings.cursor.underline")
+        default: return L10n.t("settings.cursor.block")
+        }
+    }
+
+    private func cursorStyleKey(_ label: String) -> String {
+        if label == L10n.t("settings.cursor.bar") { return "bar" }
+        if label == L10n.t("settings.cursor.underline") { return "underline" }
+        return "block"
+    }
+
+    // MARK: 语言 ↔ key 映射
+
+    private func languageLabel(_ key: String) -> String {
+        switch key {
+        case "zh": return "简体中文"
+        case "en": return "English"
+        default: return L10n.t("settings.language.system")
+        }
+    }
+
+    private func languageKey(_ label: String) -> String {
+        if label == "简体中文" { return "zh" }
+        if label == "English" { return "en" }
+        return "system"
+    }
+}
+
+// MARK: - 数值字段行（fld 体系）：-/+ 按钮 + 数值文本 + 单位
+
+struct NumberFieldRow: View {
+    @Environment(\.palette) private var p
+    let value: Int
+    let range: ClosedRange<Int>
+    var step: Int = 1
+    var suffix: String = ""
+    let onChange: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            numberButton("−") { apply(value - step) }
+            Text("\(value)")
+                .font(FontAssets.plexMono(12))
+                .foregroundStyle(p.snow)
+                .frame(minWidth: 52)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: Radii.button).fill(p.ink0))
+            numberButton("+") { apply(value + step) }
+            if !suffix.isEmpty {
+                Text(suffix)
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.fog)
+            }
+            Spacer()
+        }
+    }
+
+    private func numberButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(symbol)
+                .font(.system(size: 12))
+                .foregroundStyle(p.fog)
+                .frame(width: 20, height: 20)
+                .background(RoundedRectangle(cornerRadius: Radii.small).fill(p.ink0))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func apply(_ newValue: Int) {
+        onChange(min(range.upperBound, max(range.lowerBound, newValue)))
+    }
+}

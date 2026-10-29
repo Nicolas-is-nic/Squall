@@ -1,0 +1,199 @@
+import SwiftUI
+
+// MARK: - Tab 条（5.3 anchor-tabbar）
+
+/// 高 40，ink1 底，下边框 1px line，横向 padding 10，元素间距 6。
+/// 布局：连接管理器钮 | tab 列表（横向滚动）| 新建钮 | 弹性空隙 | 昼夜切换。
+struct TabbarView: View {
+    @Environment(\.palette) private var p
+    @ObservedObject var theme = ThemeManager.shared
+    let tabs: [SessionStore.TabItem]
+    @Binding var selectedID: UUID?
+    let onOpenManager: () -> Void
+    let onNewTab: () -> Void
+    let onSelect: (UUID) -> Void
+    let onClose: (TerminalSession) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            managerButton
+            tabsStrip
+            newTabButton
+            Spacer(minLength: 0)
+            themeButton
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity)
+        .frame(height: LayoutMetrics.tabbarHeight)
+        .background(p.ink1)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(p.line).frame(height: 1)
+        }
+    }
+
+    // MARK: 连接管理器按钮（5.3 anchor-mgr-btn）
+
+    @State private var mgrHover = false
+
+    private var managerButton: some View {
+        Button(action: onOpenManager) {
+            HStack(spacing: 6) {
+                AnchorIcon(kind: .folderOpen, side: 12)
+                Text(L10n.t("mgr.open"))
+                    .font(.system(size: 12))
+            }
+            .fixedSize()
+            .foregroundStyle(mgrHover ? p.amber : p.fog)
+            .padding(.horizontal, 10)
+            .frame(height: LayoutMetrics.mgrBtnHeight)
+            .overlay(
+                RoundedRectangle(cornerRadius: Radii.button)
+                    .stroke(p.line, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { mgrHover = $0 }
+        .animation(p.hoverAnimation, value: mgrHover)
+        .accessibilityLabel(Text(L10n.t("mgr.open")))
+    }
+
+    // MARK: tab 列表（不换行，超出横向滚动，隐藏滚动条）
+
+    private var tabsStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(tabs) { item in
+                    TabChipView(
+                        title: item.title,
+                        selected: item.id == selectedID,
+                        onSelect: { onSelect(item.id) },
+                        onClose: { onClose(item.session) }
+                    )
+                }
+            }
+            .padding(.vertical, 1) // 防止 29px tab 在 40px 条内被裁剪阴影
+        }
+        .scrollIndicators(.hidden)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+
+    // MARK: 新建按钮（5.3 anchor-newtab：26×26 虚线边框，点击回 home 页）
+
+    @State private var newTabHover = false
+
+    private var newTabButton: some View {
+        Button(action: onNewTab) {
+            Text("+")
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(newTabHover ? p.amber : p.fog)
+                .frame(width: LayoutMetrics.newtabSize, height: LayoutMetrics.newtabSize)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radii.button)
+                        .strokeBorder(newTabHover ? p.amber : p.line,
+                                      style: StrokeStyle(lineWidth: 1, dash: [3])
+                        )
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { newTabHover = $0 }
+        .animation(p.hoverAnimation, value: newTabHover)
+        .accessibilityLabel(Text(L10n.t("terminal.newLocal")))
+    }
+
+    // MARK: 昼夜切换（5.3 anchor-theme-btn：高 26 药丸；亮色显「黑夜」+月亮，暗色显「白天」+太阳）
+
+    @State private var themeHover = false
+
+    private var themeButton: some View {
+        Button(action: { theme.toggle() }) {
+            HStack(spacing: 6) {
+                AnchorIcon(kind: theme.kind == .light ? .moon : .sun, side: 12)
+                Text(theme.kind == .light ? L10n.t("theme.toLight") : L10n.t("theme.toDark"))
+                    .font(.system(size: 12))
+            }
+            .fixedSize()
+            .foregroundStyle(themeHover ? p.amber : p.fog)
+            .padding(.horizontal, 12)
+            .frame(height: LayoutMetrics.themeBtnHeight)
+            .overlay(Capsule().stroke(themeHover ? p.amber : p.line, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { themeHover = $0 }
+        .animation(p.hoverAnimation, value: themeHover)
+        .accessibilityLabel(Text(L10n.t("theme.toLight")))
+    }
+}
+
+// MARK: - 单个 tab（5.3：高 29 圆角 6，状态点 + 标题 + 关闭钮）
+
+struct TabChipView: View {
+    @Environment(\.palette) private var p
+    let title: String
+    let selected: Bool
+    let onSelect: () -> Void
+    let onClose: () -> Void
+
+    @State private var rowHover = false
+    @State private var closeHover = false
+
+    var body: some View {
+        HStack(spacing: 7) {
+            // 状态点：6px，激活 signal + 光晕，默认 dot
+            Circle()
+                .fill(selected ? p.signal : p.dot)
+                .frame(width: 6, height: 6)
+                .shadow(color: selected ? p.signal.opacity(0.9) : .clear, radius: 3)
+
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(selected ? p.snow : p.fog)
+                .lineLimit(1)
+                .frame(maxWidth: 140, alignment: .leading)
+
+            closeButton
+        }
+        .padding(.horizontal, 12)
+        .frame(height: LayoutMetrics.tabHeight)
+        .background(
+            RoundedRectangle(cornerRadius: Radii.tab)
+                .fill(selected ? p.ink2 : Color.clear)
+        )
+        .overlay(
+            // 激活 tab：ink2 底 + 内描边 1px line
+            RoundedRectangle(cornerRadius: Radii.tab)
+                .stroke(selected ? p.line : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onHover { rowHover = $0 }
+        .onTapGesture(perform: onSelect)
+        .animation(p.hoverAnimation, value: rowHover)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel(Text(title))
+        .accessibilityAction(named: Text(L10n.t("tab.close"))) { onClose() }
+    }
+
+    /// 关闭钮：16×16，默认透明（hover 所在 tab 显现）；hover 红
+    private var closeButton: some View {
+        Button(action: onClose) {
+            Text("×")
+                .font(.system(size: 13))
+                .foregroundStyle(closeHover ? p.closeHoverText : p.fog)
+                .frame(width: LayoutMetrics.tabCloseSize, height: LayoutMetrics.tabCloseSize)
+                .background(
+                    RoundedRectangle(cornerRadius: Radii.small)
+                        .fill(closeHover ? p.closeHoverBg : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(rowHover ? 1 : 0)
+        .onHover { closeHover = $0 }
+        .animation(p.hoverAnimation, value: closeHover)
+        .accessibilityLabel(Text(L10n.t("tab.close")))
+    }
+}

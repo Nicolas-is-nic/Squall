@@ -1,8 +1,10 @@
 import SwiftUI
 import SwiftTerm
 
-/// 单个终端标签：终端视图 + host key / 2FA 交互弹层
+// MARK: - 单个终端标签：终端视图 + 右键菜单 + host key / 2FA 模态 + 断线 toast
+
 struct TerminalTabView: View {
+    @Environment(\.palette) private var p
     let session: TerminalSession
     let title: String
     let onClose: () -> Void
@@ -10,7 +12,12 @@ struct TerminalTabView: View {
     @State private var hostKeyPrompt: HostKeyPrompt?
     @State private var authPrompt: AuthPromptData?
     @State private var answers: [String] = []
-    @State private var connectionError: String?
+    @State private var contextMenu: ContextMenuState?
+
+    struct ContextMenuState {
+        let point: CGPoint
+        let entries: [ContextMenuEntry]
+    }
 
     struct HostKeyPrompt: Identifiable {
         let id = UUID()
@@ -29,24 +36,145 @@ struct TerminalTabView: View {
     }
 
     var body: some View {
-        TerminalViewRepresentable(session: session)
-            .id(session.id)
-            .ignoresSafeArea(.container, edges: .bottom)
-            .task { await listenEvents() }
-            .sheet(item: $hostKeyPrompt) { prompt in
-                hostKeySheet(prompt)
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                TerminalViewRepresentable(
+                    session: session,
+                    onRightClick: { screenPoint in
+                        showContextMenu(at: screenPoint, in: geo)
+                    }
+                )
+                .id(session.id)
+
+                // 右键菜单（5.8）：跟随点击位置
+                if let menu = contextMenu {
+                    AnchorContextMenuView(entries: menu.entries, onDismiss: { contextMenu = nil })
+                        .position(menu.point)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
             }
-            .sheet(item: $authPrompt) { prompt in
-                authSheet(prompt)
+        }
+        .animation(p.menuAnimation, value: contextMenu?.point)
+        .ignoresSafeArea(.container, edges: .bottom)
+        .task { await listenEvents() }
+
+        // MARK: host key 确认模态（5.10）
+        .overlay {
+            if let prompt = hostKeyPrompt {
+                AnchorModal(title: L10n.t("ssh.hostkey.title"), width: 460, onDismiss: { hostKeyPrompt = nil }) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(prompt.knownKind == "changed"
+                             ? L10n.t("ssh.hostkey.changed", prompt.host)
+                             : L10n.t("ssh.hostkey.unknown", prompt.host))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(p.fog)
+                        // 主机指纹：IBM Plex Mono 13 amber 整行（5.10）
+                        Text("\(prompt.keyType) SHA256:\(prompt.fingerprint)")
+                            .font(FontAssets.plexMono(13))
+                            .foregroundStyle(p.amber)
+                            .textSelection(.enabled)
+                            .lineLimit(2)
+                        ModalButtonRow(
+                                cancelTitle: L10n.t("common.reject"),
+                                onCancel: {
+                                    Task { try? await session.confirmHostKey(accept: false, writeKnownHosts: false) }
+                                    hostKeyPrompt = nil
+                                },
+                            extraTitle: L10n.t("ssh.hostkey.acceptOnce"),
+                            onExtra: {
+                                Task { try? await session.confirmHostKey(accept: true, writeKnownHosts: false) }
+                                hostKeyPrompt = nil
+                            },
+                            onConfirm: {
+                                Task {
+                                    try? await session.confirmHostKey(accept: true, writeKnownHosts: true)
+                                    ToastManager.shared.show(.success, L10n.t("toast.knownHostsSaved"))
+                                }
+                                hostKeyPrompt = nil
+                            }
+                        )
+                    }
+                }
             }
-            .alert(L10n.t("ssh.error.title"), isPresented: Binding(get: { connectionError != nil }, set: { _ in connectionError = nil })) {
-                Button(L10n.t("common.ok"), role: .cancel) {}
-            } message: {
-                Text(connectionError ?? "")
+        }
+
+        // MARK: 2FA 应答模态（5.10）
+        .overlay {
+            if let prompt = authPrompt {
+                AnchorModal(title: prompt.name.isEmpty ? L10n.t("ssh.authprompt.title") : prompt.name,
+                            onDismiss: { authPrompt = nil }) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !prompt.instruction.isEmpty {
+                            Text(prompt.instruction)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(p.fog)
+                        }
+                        ForEach(Array(prompt.prompts.enumerated()), id: \.offset) { idx, item in
+                            FormFieldRow(label: item.prompt) {
+                                AnchorTextField(placeholder: "", text: binding(idx), secure: !item.echo)
+                            }
+                        }
+                        HStack {
+                            Spacer()
+                            AnchorPrimaryButton(title: L10n.t("ssh.connect")) {
+                                let final = prompt.prefillPassword && prompt.prompts.count == 1 && answers[0].isEmpty
+                                    ? nil // 留空由 Rust 端预填逻辑处理
+                                    : answers
+                                Task { try? await session.answer(final ?? answers) }
+                                authPrompt = nil
+                            }
+                        }
+                    }
+                }
             }
+        }
     }
 
-    // ---- 事件监听：host key 确认、2FA、断开 ----
+    // MARK: 右键菜单（5.8：复制/粘贴/清除缓冲/断开）
+
+    private func showContextMenu(at screenPoint: NSPoint, in geo: GeometryProxy) {
+        // 屏幕坐标（左下原点）→ 视图坐标（左上原点）
+        guard let winFrame = NSApp.keyWindow?.frame else { return }
+        let viewFrame = geo.frame(in: .global)
+        let x = screenPoint.x - winFrame.origin.x - viewFrame.minX
+        let y = viewFrame.height - (screenPoint.y - winFrame.origin.y - viewFrame.minY)
+
+        // 捕获终端视图引用执行复制/粘贴/清缓冲
+        guard let termView = NSApp.keyWindow?.firstResponder as? TerminalView ?? findTerminalView() else {
+            contextMenu = ContextMenuState(point: CGPoint(x: x, y: y), entries: baseEntries(termView: nil))
+            return
+        }
+        contextMenu = ContextMenuState(point: CGPoint(x: x, y: y), entries: baseEntries(termView: termView))
+    }
+
+    /// 从视图层级找 SwiftTerm 终端视图
+    private func findTerminalView() -> TerminalView? {
+        guard let contentView = NSApp.keyWindow?.contentView else { return nil }
+        var stack: [NSView] = [contentView]
+        while let view = stack.popLast() {
+            if let terminal = view as? TerminalView { return terminal }
+            stack.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
+    private func baseEntries(termView: TerminalView?) -> [ContextMenuEntry] {
+        [
+            .caption(L10n.t("ctx.cap")),
+            .item(label: L10n.t("ctx.copy"), shortcut: "⌘C") { termView?.copy(NSNull()) },
+            .item(label: L10n.t("ctx.paste"), shortcut: "⌘V") { termView?.paste(NSNull()) },
+            .item(label: L10n.t("ctx.clearBuffer")) { termView?.terminal.clearScrollback() },
+            .separator,
+            .item(label: L10n.t("ctx.disconnect"), danger: true) {
+                Task {
+                    // 只关会话；session_closed 事件流负责 toast 与 tab 移除
+                    try? await session.close()
+                }
+            },
+        ]
+    }
+
+    // MARK: 事件监听：host key 确认、2FA、断开
 
     private func listenEvents() async {
         let stream = await session.subscribeEvents()
@@ -71,11 +199,15 @@ struct TerminalTabView: View {
                 )
                 answers = Array(repeating: "", count: prompts.count)
             case "session_closed":
+                // 断线提示 → toast（方案 6 章）；关闭 tab
                 let reason = str(event.payload, "reason")
                 if reason == "error" {
                     let detail = str(event.payload, "message")
-                    connectionError = detail.isEmpty ? L10n.t("ssh.error.closed") : detail
+                    ToastManager.shared.show(.error, detail.isEmpty ? L10n.t("ssh.error.closed") : detail)
+                } else {
+                    ToastManager.shared.show(.info, L10n.t("ssh.error.closed"))
                 }
+                onClose()
             default:
                 break // 未知事件忽略（契约）
             }
@@ -84,71 +216,6 @@ struct TerminalTabView: View {
 
     private func str(_ dict: [String: Any], _ key: String) -> String {
         dict[key] as? String ?? ""
-    }
-
-    // ---- host key 确认弹层 ----
-
-    private func hostKeySheet(_ prompt: HostKeyPrompt) -> some View {
-        VStack(spacing: 12) {
-            Text(L10n.t("ssh.hostkey.title")).font(.headline)
-            Text(prompt.knownKind == "changed"
-                 ? L10n.t("ssh.hostkey.changed", prompt.host)
-                 : L10n.t("ssh.hostkey.unknown", prompt.host))
-            Text("\(prompt.keyType) SHA256:\(prompt.fingerprint)")
-                .font(.system(.caption, design: .monospaced))
-                .lineLimit(2)
-            HStack {
-                Button(L10n.t("common.reject"), role: .destructive) {
-                    Task { try? await session.confirmHostKey(accept: false, writeKnownHosts: false) }
-                    hostKeyPrompt = nil
-                }
-                Spacer()
-                Button(L10n.t("ssh.hostkey.acceptOnce")) {
-                    Task { try? await session.confirmHostKey(accept: true, writeKnownHosts: false) }
-                    hostKeyPrompt = nil
-                }
-                Button(L10n.t("ssh.hostkey.acceptSave")) {
-                    Task { try? await session.confirmHostKey(accept: true, writeKnownHosts: true) }
-                    hostKeyPrompt = nil
-                }
-                .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding()
-        .frame(width: 440)
-    }
-
-    // ---- 2FA 应答弹层 ----
-
-    private func authSheet(_ prompt: AuthPromptData) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(L10n.t("ssh.authprompt.title")).font(.headline)
-            if !prompt.instruction.isEmpty {
-                Text(prompt.instruction).font(.caption)
-            }
-            ForEach(Array(prompt.prompts.enumerated()), id: \.offset) { idx, item in
-                if item.echo {
-                    TextField(item.prompt, text: binding(idx))
-                        .textFieldStyle(.roundedBorder)
-                } else {
-                    SecureField(item.prompt, text: binding(idx))
-                        .textFieldStyle(.roundedBorder)
-                }
-            }
-            HStack {
-                Spacer()
-                Button(L10n.t("ssh.connect")) {
-                    let final = prompt.prefillPassword && prompt.prompts.count == 1 && answers[0].isEmpty
-                        ? nil // 留空由 Rust 端预填逻辑处理（当前实现为直接发送空串，用户应填写）
-                        : answers
-                    Task { try? await session.answer(final ?? answers) }
-                    authPrompt = nil
-                }
-                .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding()
-        .frame(width: 400)
     }
 
     private func binding(_ idx: Int) -> Binding<String> {

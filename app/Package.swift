@@ -20,7 +20,11 @@ let package = Package(
                 .product(name: "GRDB", package: "GRDB.swift"),
                 "SquallCoreLib",
             ],
-            path: "Sources/Squall"
+            path: "Sources/Squall",
+            resources: [
+                // 字体资产（Maple Mono / IBM Plex Mono，SIL OFL）与 UI 资源
+                .process("Resources")
+            ]
         ),
         .testTarget(
             name: "SquallTests",

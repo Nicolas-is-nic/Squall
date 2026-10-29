@@ -128,6 +128,39 @@ final class BookmarkStore: ObservableObject {
                 username: bookmark.username, password: pw)
         }
     }
+    // MARK: 空文件夹（管理器树用；文件夹=category 分组视图，无实体表）
+
+    private static let emptyFoldersKey = "mgr.emptyFolders"
+
+    /// 用户手动创建的空文件夹（持久化 UserDefaults；有书签后从列表移除）
+    @Published var emptyFolders: [String] = [] {
+        didSet {
+            UserDefaults.standard.set(emptyFolders, forKey: Self.emptyFoldersKey)
+        }
+    }
+
+    /// 新建文件夹（重名忽略）
+    func addFolder(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        let used = Set(bookmarks.compactMap(\.category)).union(emptyFolders)
+        guard !used.contains(trimmed) else { return }
+        emptyFolders.append(trimmed)
+    }
+
+    /// 删除空文件夹（仅当该分类下已无书签）
+    func removeFolder(_ name: String) {
+        let hasBookmarks = bookmarks.contains { $0.category == name }
+        guard !hasBookmarks else { return }
+        emptyFolders.removeAll { $0 == name }
+    }
+
+    /// 全部分类名（书签 category 去重 + 空文件夹，排序）
+    var allCategories: [String] {
+        let fromBookmarks = Set(bookmarks.compactMap(\.category))
+        return Array(fromBookmarks.union(emptyFolders)).sorted()
+    }
+
 }
 
 /// Keychain 读写工具（Generic Password；M1 简化为同步接口）
