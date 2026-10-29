@@ -35,6 +35,36 @@ impl ScResult {
     }
 }
 
+/// 跨 FFI 的 JSON 值结构（sc_sftp_call 等的返回载体）。
+/// Swift 侧用毕必须调用 sc_value_free 释放。
+#[repr(C)]
+pub struct ScValue {
+    pub json: *mut c_char,
+}
+
+impl ScValue {
+    /// 由 JSON 文本构造
+    pub fn from_json(text: String) -> Self {
+        let cstr = CString::new(text)
+            .unwrap_or_else(|_| CString::new("{}").expect("空对象常量合法"));
+        Self { json: cstr.into_raw() }
+    }
+
+    /// 空值（错误路径）
+    pub fn null() -> Self {
+        Self { json: std::ptr::null_mut() }
+    }
+
+    /// 释放 json 指针（对应 sc_value_free）
+    pub fn free(&mut self) {
+        if !self.json.is_null() {
+            // 安全：json 由 CString::into_raw 产生，此处收回所有权并立即丢弃
+            unsafe { drop(CString::from_raw(self.json)) };
+            self.json = std::ptr::null_mut();
+        }
+    }
+}
+
 /// 领域错误：错误码 + 消息
 #[derive(Debug, Clone)]
 pub struct ScError {
@@ -72,6 +102,11 @@ pub mod codes {
     pub const PEER_CLOSED: i32 = 3003;
     pub const BUFFER_OVERFLOW: i32 = 3004;
 
+    // 4xxx SFTP 操作
+    pub const SFTP_NO_SESSION: i32 = 4001;
+    pub const SFTP_INIT_FAILED: i32 = 4002;
+    pub const SFTP_OP_FAILED: i32 = 4003;
+    pub const SFTP_CANCELLED: i32 = 4004;
     // 6xxx 本地资源
     pub const PTY_SPAWN_FAILED: i32 = 6001;
     pub const LOCAL_IO: i32 = 6002;

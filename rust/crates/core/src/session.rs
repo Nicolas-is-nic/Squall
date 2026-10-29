@@ -106,9 +106,9 @@ struct SessionState {
 }
 
 /// SSH 传输持有物
-struct SshTransport {
+pub(crate) struct SshTransport {
     write_half: russh::ChannelWriteHalf<russh::client::Msg>,
-    handle: russh::client::Handle<SquallHandler>,
+    pub(crate) handle: std::sync::Arc<russh::client::Handle<SquallHandler>>,
     pump: tokio::task::JoinHandle<()>,
 }
 
@@ -123,8 +123,11 @@ pub struct Session {
     /// 本地 PTY 读泵线程句柄（close 时 join）
     pump: Mutex<Option<std::thread::JoinHandle<()>>>,
     // SSH 传输
-    ssh: Mutex<Option<SshTransport>>,
+    pub(crate) ssh: Mutex<Option<SshTransport>>,
+    // SFTP 子系统（懒初始化；close 时取消全部任务）
+    pub(crate) sftp: Mutex<Option<Arc<crate::sftp::SftpState>>>,
 }
+
 
 // 安全：Session 跨 FFI 传递给 Swift，Swift 侧只经 C ABI 访问；
 // 回调中的裸指针 user_data 由 Swift 侧保证存活期覆盖会话生命周期。
@@ -157,6 +160,7 @@ impl Session {
             closed: std::sync::atomic::AtomicBool::new(false),
             pump: Mutex::new(None),
             ssh: Mutex::new(None),
+            sftp: Mutex::new(None),
         })
     }
 
@@ -249,7 +253,7 @@ impl Session {
                 }
             }
         });
-        *self.ssh.lock().unwrap() = Some(SshTransport { write_half, handle, pump });
+        *self.ssh.lock().unwrap() = Some(SshTransport { write_half, handle: Arc::new(handle), pump });
     }
 
     /// 注册数据回调；注册后补投缓冲数据（先发待发事件保证 opened 先行）
@@ -342,6 +346,11 @@ impl Session {
             return; // 已关闭，幂等返回
         }
         // SSH 分支：断开连接并等待泵任务退出
+        // SFTP：先取消全部在途任务（任务将经 sftp_task_done 上报取消；
+        // close 即取消是 4.2 契约：task_id 与会话生命周期绑定）
+        if let Some(state) = self.sftp.lock().unwrap().as_ref() {
+            state.cancel_all();
+        }
         if let Some(ssh) = self.ssh.lock().unwrap().take() {
             ssh.pump.abort();
             crate::ssh::runtime().block_on(async {

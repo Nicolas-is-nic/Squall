@@ -30,6 +30,9 @@ struct SettingsDrawer: View {
                         CollapseSection(title: L10n.t("settings.general")) {
                             generalFields
                         }
+                        CollapseSection(title: L10n.t("settings.sftpSection")) {
+                            sftpFields
+                        }
                     }
                     .padding(12)
                 }
@@ -41,6 +44,73 @@ struct SettingsDrawer: View {
                 Rectangle().fill(p.line).frame(width: 1)
             }
         }
+    }
+
+    // MARK: SFTP 与传输字段（M2b：附录 A P1 键收口）
+
+    @State private var editorText = ""
+    @State private var startDirText = ""
+
+    private var sftpFields: some View {
+        VStack(spacing: 8) {
+            FormFieldRow(label: L10n.t("settings.showHidden")) {
+                AnchorToggle(isOn: $settings.sftpShowHidden)
+            }
+            FormFieldRow(label: L10n.t("settings.dragDrop")) {
+                AnchorDropdown(
+                    options: [L10n.t("settings.dragDrop.ask"), L10n.t("settings.dragDrop.overwrite"), L10n.t("settings.dragDrop.skip")],
+                    selection: Binding(
+                        get: {
+                            switch settings.dragDropBehavior {
+                            case "overwrite": return L10n.t("settings.dragDrop.overwrite")
+                            case "skip": return L10n.t("settings.dragDrop.skip")
+                            default: return L10n.t("settings.dragDrop.ask")
+                            }
+                        },
+                        set: { label in
+                            if label == L10n.t("settings.dragDrop.overwrite") { settings.dragDropBehavior = "overwrite" }
+                            else if label == L10n.t("settings.dragDrop.skip") { settings.dragDropBehavior = "skip" }
+                            else { settings.dragDropBehavior = "ask" }
+                        }
+                    )
+                )
+            }
+            FormFieldRow(label: L10n.t("settings.externalEditor")) {
+                AnchorTextField(placeholder: "/usr/local/bin/vim", text: $editorText)
+            }
+            FormFieldRow(label: L10n.t("settings.startDir")) {
+                AnchorTextField(placeholder: L10n.t("settings.startDirHint"), text: $startDirText)
+            }
+            FormFieldRow(label: L10n.t("settings.autoRefresh")) {
+                AnchorToggle(isOn: $settings.autoRefreshSftp)
+            }
+            FormFieldRow(label: L10n.t("settings.colSize")) {
+                AnchorToggle(isOn: Binding(
+                    get: { settings.fileProps.contains("size") },
+                    set: { on in
+                        settings.fileProps = on
+                            ? (settings.fileProps + ["size"])
+                            : settings.fileProps.filter { $0 != "size" }
+                    }
+                ))
+            }
+            FormFieldRow(label: L10n.t("settings.colDate")) {
+                AnchorToggle(isOn: Binding(
+                    get: { settings.fileProps.contains("modifyTime") },
+                    set: { on in
+                        settings.fileProps = on
+                            ? (settings.fileProps + ["modifyTime"])
+                            : settings.fileProps.filter { $0 != "modifyTime" }
+                    }
+                ))
+            }
+        }
+        .onAppear {
+            editorText = settings.externalEditor
+            startDirText = settings.startDirectoryLocal
+        }
+        .onChange(of: editorText) { settings.externalEditor = $0 }
+        .onChange(of: startDirText) { settings.startDirectoryLocal = $0 }
     }
 
     // MARK: 头部：标题 + 关闭

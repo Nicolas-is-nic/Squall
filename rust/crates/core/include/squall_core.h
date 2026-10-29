@@ -42,6 +42,16 @@ sc_result sc_session_resize(sc_handle handle, uint16_t cols, uint16_t rows);
 sc_result sc_session_confirm_host_key(sc_handle handle, bool accept, bool write_known_hosts);
 sc_result sc_session_answer(sc_handle handle, const char *responses_json);
 
+/* SFTP：轻量操作同步返回，大任务异步经事件回推（进度节流 100ms/1%） */
+typedef struct sc_value {
+    char *json; /* 需 sc_value_free 释放；错误时为 NULL */
+} sc_value;
+
+sc_value sc_sftp_call(sc_handle handle, const char *op_json, sc_result *result);
+int64_t sc_sftp_task_new(sc_handle handle, const char *task_json, sc_result *result);
+sc_result sc_transfer_cancel(sc_handle handle, int64_t task_id);
+void sc_value_free(sc_value *value);
+
 /* 内存回收 */
 void sc_result_free(sc_result *result);
 

@@ -1,14 +1,25 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "squall:events",
-  "title": "Squall 事件契约（ver 1）",
-  "description": "Rust 核心经 on_event_json 回调投递给 Swift 侧的事件信封与负载。两侧共享本文件作为契约；变更需升 ver 字段。Swift 侧对未知 type 一律忽略并记日志。",
+  "title": "Squall 事件契约（ver 2）",
+  "description": "Rust 核心经 on_event_json 回调投递给 Swift 侧的事件信封与负载。两侧共享本文件作为契约；变更需升 ver 字段。Swift 侧对未知 type 一律忽略并记日志。 ver 2 变更：sftp_task_done 新增可选 data 字段（list 任务结果经此送达），其余不变。",
   "type": "object",
-  "required": ["ver", "type", "payload"],
+  "required": [
+    "ver",
+    "type",
+    "payload"
+  ],
   "properties": {
-    "ver": { "type": "integer", "const": 1 },
-    "type": { "$ref": "#/$defs/eventType" },
-    "payload": { "type": "object" }
+    "ver": {
+      "type": "integer",
+      "const": 2
+    },
+    "type": {
+      "$ref": "#/$defs/eventType"
+    },
+    "payload": {
+      "type": "object"
+    }
   },
   "$defs": {
     "eventType": {
@@ -31,73 +42,216 @@
     },
     "session_closed": {
       "type": "object",
-      "required": ["reason"],
+      "required": [
+        "reason"
+      ],
       "properties": {
-        "reason": { "type": "string", "enum": ["normal", "error", "peer_closed", "panic", "buffer_overflow"] },
-        "code": { "type": "integer" },
-        "message": { "type": "string" }
+        "reason": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "error",
+            "peer_closed",
+            "panic",
+            "buffer_overflow"
+          ]
+        },
+        "code": {
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        }
       }
     },
     "auth_prompt": {
       "type": "object",
-      "required": ["name", "instruction", "prompts"],
+      "required": [
+        "name",
+        "instruction",
+        "prompts"
+      ],
       "properties": {
-        "name": { "type": "string" },
-        "instruction": { "type": "string" },
+        "name": {
+          "type": "string"
+        },
+        "instruction": {
+          "type": "string"
+        },
         "prompts": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["prompt", "echo"],
-            "properties": { "prompt": { "type": "string" }, "echo": { "type": "boolean" } }
+            "required": [
+              "prompt",
+              "echo"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string"
+              },
+              "echo": {
+                "type": "boolean"
+              }
+            }
           }
         }
       }
     },
     "host_key_prompt": {
       "type": "object",
-      "required": ["host", "port", "key_type", "fingerprint", "known_kind"],
+      "required": [
+        "host",
+        "port",
+        "key_type",
+        "fingerprint",
+        "known_kind"
+      ],
       "properties": {
-        "host": { "type": "string" },
-        "port": { "type": "integer" },
-        "key_type": { "type": "string" },
-        "fingerprint": { "type": "string" },
-        "known_kind": { "type": "string", "enum": ["unknown", "changed", "conflict"] }
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "key_type": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "known_kind": {
+          "type": "string",
+          "enum": [
+            "unknown",
+            "changed",
+            "conflict"
+          ]
+        }
       }
     },
     "sftp_task_progress": {
       "type": "object",
-      "required": ["task_id", "transferred", "total"],
+      "required": [
+        "task_id",
+        "transferred",
+        "total"
+      ],
       "properties": {
-        "task_id": { "type": "integer" },
-        "transferred": { "type": "integer" },
-        "total": { "type": "integer" },
-        "speed_bps": { "type": "integer" }
+        "task_id": {
+          "type": "integer"
+        },
+        "transferred": {
+          "type": "integer"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "speed_bps": {
+          "type": "integer"
+        }
       }
     },
     "sftp_task_done": {
       "type": "object",
-      "required": ["task_id", "ok"],
+      "required": [
+        "task_id",
+        "ok"
+      ],
       "properties": {
-        "task_id": { "type": "integer" },
-        "ok": { "type": "boolean" },
-        "code": { "type": "integer" },
-        "message": { "type": "string" }
+        "task_id": {
+          "type": "integer"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "code": {
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object",
+          "description": "任务结果数据（list 任务：{path, entries:[{name,is_dir,is_symlink,size,permissions,mtime}]}）",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "is_dir": {
+                    "type": "boolean"
+                  },
+                  "is_symlink": {
+                    "type": "boolean"
+                  },
+                  "size": {
+                    "type": "integer"
+                  },
+                  "permissions": {
+                    "type": "integer"
+                  },
+                  "mtime": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "zmodem_start": {
       "type": "object",
-      "required": ["direction"],
+      "required": [
+        "direction"
+      ],
       "properties": {
-        "direction": { "type": "string", "enum": ["send", "receive"] },
-        "file_name": { "type": "string" },
-        "file_size": { "type": "integer" }
+        "direction": {
+          "type": "string",
+          "enum": [
+            "send",
+            "receive"
+          ]
+        },
+        "file_name": {
+          "type": "string"
+        },
+        "file_size": {
+          "type": "integer"
+        }
       }
     },
     "log": {
       "type": "object",
-      "required": ["level", "message"],
-      "properties": { "level": { "type": "string", "enum": ["debug", "info", "warn", "error"] }, "message": { "type": "string" } }
+      "required": [
+        "level",
+        "message"
+      ],
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      }
     }
   }
 }

@@ -11,6 +11,10 @@ struct TabbarView: View {
     @Binding var selectedID: UUID?
     let onOpenManager: () -> Void
     let onNewTab: () -> Void
+    /// SFTP 双栏开关（仅选中 SSH 会话可用；M2）
+    var sftpAvailable = false
+    var sftpActive = false
+    var onToggleSftp: () -> Void = {}
     let onSelect: (UUID) -> Void
     let onClose: (TerminalSession) -> Void
 
@@ -20,6 +24,7 @@ struct TabbarView: View {
             tabsStrip
             newTabButton
             Spacer(minLength: 0)
+            sftpButton
             themeButton
         }
         .padding(.horizontal, 10)
@@ -101,6 +106,31 @@ struct TabbarView: View {
         .onHover { newTabHover = $0 }
         .animation(p.hoverAnimation, value: newTabHover)
         .accessibilityLabel(Text(L10n.t("terminal.newLocal")))
+    }
+
+    // MARK: SFTP 开关（M2：药丸钮，选中 SSH 会话可用；active 时 amber）
+
+    @State private var sftpHover = false
+
+    private var sftpButton: some View {
+        Button(action: onToggleSftp) {
+            HStack(spacing: 6) {
+                AnchorIcon(kind: .folder, side: 12)
+                Text(L10n.t("sftp.toggle"))
+                    .font(.system(size: 12))
+            }
+            .fixedSize()
+            .foregroundStyle(!sftpAvailable ? p.dot : (sftpActive ? p.amber : (sftpHover ? p.amber : p.fog)))
+            .padding(.horizontal, 12)
+            .frame(height: LayoutMetrics.themeBtnHeight)
+            .overlay(Capsule().stroke(!sftpAvailable ? p.line : (sftpActive || sftpHover ? p.amber : p.line), lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!sftpAvailable)
+        .onHover { sftpHover = $0 }
+        .animation(p.hoverAnimation, value: sftpHover)
+        .accessibilityLabel(Text(L10n.t("sftp.toggle")))
     }
 
     // MARK: 昼夜切换（5.3 anchor-theme-btn：高 26 药丸；亮色显「黑夜」+月亮，暗色显「白天」+太阳）

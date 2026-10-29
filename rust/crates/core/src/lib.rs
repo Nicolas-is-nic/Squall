@@ -11,4 +11,5 @@ pub mod panic_guard;
 pub mod ringbuf;
 pub mod session;
 pub mod ssh;
+pub mod sftp;
 pub mod zeroize;

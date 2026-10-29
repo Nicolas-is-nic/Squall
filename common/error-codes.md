@@ -14,3 +14,12 @@
 | 9xxx | 内部错误（含 panic 捕获） | catch_unwind 捕获的 Rust panic、不变量破坏 |
 
 具体错误码明细随实现补充到本文件；新增错误码不得改变分段含义。
+
+## 4xxx SFTP 操作明细（M2 冻结）
+
+| 码 | 含义 | 场景 |
+|---|---|---|
+| 4001 | 非 SSH 会话或未连接 | 本地 PTY 会话上调用 sc_sftp_*、SSH 连接未建立 |
+| 4002 | SFTP 通道初始化失败 | channel_open/子系统请求/协议握手失败 |
+| 4003 | SFTP 协议操作失败 | stat/mkdir/rename/read/write 等对端返回错误 |
+| 4004 | 传输已取消 | sc_transfer_cancel 命中、会话关闭连坐取消、或取消已结束的任务 |

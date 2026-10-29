@@ -1,0 +1,411 @@
+import Foundation
+import Observation
+
+// MARK: - SFTP 远程浏览器（每 SSH 会话一个；事件泵 + 列表/操作 + 传输派发）
+
+/// 远端面板状态与操作：经 SftpBridge 调 Rust，经 SFTP 事件流收结果
+@MainActor
+final class SftpStore: ObservableObject {
+    let session: TerminalSession
+
+    @Published var path = "/"
+    @Published var entries: [FileEntry] = []
+    @Published var loading = false
+    @Published var errorText: String?
+    /// 导航栈（返回用）
+    private(set) var backStack: [String] = []
+
+    /// 列表任务完成回调登记（task_id -> 续体）；先到结果后注册走 earlyDone
+    private var listWaiters: [Int64: CheckedContinuation<[FileEntry], Error>] = [:]
+    private var earlyDone: [Int64: Result<[FileEntry], Error>] = [:]
+
+    /// 传输队列（窗口级共享）
+    let transfers: TransferQueue
+
+    init(session: TerminalSession, transfers: TransferQueue) {
+        self.session = session
+        self.transfers = transfers
+        Task { await pumpEvents() }
+    }
+
+    // MARK: - 事件泵
+
+    private func pumpEvents() async {
+        let stream = await session.subscribeSftpEvents()
+        for await event in stream {
+            switch event.type {
+            case "sftp_task_done":
+                handleDone(event)
+            case "sftp_task_progress":
+                handleProgress(event)
+            default:
+                break
+            }
+        }
+    }
+
+    private func handleDone(_ event: ScEvent) {
+        guard let taskId = (event.payload["task_id"] as? NSNumber)?.int64Value else { return }
+        let ok = event.payload["ok"] as? Bool ?? false
+        if let waiter = listWaiters.removeValue(forKey: taskId) {
+            finishList(waiter: waiter, event: event, ok: ok)
+            return
+        }
+        if earlyDone[taskId] == nil, event.payload["path"] != nil {
+            // list 结果早于等待者注册：缓存
+            earlyDone[taskId] = listResult(from: event, ok: ok)
+        }
+        // 传输任务完成 → 队列收尾
+        transfers.finish(taskId: taskId, ok: ok,
+                         code: (event.payload["code"] as? NSNumber)?.int32Value ?? 0,
+                         message: event.payload["message"] as? String ?? "")
+    }
+
+    private func finishList(waiter: CheckedContinuation<[FileEntry], Error>, event: ScEvent, ok: Bool) {
+        if ok, let entries = listEntries(from: event) {
+            waiter.resume(returning: entries)
+        } else {
+            waiter.resume(throwing: ScErrorFfi(
+                code: (event.payload["code"] as? NSNumber)?.int32Value ?? 4003,
+                message: event.payload["message"] as? String ?? L10n.t("sftp.listFailed")
+            ))
+        }
+    }
+
+    private func listResult(from event: ScEvent, ok: Bool) -> Result<[FileEntry], Error> {
+        if ok, let entries = listEntries(from: event) {
+            return .success(entries)
+        }
+        return .failure(ScErrorFfi(
+            code: (event.payload["code"] as? NSNumber)?.int32Value ?? 4003,
+            message: event.payload["message"] as? String ?? L10n.t("sftp.listFailed")
+        ))
+    }
+
+    private func listEntries(from event: ScEvent) -> [FileEntry]? {
+        guard let data = event.payload["data"] as? [String: Any],
+              let raw = data["entries"] as? [[String: Any]] else { return nil }
+        let entries = raw.map { item in
+            FileEntry(
+                name: item["name"] as? String ?? "",
+                isDir: item["is_dir"] as? Bool ?? false,
+                isSymlink: item["is_symlink"] as? Bool ?? false,
+                size: (item["size"] as? NSNumber)?.uint64Value ?? 0,
+                permissions: (item["permissions"] as? NSNumber)?.uint32Value ?? 0,
+                mtime: (item["mtime"] as? NSNumber)?.int64Value ?? 0
+            )
+        }
+        return FileEntrySort.sort(entries)
+    }
+
+    private func handleProgress(_ event: ScEvent) {
+        guard let taskId = (event.payload["task_id"] as? NSNumber)?.int64Value else { return }
+        let transferred = (event.payload["transferred"] as? NSNumber)?.uint64Value ?? 0
+        let total = (event.payload["total"] as? NSNumber)?.uint64Value ?? 0
+        let speed = (event.payload["speed_bps"] as? NSNumber)?.uint64Value ?? 0
+        transfers.update(taskId: taskId, transferred: transferred, total: total, speed: speed)
+    }
+
+    // MARK: - 远程操作（全部经后台线程调 C ABI）
+
+    /// 列目录（异步任务经事件往返）
+    func list(path: String) async throws -> [FileEntry] {
+        if let early = earlyDone.removeValue(forKey: -1) { _ = early } // 占位避免编译器误报
+        let session = self.session
+        let taskId = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Int64, Error>) in
+            Task.detached {
+                do {
+                    let id = try session.sftpTaskNewBridge(["kind": "list", "path": path])
+                    cont.resume(returning: id)
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+        // 任务已受理：注册等待者（done 可能先到 → earlyDone 命中）
+        if let early = earlyDone.removeValue(forKey: taskId) {
+            return try early.get()
+        }
+        loading = true
+        defer { loading = false }
+        return try await withCheckedThrowingContinuation { cont in
+            listWaiters[taskId] = cont
+        }
+    }
+
+    /// 轻量操作包装（后台线程执行）
+    private func call(_ op: [String: Any]) async throws -> [String: Any] {
+        let session = self.session
+        return try await Task.detached {
+            try session.sftpCallBridge(op)
+        }.value
+    }
+
+    // MARK: - 导航
+
+    func open(_ target: String) {
+        backStack.append(path)
+        path = target
+        Task { await reload() }
+    }
+
+    func back() {
+        guard let last = backStack.popLast() else { return }
+        path = last
+        Task { await reload() }
+    }
+
+    func up() {
+        guard path != "/" else { return }
+        open(SftpPath.parent(of: path))
+    }
+
+    /// 首次进入：home = realpath(".")
+    func loadHome() async {
+        do {
+            let out = try await call(["op": "realpath", "path": "."])
+            let home = out["path"] as? String ?? "/"
+            backStack.removeAll()
+            path = home
+            await reload()
+        } catch {
+            errorText = "\(error)"
+        }
+    }
+
+    func reload() async {
+        errorText = nil
+        loading = true
+        do {
+            entries = try await list(path: path)
+        } catch {
+            errorText = "\(error)"
+            entries = []
+        }
+        loading = false
+    }
+
+    // MARK: - 增删改（轻量操作 + 刷新）
+
+    func mkdir(name: String) async throws {
+        _ = try await call(["op": "mkdir", "path": SftpPath.join(path, name)])
+        await reload()
+    }
+
+    func remove(entry: FileEntry) async throws {
+        let full = entry.fullPath(under: path)
+        let op = entry.isDir ? "rmdir" : "remove"
+        _ = try await call(["op": op, "path": full])
+        await reload()
+    }
+
+    func rename(entry: FileEntry, to newName: String) async throws {
+        _ = try await call(["op": "rename", "old": entry.fullPath(under: path),
+                            "new": SftpPath.join(path, newName)])
+        await reload()
+    }
+
+    func setPermissions(entry: FileEntry, perm: UInt32) async throws {
+        _ = try await call(["op": "setstat", "path": entry.fullPath(under: path),
+                            "permissions": perm])
+        await reload()
+    }
+
+    /// 远端 stat（冲突检查用；不存在返回 nil）
+    func stat(path: String) async -> (size: UInt64, isDir: Bool)? {
+        do {
+            let out = try await call(["op": "stat", "path": path])
+            return ((out["size"] as? NSNumber)?.uint64Value ?? 0, out["is_dir"] as? Bool ?? false)
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - 传输派发
+
+    /// 拖拽路径版：按本地绝对路径上传
+    func uploadFileByPath(localPath: String, remotePath: String) async {
+        let size = LocalFileStore.size(localPath)
+        if let dest = await stat(path: remotePath) {
+            let decision = await transfers.resolveConflict(
+                name: (remotePath as NSString).lastPathComponent,
+                kind: .upload, size: size, destSize: dest.size)
+            switch decision {
+            case .skip: return
+            case .merge:
+                if dest.size >= size { return }
+                await transfers.enqueue(.upload, localPath: localPath, remotePath: remotePath,
+                                        total: size, offset: dest.size, session: session)
+                return
+            case .overwrite: break
+            case .renameTo(let alt):
+                await transfers.enqueue(.upload, localPath: localPath, remotePath: alt,
+                                        total: size, offset: 0, session: session)
+                return
+            }
+        }
+        await transfers.enqueue(.upload, localPath: localPath, remotePath: remotePath,
+                                total: size, offset: 0, session: session)
+    }
+
+    /// 拖拽路径版：目录递归上传
+    func uploadDirByPath(localPath: String, remotePath: String) async {
+        await uploadDir(localPath: localPath, remotePath: remotePath)
+    }
+
+    /// 拖拽路径版：按远端绝对路径下载（名字+目录标志已知）
+    func downloadByPath(remotePath: String, isDir: Bool, name: String,
+                        to localDir: String, refreshLocal: @escaping () -> Void) async {
+        let localFull = (localDir as NSString).appendingPathComponent(name)
+        if isDir {
+            await downloadDir(remotePath: remotePath, localPath: localFull)
+        } else {
+            await downloadFile(remotePath: remotePath, localPath: localFull)
+        }
+        refreshLocal()
+    }
+
+    /// 上传本地条目到远端目录（目录递归展开；逐项冲突检查）
+    func upload(local: FileEntry, from localDir: String) async {
+        let localFull = (localDir as NSString).appendingPathComponent(local.name)
+        let remoteBase = SftpPath.join(path, local.name)
+        if local.isDir {
+            await uploadDir(localPath: localFull, remotePath: remoteBase)
+        } else {
+            await uploadFile(localPath: localFull, remotePath: remoteBase)
+        }
+        await reload()
+    }
+
+    private func uploadFile(localPath: String, remotePath: String) async {
+        let size = LocalFileStore.size(localPath)
+        if let dest = await stat(path: remotePath) {
+            let decision = await transfers.resolveConflict(
+                name: (remotePath as NSString).lastPathComponent,
+                kind: .upload, size: size, destSize: dest.size)
+            switch decision {
+            case .skip: return
+            case .merge:
+                // 合并 = 续传（远端小于本地则补齐；同尺寸视为已完成）
+                if dest.size >= size {
+                    await transfers.recordSkipped(localPath: localPath, remotePath: remotePath)
+                    return
+                }
+                await transfers.enqueue(.upload, localPath: localPath, remotePath: remotePath,
+                                        total: size, offset: dest.size, session: session)
+                return
+            case .overwrite:
+                break
+            case .renameTo(let alt):
+                await transfers.enqueue(.upload, localPath: localPath, remotePath: alt,
+                                        total: size, offset: 0, session: session)
+                return
+            }
+        }
+        await transfers.enqueue(.upload, localPath: localPath, remotePath: remotePath,
+                                total: size, offset: 0, session: session)
+    }
+
+    private func uploadDir(localPath: String, remotePath: String) async {
+        guard let tree = try? LocalFileStore.walkTree(root: localPath) else { return }
+        for rel in tree.dirs {
+            let remote = SftpPath.join(remotePath, rel)
+            let _ = try? await call(["op": "mkdir", "path": remote])
+        }
+        for file in tree.files {
+            let remote = SftpPath.join(remotePath, file.relPath)
+            await uploadFile(localPath: file.localPath, remotePath: remote)
+        }
+    }
+
+    /// 下载远端条目到本地目录（目录递归展开）
+    func download(remote: FileEntry, to localDir: String, refreshLocal: @escaping () -> Void) async {
+        let remoteFull = remote.fullPath(under: path)
+        let localFull = (localDir as NSString).appendingPathComponent(remote.name)
+        if remote.isDir {
+            await downloadDir(remotePath: remoteFull, localPath: localFull)
+        } else {
+            await downloadFile(remotePath: remoteFull, localPath: localFull)
+        }
+        refreshLocal()
+    }
+
+    private func downloadFile(remotePath: String, localPath: String) async {
+        let dest = await stat(path: remotePath)
+        let size = dest?.size ?? 0
+        if LocalFileStore.exists(localPath) {
+            let localSize = LocalFileStore.size(localPath)
+            let decision = await transfers.resolveConflict(
+                name: (remotePath as NSString).lastPathComponent,
+                kind: .download, size: size, destSize: localSize)
+            switch decision {
+            case .skip: return
+            case .merge:
+                if localSize >= size {
+                    await transfers.recordSkipped(localPath: localPath, remotePath: remotePath)
+                    return
+                }
+                await transfers.enqueue(.download, localPath: localPath, remotePath: remotePath,
+                                        total: size, offset: localSize, session: session)
+                return
+            case .overwrite:
+                break
+            case .renameTo(let alt):
+                await transfers.enqueue(.download, localPath: alt, remotePath: remotePath,
+                                        total: size, offset: 0, session: session)
+                return
+            }
+        }
+        await transfers.enqueue(.download, localPath: localPath, remotePath: remotePath,
+                                total: size, offset: 0, session: session)
+    }
+
+    private func downloadDir(remotePath: String, localPath: String) async {
+        do {
+            try FileManager.default.createDirectory(atPath: localPath, withIntermediateDirectories: true)
+            let sub = try await list(path: remotePath)
+            for entry in sub {
+                let childRemote = entry.fullPath(under: remotePath)
+                let childLocal = (localPath as NSString).appendingPathComponent(entry.name)
+                if entry.isDir {
+                    await downloadDir(remotePath: childRemote, localPath: childLocal)
+                } else {
+                    // 目录内文件直传（不重复冲突弹窗按设置默认处理）
+                    var offset: UInt64 = 0
+                    var total: UInt64 = entry.size
+                    if LocalFileStore.exists(childLocal) {
+                        let localSize = LocalFileStore.size(childLocal)
+                        switch transfers.dragDropBehavior {
+                        case "skip":
+                            continue
+                        case "overwrite":
+                            offset = 0
+                        default: // ask / merge 默认续传
+                            offset = min(localSize, entry.size)
+                            total = entry.size
+                        }
+                    }
+                    await transfers.enqueue(.download, localPath: childLocal, remotePath: childRemote,
+                                            total: total, offset: offset, session: session)
+                }
+            }
+        } catch {
+            errorText = "\(error)"
+        }
+    }
+}
+
+// MARK: - 远端路径工具
+
+enum SftpPath {
+    static func join(_ base: String, _ rel: String) -> String {
+        let b = base.hasSuffix("/") ? String(base.dropLast()) : base
+        let r = rel.hasPrefix("/") ? String(rel.dropFirst()) : rel
+        return b + "/" + r
+    }
+
+    static func parent(of path: String) -> String {
+        guard let idx = path.lastIndex(of: "/"), idx != path.startIndex else { return "/" }
+        return String(path[..<idx])
+    }
+}

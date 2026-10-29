@@ -16,11 +16,15 @@ actor TerminalSession: Identifiable {
         var onEvent: ((String) -> Void)?
     }
 
-    private var handle: sc_handle?
+    /// nonisolated(unsafe)：init 写一次、close 清空；Rust 侧墓园保证清空后调用安全
+    nonisolated(unsafe) private var handle: sc_handle?
     private let relay = Relay()
 
     private var dataContinuation: AsyncStream<Data>.Continuation?
     private var eventContinuation: AsyncStream<ScEvent>.Continuation?
+    /// SFTP 事件流（M2）：与主事件流并行，保持冲积压语义
+    private var sftpContinuation: AsyncStream<ScEvent>.Continuation?
+    private var pendingSftpEvents: [ScEvent] = []
     /// 订阅前到达的数据/事件缓冲（订阅时冲积压）
     private var pendingData: [Data] = []
     private var pendingEvents: [ScEvent] = []
@@ -62,6 +66,17 @@ actor TerminalSession: Identifiable {
                 continuation.yield(chunk)
             }
             self.pendingData = []
+        }
+    }
+
+    /// 订阅 SFTP 事件流（sftp_* 前缀）：先冲积压事件
+    func subscribeSftpEvents() -> AsyncStream<ScEvent> {
+        AsyncStream { continuation in
+            self.sftpContinuation = continuation
+            for event in self.pendingSftpEvents {
+                continuation.yield(event)
+            }
+            self.pendingSftpEvents = []
         }
     }
 
@@ -111,6 +126,14 @@ actor TerminalSession: Identifiable {
         } else {
             pendingEvents.append(event)
         }
+        // SFTP 事件并行分发（M2；不抢占主事件流订阅）
+        if event.type.hasPrefix("sftp_") {
+            if let cont = sftpContinuation {
+                cont.yield(event)
+            } else {
+                pendingSftpEvents.append(event)
+            }
+        }
     }
 
     /// 键盘输入（热路径）
@@ -155,6 +178,7 @@ actor TerminalSession: Identifiable {
         handle = nil
         dataContinuation?.finish()
         eventContinuation?.finish()
+        sftpContinuation?.finish()
     }
 
     // ---- C 回调入口（Rust 线程执行）：仅拷贝，经队列转发 ----
@@ -177,5 +201,50 @@ actor TerminalSession: Identifiable {
                 relay.onEvent?(text)
             }
         }
+    }
+}
+
+// MARK: - SFTP 桥接（M2；nonisolated 阻塞 C 调用，仅后台线程执行）
+
+extension TerminalSession {
+
+    /// 轻量 SFTP 操作：同步返回结果字典（含网络往返）
+    nonisolated func sftpCallBridge(_ op: [String: Any]) throws -> [String: Any] {
+        guard let h = handle else {
+            throw ScErrorFfi(code: 4001, message: L10n.t("sftp.sessionUnavailable"))
+        }
+        let data = try JSONSerialization.data(withJSONObject: op)
+        let text = String(data: data, encoding: .utf8) ?? "{}"
+        var result = sc_result()
+        var value = text.withCString { ptr in sc_sftp_call(h, ptr, &result) }
+        defer { sc_value_free(&value) }
+        try scCheck(&result)
+        guard let json = value.json,
+              let outData = String(cString: json).data(using: .utf8),
+              let out = try? JSONSerialization.jsonObject(with: outData) as? [String: Any]
+        else {
+            throw ScErrorFfi(code: 9001, message: "sc_sftp_call 返回不可解析")
+        }
+        return out
+    }
+
+    /// 发起大任务（list/upload/download），返回任务号
+    nonisolated func sftpTaskNewBridge(_ task: [String: Any]) throws -> Int64 {
+        guard let h = handle else {
+            throw ScErrorFfi(code: 4001, message: L10n.t("sftp.sessionUnavailable"))
+        }
+        let data = try JSONSerialization.data(withJSONObject: task)
+        let text = String(data: data, encoding: .utf8) ?? "{}"
+        var result = sc_result()
+        let id = text.withCString { ptr in sc_sftp_task_new(h, ptr, &result) }
+        try scCheck(&result)
+        return id
+    }
+
+    /// 任务级取消（幂等容忍失败）
+    nonisolated func sftpCancelBridge(taskId: Int64) {
+        guard let h = handle else { return }
+        var res = sc_transfer_cancel(h, taskId)
+        try? scCheck(&res)
     }
 }

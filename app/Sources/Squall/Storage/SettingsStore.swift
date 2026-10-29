@@ -46,6 +46,30 @@ final class SettingsStore: ObservableObject {
     @Published var language: String {
         didSet { L10n.language = language }
     }
+    /// SFTP 初始显示隐藏文件（P1；对齐 ANCHOR showHiddenFilesOnSftpStart，默认开）
+    @Published var sftpShowHidden: Bool {
+        didSet { defaults.set(sftpShowHidden, forKey: "sftpShowHidden") }
+    }
+    /// 拖放传输冲突行为：ask/overwrite/skip（P1；对齐 ANCHOR dragDropBehavior）
+    @Published var dragDropBehavior: String {
+        didSet { defaults.set(dragDropBehavior, forKey: "dragDropBehavior") }
+    }
+    /// 外部编辑器路径（P1；对齐 ANCHOR defaultEditor）
+    @Published var externalEditor: String {
+        didSet { defaults.set(externalEditor, forKey: "defaultEditor") }
+    }
+    /// 本地面板起始目录（P1；对齐 ANCHOR startDirectoryLocal，空 = 用户主目录）
+    @Published var startDirectoryLocal: String {
+        didSet { defaults.set(startDirectoryLocal, forKey: "startDirectoryLocal") }
+    }
+    /// 文件面板列显示（P1；对齐 ANCHOR filePropsEnabled，默认 name/size/modifyTime）
+    @Published var fileProps: [String] {
+        didSet { defaults.set(fileProps, forKey: "filePropsEnabled") }
+    }
+    /// 切到 SFTP 面板时自动刷新（P1；对齐 ANCHOR autoRefreshWhenSwitchToSftp，默认关）
+    @Published var autoRefreshSftp: Bool {
+        didSet { defaults.set(autoRefreshSftp, forKey: "autoRefreshWhenSwitchToSftp") }
+    }
 
     private let defaults: UserDefaults
 
@@ -61,6 +85,12 @@ final class SettingsStore: ObservableObject {
         keepaliveInterval = defaults.object(forKey: "keepaliveInterval") as? Double ?? 10000
         keepaliveCountMax = defaults.object(forKey: "keepaliveCountMax") as? Int ?? 10
         language = defaults.string(forKey: "uiLanguage") ?? "system"
+        sftpShowHidden = defaults.object(forKey: "sftpShowHidden") as? Bool ?? true
+        dragDropBehavior = defaults.string(forKey: "dragDropBehavior") ?? "ask"
+        externalEditor = defaults.string(forKey: "defaultEditor") ?? ""
+        startDirectoryLocal = defaults.string(forKey: "startDirectoryLocal") ?? ""
+        fileProps = defaults.stringArray(forKey: "filePropsEnabled") ?? ["name", "size", "modifyTime"]
+        autoRefreshSftp = defaults.object(forKey: "autoRefreshWhenSwitchToSftp") as? Bool ?? false
     }
 
     /// 把连接参数应用到会话配置（超时与 keepalive）

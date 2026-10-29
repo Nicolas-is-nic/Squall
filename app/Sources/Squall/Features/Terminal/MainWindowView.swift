@@ -12,6 +12,10 @@ struct MainWindowView: View {
     @StateObject private var bookmarksStore = BookmarkStore()
     @State private var showSettings = false
     @State private var showManager = false
+    // SFTP（M2）：传输队列 + 各会话的远程浏览器 + 面板开关
+    @StateObject private var transfers = TransferQueue()
+    @State private var sftpStores: [UUID: SftpStore] = [:]
+    @State private var showSftp = false
     /// 「新建主机」入口打开管理器时直接进新建表单
     @State private var managerStartsNew = false
     var body: some View {
@@ -29,6 +33,9 @@ struct MainWindowView: View {
                             // ANCHOR 行为是聚焦 home 语义，这里关闭选中会话的入口在 tab 上
                             store.selectedTabID = nil
                         },
+                        sftpAvailable: currentSshSession != nil,
+                        sftpActive: showSftp && currentSshSession != nil,
+                        onToggleSftp: { showSftp.toggle() },
                         onSelect: { store.selectedTabID = $0 },
                         onClose: { store.close($0) }
                     )
@@ -68,11 +75,35 @@ struct MainWindowView: View {
             }
         }
         .animation(p.menuAnimation, value: showManager)
+        // 传输浮窗（M2：右下角，活动任务存在时展示）
+        .overlay(alignment: .bottomTrailing) {
+            if !transfers.activeItems.isEmpty {
+                TransferFloatView(queue: transfers)
+                    .zIndex(150)
+            }
+        }
         // 全局 toast 层（5.9）：最高层级
         .overlay {
             ToastOverlay()
                 .zIndex(200)
         }
+    }
+
+    /// 当前选中的 SSH 会话（SFTP 面板宿主）
+    private var currentSshSession: TerminalSession? {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }),
+              item.kind == "ssh" else { return nil }
+        return item.session
+    }
+
+    /// 选中 SSH 会话的 SFTP 浏览器（懒创建缓存）
+    private var currentSftpStore: SftpStore? {
+        guard let session = currentSshSession else { return nil }
+        if let cached = sftpStores[session.id] { return cached }
+        let store = SftpStore(session: session, transfers: transfers)
+        sftpStores[session.id] = store
+        return store
     }
 
     // MARK: 内容区：无会话 → home 页；有会话 → 全部终端保活叠放（切换不丢缓冲）
@@ -107,10 +138,15 @@ struct MainWindowView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ZStack {
+                if showSftp, let sftp = currentSftpStore {
+                    // SFTP 双栏（M2）：与终端同一内容区切换；终端保活隐藏
+                    SftpPanelView(store: sftp, transfers: transfers)
+                        .id(sftp.session.id)
+                }
                 // 全部会话保活：非选中仅隐藏（opacity 0 + 禁交互），切回不重建、缓冲不丢
                 ForEach(store.tabItems) { item in
                     terminalPane(item)
-                        .opacity(item.id == store.selectedTabID ? 1 : 0)
+                        .opacity(item.id == store.selectedTabID && !showSftp ? 1 : 0)
                         .offset(y: item.id == store.selectedTabID ? 0 : 4)
                         .allowsHitTesting(item.id == store.selectedTabID)
                         .accessibilityHidden(item.id != store.selectedTabID)

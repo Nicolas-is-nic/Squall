@@ -1,0 +1,626 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - SFTP 双栏面板（M2：列表/导航/隐藏开关/增删改/重命名/权限/拖拽互传）
+
+/// 双栏文件管理器：左本地右远程（对齐 ANCHOR 双栏；视觉走 DesignTokens）
+struct SftpPanelView: View {
+    @Environment(\.palette) private var p
+    @ObservedObject var store: SftpStore
+    @ObservedObject var transfers: TransferQueue
+
+    /// 本地面板状态（本地直查 FileManager，独立小状态机）
+    @StateObject private var local = LocalPaneModel()
+
+    /// 对话框状态
+    @State private var renameTarget: RenameTarget?
+    @State private var permTarget: PermTarget?
+    @State private var newFolderPane: PaneSide?
+
+    struct PermTarget: Identifiable {
+        let id = UUID()
+        let side: PaneSide
+        let entry: FileEntry
+    }
+
+    enum PaneSide: String, Identifiable { case local, remote; var id: String { rawValue } }
+
+    struct RenameTarget: Identifiable {
+        let id = UUID()
+        let side: PaneSide
+        let entry: FileEntry
+        var name: String
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                FilePaneView(
+                    title: L10n.t("sftp.local"),
+                    path: local.path,
+                    entries: local.entries,
+                    loading: false,
+                    showHidden: $local.showHidden,
+                    onBack: { local.back() },
+                    onUp: { local.up() },
+                    onHome: { local.goHome() },
+                    onOpen: { local.open($0) },
+                    onRefresh: { local.reload() },
+                    onNewFolder: { newFolderPane = .local },
+                    onRename: { entry in renameTarget = RenameTarget(side: .local, entry: entry, name: entry.name) },
+                    onDelete: { entry in local.remove(entry) },
+                    onPerms: { entry in permTarget = PermTarget(side: .local, entry: entry) },
+                    onTransfer: { entry in
+                        Task { await store.upload(local: entry, from: local.path) }
+                    },
+                    dragSide: .local,
+                    onDropEntries: { payloads in
+                        // 拖到本地面板 = 从远端下载
+                        for payload in payloads where payload.side == .remote {
+                            let remotePath = payload.panePath == "/"
+                                ? "/" + payload.name
+                                : payload.panePath + "/" + payload.name
+                            let entry = FileEntry(name: payload.name, isDir: payload.isDir,
+                                                  isSymlink: false, size: 0, permissions: 0, mtime: 0)
+                            Task {
+                                await store.downloadByPath(remotePath: remotePath, isDir: payload.isDir,
+                                                           name: payload.name, to: local.path) {
+                                    local.reload()
+                                }
+                            }
+                            _ = entry
+                        }
+                    },
+                    showSizeColumn: SettingsStore.shared.fileProps.contains("size"),
+                    showDateColumn: SettingsStore.shared.fileProps.contains("modifyTime")
+                )
+                divider
+                FilePaneView(
+                    title: L10n.t("sftp.remote"),
+                    path: store.path,
+                    entries: store.entries,
+                    loading: store.loading,
+                    showHidden: Binding(
+                        get: { storeRemoteHidden },
+                        set: { storeRemoteHidden = $0 }
+                    ),
+                    onBack: { store.back() },
+                    onUp: { store.up() },
+                    onHome: { Task { await store.loadHome() } },
+                    onOpen: { target in store.open(target) },
+                    onRefresh: { Task { await store.reload() } },
+                    onNewFolder: { newFolderPane = .remote },
+                    onRename: { entry in renameTarget = RenameTarget(side: .remote, entry: entry, name: entry.name) },
+                    onDelete: { entry in Task { try? await store.remove(entry: entry) } },
+                    onPerms: { entry in permTarget = PermTarget(side: .remote, entry: entry) },
+                    onTransfer: { entry in
+                        Task {
+                            await store.download(remote: entry, to: local.path) {
+                                local.reload()
+                            }
+                        }
+                    },
+                    dragSide: .remote,
+                    onDropEntries: { payloads in
+                        // 拖到远程面板 = 上传（本地面板条目或 Finder 文件）
+                        for payload in payloads where payload.side == .local {
+                            let localFull = (payload.panePath as NSString).appendingPathComponent(payload.name)
+                            Task {
+                                if payload.isDir {
+                                    await store.uploadDirByPath(localPath: localFull,
+                                                                remotePath: SftpPath.join(store.path, payload.name))
+                                } else {
+                                    await store.uploadFileByPath(localPath: localFull,
+                                                                 remotePath: SftpPath.join(store.path, payload.name))
+                                }
+                                await store.reload()
+                            }
+                        }
+                    },
+                    showSizeColumn: SettingsStore.shared.fileProps.contains("size"),
+                    showDateColumn: SettingsStore.shared.fileProps.contains("modifyTime")
+                )
+            }
+            if let err = store.errorText ?? local.errorText {
+                Text(err)
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.alert)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.ink1)
+            }
+        }
+        .background(p.ink0)
+        .task {
+            await store.loadHomeIfNeeded()
+            if SettingsStore.shared.autoRefreshSftp && !store.entries.isEmpty {
+                await store.reload()
+            }
+        }
+        .sheet(item: $renameTarget) { target in
+            RenameSheet(target: target) { newName in
+                Task {
+                    do {
+                        if target.side == .local {
+                            try local.rename(entry: target.entry, to: newName)
+                        } else {
+                            try await store.rename(entry: target.entry, to: newName)
+                        }
+                    } catch {
+                        local.errorText = "\(error)"
+                    }
+                    renameTarget = nil
+                }
+            } onCancel: { renameTarget = nil }
+        }
+        .sheet(item: $newFolderPane) { pane in
+            NewFolderSheet { name in
+                Task {
+                    do {
+                        if pane == .local {
+                            try local.mkdir(name: name)
+                        } else {
+                            try await store.mkdir(name: name)
+                        }
+                    } catch {
+                        local.errorText = "\(error)"
+                    }
+                    newFolderPane = nil
+                }
+            } onCancel: { newFolderPane = nil }
+        }
+        .sheet(item: $permTarget) { target in
+            PermissionEditor(entryName: target.entry.name, initial: target.entry.permissions, onApply: { perm in
+                Task {
+                    do {
+                        if target.side == .remote {
+                            try await store.setPermissions(entry: target.entry, perm: perm)
+                        } else {
+                            try local.setPermissions(entry: target.entry, perm: perm)
+                        }
+                    } catch {
+                        local.errorText = "\(error)"
+                    }
+                    permTarget = nil
+                }
+            }, onCancel: { permTarget = nil })
+        }
+        .overlay(alignment: .top) {
+            if let conflict = transfers.currentConflict {
+                ConflictDialog(request: conflict, queue: transfers)
+                    .padding(.top, 60)
+            }
+        }
+    }
+
+    private var divider: some View {
+        Rectangle()
+            .fill(p.line)
+            .frame(width: 1)
+    }
+
+    @State private var storeRemoteHidden: Bool = UserDefaults.standard.object(forKey: "sftpShowHidden") as? Bool ?? true
+}
+
+// MARK: - 单栏（导航条 + 列表 + 右键菜单）
+
+struct FilePaneView: View {
+    @Environment(\.palette) private var p
+    let title: String
+    let path: String
+    let entries: [FileEntry]
+    let loading: Bool
+    @Binding var showHidden: Bool
+    let onBack: () -> Void
+    let onUp: () -> Void
+    let onHome: () -> Void
+    let onOpen: (String) -> Void
+    let onRefresh: () -> Void
+    let onNewFolder: () -> Void
+    let onRename: (FileEntry) -> Void
+    let onDelete: (FileEntry) -> Void
+    let onPerms: (FileEntry) -> Void
+    /// 传输动作：本地面板=上传该条目，远程面板=下载该条目
+    let onTransfer: (FileEntry) -> Void
+    /// 拖拽源载荷（本地面板=本地条目可拖上传；远程面板=远端条目可拖下载）
+    let dragSide: SftpPanelView.PaneSide
+    /// 放落处理：收到拖入条目（来自对侧面板或 Finder）
+    var onDropEntries: (([DragPayload]) -> Void)?
+
+    /// 列显隐（P1 filePropsEnabled）
+    var showSizeColumn = true
+    var showDateColumn = true
+
+    @State private var selected: FileEntry?
+
+    private var visible: [FileEntry] {
+        showHidden ? entries : entries.filter { !$0.isHidden }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            navBar
+            headerRow
+            Divider().overlay(p.line)
+            if loading {
+                Spacer()
+                ProgressView()
+                    .tint(p.amber)
+                Spacer()
+            } else if visible.isEmpty {
+                Spacer()
+                Text(L10n.t("sftp.empty"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.fog)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(visible) { entry in
+                            FileRow(entry: entry, selected: selected?.name == entry.name,
+                                    showSize: showSizeColumn, showDate: showDateColumn)
+                                .contentShape(Rectangle())
+                                .onDrag {
+                                    let payload = DragPayload(side: dragSide, name: entry.name,
+                                                              isDir: entry.isDir, panePath: path)
+                                    return NSItemProvider(item: payload.encoded as NSString,
+                                                          typeIdentifier: DragPayload.typeId)
+                                }
+                                .onTapGesture { selected = entry }
+                                .onTapGesture(count: 2) {
+                                    if entry.isDir {
+                                        onOpen(entry.fullPath(under: path))
+                                    } else {
+                                        onTransfer(entry)
+                                    }
+                                }
+                                .contextMenu {
+                                    contextItems(entry)
+                                }
+                        }
+                    }
+                }
+                .onDrop(of: [UTType(DragPayload.typeId)!, .fileURL], isTargeted: nil) { providers in
+                    handleDrop(providers)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background(p.ink0)
+    }
+
+    /// 解析拖入载荷（对侧面板条目 + Finder 文件）
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        var payloads: [DragPayload] = []
+        let group = DispatchGroup()
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(DragPayload.typeId) {
+                group.enter()
+                provider.loadObject(ofClass: NSString.self) { obj, _ in
+                    if let text = obj as? String, let payload = DragPayload.decode(text) {
+                        payloads.append(payload)
+                    }
+                    group.leave()
+                }
+            } else if provider.canLoadObject(ofClass: NSURL.self) {
+                group.enter()
+                provider.loadObject(ofClass: NSURL.self) { obj, _ in
+                    if let url = obj as? URL {
+                        payloads.append(DragPayload(side: .local, name: url.lastPathComponent,
+                                                    isDir: false, panePath: url.deletingLastPathComponent().path))
+                    }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            if !payloads.isEmpty { onDropEntries?(payloads) }
+        }
+        return true
+    }
+
+    private var navBar: some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 11, design: .monospaced))
+                .tracking(2)
+                .foregroundStyle(p.fog)
+            PaneIconButton(title: "‹", disabled: false, action: onBack)
+            PaneIconButton(title: "↑", disabled: path == "/", action: onUp)
+            PaneIconButton(title: L10n.t("sftp.home"), disabled: false, action: onHome)
+            PaneIconButton(title: L10n.t("sftp.newFolder"), disabled: false, action: onNewFolder)
+            PaneIconButton(title: L10n.t("sftp.refresh"), disabled: false, action: onRefresh)
+            Spacer(minLength: 4)
+            Text(path)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(p.fog)
+                .lineLimit(1)
+                .truncationMode(.head)
+                .frame(maxWidth: 220)
+            Toggle("", isOn: $showHidden)
+                .toggleStyle(.switch)
+                .tint(p.amber)
+                .labelsHidden()
+                .help(L10n.t("sftp.hidden"))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(p.ink1)
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 0) {
+            Text(L10n.t("sftp.col.name"))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(L10n.t("sftp.col.size"))
+                .frame(width: 80, alignment: .trailing)
+            Text(L10n.t("sftp.col.date"))
+                .frame(width: 120, alignment: .leading)
+                .padding(.leading, 10)
+            Text(L10n.t("sftp.col.mode"))
+                .frame(width: 78, alignment: .leading)
+        }
+        .font(.system(size: 10, design: .monospaced))
+        .tracking(1)
+        .foregroundStyle(p.fog)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+    }
+
+    @ViewBuilder
+    private func contextItems(_ entry: FileEntry) -> some View {
+        if entry.isDir {
+            Button(L10n.t("sftp.open")) { onOpen(entry.fullPath(under: path)) }
+        } else {
+            Button(L10n.t("sftp.transfer")) { onTransfer(entry) }
+        }
+        Button(L10n.t("sftp.rename")) { onRename(entry) }
+        Button(L10n.t("sftp.perm")) { onPerms(entry) }
+        Divider()
+        Button(L10n.t("sftp.delete"), role: .destructive) { onDelete(entry) }
+    }
+}
+
+/// 面板小图标按钮（tl 风格：26 高 边框 line fog 12；hover amber）
+struct PaneIconButton: View {
+    @Environment(\.palette) private var p
+    let title: String
+    let disabled: Bool
+    let action: () -> Void
+
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(disabled ? p.dot : (hover ? p.amber : p.fog))
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radii.small)
+                        .stroke(hover && !disabled ? p.amber : p.line, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .onHover { hover = $0 }
+        .animation(p.hoverAnimation, value: hover)
+    }
+}
+
+/// 文件行：图标 + 名称 + 大小 + 日期 + 权限（目录 amber、hover ink2）
+struct FileRow: View {
+    @Environment(\.palette) private var p
+    let entry: FileEntry
+    let selected: Bool
+    var showSize = true
+    var showDate = true
+
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Text(entry.isDir ? "▸" : (entry.isSymlink ? "↗" : "·"))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(entry.isDir ? p.amber : p.fog)
+                    .frame(width: 14)
+                Text(entry.name + (entry.isSymlink ? " " + L10n.t("sftp.link") : ""))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(entry.isDir ? p.amber : p.snow)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if showSize {
+                Text(entry.isDir ? "-" : FileFormat.size(entry.size))
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(p.fog)
+                    .frame(width: 80, alignment: .trailing)
+            }
+            if showDate {
+                Text(FileFormat.date(entry.mtime))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(p.fog)
+                    .frame(width: 120, alignment: .leading)
+                    .padding(.leading, 10)
+            }
+            Text(FileFormat.permissionString(entry.permissions))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(p.fog)
+                .frame(width: 78, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 26)
+        .background(
+            RoundedRectangle(cornerRadius: Radii.small)
+                .fill(selected ? p.ink2 : (hover ? p.ink2 : .clear))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radii.small)
+                .stroke(selected ? p.wave : .clear, lineWidth: 1)
+        )
+        .onHover { hover = $0 }
+        .animation(p.hoverAnimation, value: hover)
+    }
+}
+
+// MARK: - 本地面板小状态机（独立于远程 SftpStore）
+
+@MainActor
+final class LocalPaneModel: ObservableObject {
+    @Published var path = {
+        let custom = UserDefaults.standard.string(forKey: "startDirectoryLocal") ?? ""
+        return custom.isEmpty ? LocalFileStore.homeDirectory : custom
+    }()
+    @Published var entries: [FileEntry] = []
+    @Published var errorText: String?
+    @Published var showHidden = UserDefaults.standard.object(forKey: "sftpShowHidden") as? Bool ?? true
+    private(set) var backStack: [String] = []
+
+    init() {
+        reload()
+    }
+
+    func reload() {
+        do {
+            entries = try LocalFileStore.list(path: path)
+            errorText = nil
+        } catch {
+            errorText = "\(error)"
+            entries = []
+        }
+    }
+
+    func open(_ target: String) {
+        backStack.append(path)
+        path = target
+        reload()
+    }
+
+    func back() {
+        guard let last = backStack.popLast() else { return }
+        path = last
+        reload()
+    }
+
+    func up() {
+        guard path != "/" else { return }
+        open(LocalFileStore.parent(of: path))
+    }
+
+    func goHome() {
+        open(LocalFileStore.homeDirectory)
+    }
+
+    func mkdir(name: String) throws {
+        try LocalFileStore.mkdir(at: path, name: name)
+        reload()
+    }
+
+    func remove(_ entry: FileEntry) {
+        try? LocalFileStore.remove(path: entry.fullPath(under: path), isDir: entry.isDir)
+        reload()
+    }
+
+    func rename(entry: FileEntry, to newName: String) throws {
+        try LocalFileStore.rename(
+            old: entry.fullPath(under: path),
+            new: (path as NSString).appendingPathComponent(newName)
+        )
+        reload()
+    }
+
+    func setPermissions(entry: FileEntry, perm: UInt32) throws {
+        try LocalFileStore.setPermissions(perm, path: entry.fullPath(under: path))
+        reload()
+    }
+}
+
+// MARK: - 重命名 / 新建文件夹输入弹层（复用 AnchorModal）
+
+struct RenameSheet: View {
+    let target: SftpPanelView.RenameTarget
+    let onCommit: (String) -> Void
+    let onCancel: () -> Void
+
+    @State private var name: String
+
+    init(target: SftpPanelView.RenameTarget, onCommit: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+        self.target = target
+        self.onCommit = onCommit
+        self.onCancel = onCancel
+        _name = State(initialValue: target.name)
+    }
+
+    var body: some View {
+        AnchorModal(title: L10n.t("sftp.rename"), width: 360, onDismiss: onCancel) {
+            VStack(spacing: 12) {
+                AnchorTextField(placeholder: L10n.t("sftp.renamePlaceholder"), text: $name)
+                ModalButtonRow(
+                    cancelTitle: L10n.t("common.cancel"),
+                    onCancel: onCancel,
+                    confirmTitle: L10n.t("common.ok"),
+                    onConfirm: { onCommit(name) }
+                )
+            }
+        }
+    }
+}
+
+struct NewFolderSheet: View {
+    let onCommit: (String) -> Void
+    let onCancel: () -> Void
+    @State private var name = ""
+
+    var body: some View {
+        AnchorModal(title: L10n.t("sftp.newFolder"), width: 360, onDismiss: onCancel) {
+            VStack(spacing: 12) {
+                AnchorTextField(placeholder: L10n.t("sftp.folderName"), text: $name)
+                ModalButtonRow(
+                    cancelTitle: L10n.t("common.cancel"),
+                    onCancel: onCancel,
+                    confirmTitle: L10n.t("common.ok"),
+                    onConfirm: { onCommit(name) }
+                )
+            }
+        }
+    }
+}
+
+// MARK: - 拖拽载荷（跨面板拖拽互传；类型标识同进程注册即用）
+
+struct DragPayload {
+    static let typeId = "com.squall.sftpentry"
+
+    let side: SftpPanelView.PaneSide
+    let name: String
+    let isDir: Bool
+    /// 来源面板当前路径（本地面板为绝对路径前缀；远程面板为远端目录）
+    let panePath: String
+
+    /// 编码为字符串载荷
+    var encoded: String {
+        let sideKey = side == .local ? "local" : "remote"
+        return "squall|\(sideKey)|\(isDir ? 1 : 0)|\(panePath)|\(name)"
+    }
+
+    static func decode(_ text: String) -> DragPayload? {
+        let parts = text.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 5, parts[0] == "squall" else { return nil }
+        let side: SftpPanelView.PaneSide = parts[1] == "local" ? .local : .remote
+        return DragPayload(side: side, name: parts[4], isDir: parts[2] == "1", panePath: parts[3])
+    }
+}
+
+// MARK: - SftpStore 辅助（面板进入时懒加载 home + 拖拽路径版传输）
+
+extension SftpStore {
+    func loadHomeIfNeeded() async {
+        if entries.isEmpty && backStack.isEmpty && path == "/" {
+            await loadHome()
+        }
+    }
+}

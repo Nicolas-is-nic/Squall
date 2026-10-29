@@ -73,7 +73,7 @@ ssh-client/
 ## WHERE TO LOOK
 
 - **设计真相源**：`agent_docs/2026-10-29-Squall原生macOS-SSH客户端设计方案.md`（v3，含 C ABI 函数表/附录 ABC 功能对照表/决策记录）
-- **进度与执行记录**：`agent_docs/2026-10-29-Squall实施计划.md`（M0 完成、M1 代码完成待真机验收、M2 SFTP 未开始）
+- **进度与执行记录**：`agent_docs/2026-10-29-Squall实施计划.md`（M0 完成、M1 代码完成待真机验收、M2 SFTP 代码完成待真机验收、UI 复刻 ANCHOR 完成）
 - **契约文件**：`common/events.schema.json`、`common/error-codes.md`、`rust/crates/core/include/squall_core.h`
 - **测试范例**：`rust/crates/core/tests/ffi_local.rs`（C 回调 user 指针 + Arc 捕获模式）
 
@@ -85,4 +85,4 @@ ssh-client/
 - 大改文件优先整文件重写（write）而非多次锚点替换；小改后立即 build 验证（本项目曾多次锚点替换致结构破损）
 - git 为纯本地仓库（无远程）；提交用原生 git 命令（用户已授权，git-helper 工具不适配无远程场景）；push 需用户明示
 - 删除文件用 `trash`（禁 rm）；临时文件放 `agent_scripts/tmp/`（禁 /tmp）
-- 待办：M1 真机验收（云主机连接走查）、M0-11 快捷键实机提取、M2a SFTP（russh-sftp 依赖已就位未写代码）
+- 待办：M1 真机验收（云主机连接走查）、M0-11 快捷键实机提取、M2 真机验收（SFTP 对云主机：列表/传输/冲突/权限）、UI 复刻与 ANCHOR 并排比对

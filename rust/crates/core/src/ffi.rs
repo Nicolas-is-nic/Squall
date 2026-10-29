@@ -219,8 +219,88 @@ pub extern "C" fn sc_test_panic() -> ScResult {
     })
 }
 
-// ---- 内部工具 ----
+// ---- SFTP（M2）----
 
+/// 轻量 SFTP 操作（realpath/stat/mkdir/rename/setstat 等）：同步返回 JSON 结果。
+/// 含网络往返，仅可在后台线程/非 MainActor 调用（契约 4.2）；结果用毕须 sc_value_free。
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_sftp_call(
+    handle: ScHandle,
+    op_json: *const c_char,
+    result: *mut ScResult,
+) -> crate::error::ScValue {
+    let (value, res) = guard_opt(|| -> Result<crate::error::ScValue, ScError> {
+        if op_json.is_null() || result.is_null() {
+            return Err(ScError::new(codes::INVALID_ARG, "op_json 或 result 为空指针"));
+        }
+        // 安全：op_json 指向调用方持有的 NUL 结尾 JSON 文本，仅在此处读取
+        let text = unsafe { std::ffi::CStr::from_ptr(op_json) }
+            .to_str()
+            .map_err(|_| ScError::new(codes::INVALID_ARG, "op_json 非 UTF-8"))?;
+        let op: serde_json::Value = serde_json::from_str(text)
+            .map_err(|e| ScError::new(codes::INVALID_ARG, format!("op_json 解析失败: {e}")))?;
+        let session = session_from(handle)?;
+        let out = crate::sftp::sftp_call(session, &op)?;
+        Ok(crate::error::ScValue::from_json(out.to_string()))
+    });
+    // 安全：result 出参由调用方分配，此处写入
+    unsafe { *result = res };
+    value.unwrap_or_else(crate::error::ScValue::null)
+}
+
+/// 大任务（list/upload/download）：立即返回任务号，进度与结果经事件送达
+/// （sftp_task_progress 节流 100ms/1%；sftp_task_done 含结果或错误码）。
+/// 任务与会话生命周期绑定：close 即取消。
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_sftp_task_new(
+    handle: ScHandle,
+    task_json: *const c_char,
+    result: *mut ScResult,
+) -> i64 {
+    let (task_id, res) = guard_opt(|| -> Result<i64, ScError> {
+        if task_json.is_null() || result.is_null() {
+            return Err(ScError::new(codes::INVALID_ARG, "task_json 或 result 为空指针"));
+        }
+        // 安全：task_json 指向调用方持有的 NUL 结尾 JSON 文本，仅在此处读取
+        let text = unsafe { std::ffi::CStr::from_ptr(task_json) }
+            .to_str()
+            .map_err(|_| ScError::new(codes::INVALID_ARG, "task_json 非 UTF-8"))?;
+        let task: serde_json::Value = serde_json::from_str(text)
+            .map_err(|e| ScError::new(codes::INVALID_ARG, format!("task_json 解析失败: {e}")))?;
+        let session = session_from(handle)?;
+        let id = crate::sftp::task_new(session, &task)?;
+        Ok(id as i64)
+    });
+    // 安全：result 出参由调用方分配，此处写入
+    unsafe { *result = res };
+    task_id.unwrap_or(0)
+}
+
+/// 任务级取消（SFTP 域；与 zmodem/trzsz 的会话级取消分界明确）
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_transfer_cancel(handle: ScHandle, task_id: i64) -> ScResult {
+    guard_result(|| {
+        let session = session_from(handle)?;
+        let state = session.sftp.lock().unwrap();
+        match state.as_ref() {
+            Some(st) if st.cancel(task_id as u64) => Ok(()),
+            Some(_) => Err(ScError::new(codes::SFTP_CANCELLED, "任务不存在或已结束")),
+            None => Err(ScError::new(codes::SFTP_NO_SESSION, "会话未初始化 SFTP")),
+        }
+    })
+}
+
+/// 释放 sc_value 的 json 内存（幂等，空指针安全）
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_value_free(value: *mut crate::error::ScValue) {
+    if !value.is_null() {
+        // 安全：value 指向调用方持有的结构，仅操作其字段
+        unsafe { (*value).free() };
+    }
+}
+
+
+// ---- 内部工具 ----
 /// 句柄转会话引用（借用，不收回所有权）
 fn session_from(handle: ScHandle) -> Result<&'static Session, ScError> {
     if handle.is_null() {
