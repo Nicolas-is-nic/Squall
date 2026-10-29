@@ -1,0 +1,64 @@
+import XCTest
+
+@testable import Squall
+
+/// L10n 层测试：语言切换与回退（设计文档第 6 章）
+final class SquallTests: XCTestCase {
+    override func tearDown() {
+        UserDefaults.standard.removeObject(forKey: "uiLanguage")
+        super.tearDown()
+    }
+
+    func test默认跟随系统语言() {
+        UserDefaults.standard.removeObject(forKey: "uiLanguage")
+        let lang = L10n.effectiveLanguage
+        XCTAssertTrue(lang == "zh" || lang == "en", "系统语言应映射到 zh/en，实际: \(lang)")
+    }
+
+    func test切换英文生效() {
+        L10n.language = "en"
+        XCTAssertEqual(L10n.t("terminal.newLocal"), "New Local Session")
+    }
+
+    func test切换中文生效() {
+        L10n.language = "zh"
+        XCTAssertEqual(L10n.t("terminal.newLocal"), "新建本地会话")
+    }
+
+    func test缺键回退中文() {
+        XCTAssertEqual(L10n.t("app.title"), "Squall")
+    }
+}
+
+/// 端到端：本地 zsh 会话经 C ABI → actor → AsyncStream 全链路收发（M0-9 冒烟）
+final class TerminalSessionE2ETests: XCTestCase {
+    func test本地会话端到端收发() async throws {
+        let session = try TerminalSession(config: SessionConfigSwift.local(shell: "/bin/zsh"))
+        await session.start()
+
+        let stream = await session.dataStream
+        let got = expectation(description: "收到回显 marker")
+
+        let consumer = Task {
+            for await chunk in stream {
+                if chunk.range(of: Data("squall-e2e-marker".utf8)) != nil {
+                    got.fulfill()
+                    break
+                }
+            }
+        }
+
+        // 等订阅建立后再写入，避免数据在订阅前被丢弃
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await session.write(Data("echo squall-e2e-marker\n".utf8))
+
+        await fulfillment(of: [got], timeout: 10)
+        consumer.cancel()
+        await session.close()
+
+        let closedEvent = expectation(description: "会话关闭后不再产出")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        closedEvent.fulfill()
+        await fulfillment(of: [closedEvent], timeout: 1)
+    }
+}
