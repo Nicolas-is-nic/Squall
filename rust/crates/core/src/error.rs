@@ -48,6 +48,13 @@ impl ScError {
     }
 }
 
+/// russh 错误统一映射到 3xxx（网络与传输层）
+impl From<russh::Error> for ScError {
+    fn from(e: russh::Error) -> Self {
+        ScError::new(codes::CONNECT_FAILED, format!("SSH 传输错误: {e}"))
+    }
+}
+
 // ---- 错误码常量（分段见 common/error-codes.md）----
 
 pub mod codes {

@@ -1,16 +1,15 @@
-//! 会话实现：M0 阶段为本地 PTY 会话，SSH 变体在 M1 接入。
+//! 会话实现：本地 PTY（M0）与 SSH（M1）双传输。
 //!
-//! 结构设计对齐设计文档 3/4 章：
-//! - 每个会话一个内部工作线程（读泵），从 PTY 读字节并分发
+//! 契约对齐设计文档 3/4 章：
 //! - 回调未注册期间数据进有界缓冲、事件进待发队列；注册后按「先事件后数据」补投
-//!   （session_opened 恒先于任何数据，满足双通道顺序契约在 M0 的形态）
-//! - close 幂等：置位关闭标记、杀子进程、回收 PTY、join 读泵后返回，
-//!   返回后保证该句柄回调静默
-//! - 读泵内回调严格短平快（拷贝即返回），禁止重入 sc_* 函数
+//! - close 幂等：返回后保证该句柄回调静默（PTY join 读泵 / SSH abort 并等待泵任务）
+//! - 回调内严格短平快，禁止重入 sc_*
+//! - SSH 的 host key 确认与键盘交互经 PendingConfirm 与 Swift 往返
 
 use crate::error::codes;
 use crate::error::ScError;
 use crate::ringbuf::BoundedBuffer;
+use crate::ssh::SquallHandler;
 use portable_pty::Child;
 use portable_pty::CommandBuilder;
 use portable_pty::MasterPty;
@@ -30,10 +29,10 @@ pub type DataCallback = extern "C" fn(user: *mut c_void, data: *const u8, len: u
 /// 控制事件回调：冷路径，参数为用户上下文、JSON 文本指针与长度
 pub type EventCallback = extern "C" fn(user: *mut c_void, json: *const c_char, len: usize);
 
-/// 会话配置（cfg_json 的 Rust 形态）
+/// 会话配置（cfg_json 的 Rust 形态；kind=ssh 时 ssh 字段必填）
 #[derive(Debug, Deserialize)]
 pub struct SessionConfig {
-    /// 会话种类：M0 仅 "local"，M1 增加 "ssh"
+    /// 会话种类："local" | "ssh"
     pub kind: String,
     #[serde(default)]
     pub command: Option<String>,
@@ -47,6 +46,12 @@ pub struct SessionConfig {
     pub cols: u16,
     #[serde(default = "default_rows")]
     pub rows: u16,
+    /// SSH 连接参数（kind=ssh 时必填）
+    #[serde(default)]
+    pub ssh: Option<crate::ssh::SshConfig>,
+    /// 连接就绪超时（毫秒），默认 50000（对齐 ANCHOR sshReadyTimeout）
+    #[serde(default = "default_ready_timeout")]
+    pub ssh_ready_timeout: u64,
 }
 
 fn default_cols() -> u16 {
@@ -55,10 +60,25 @@ fn default_cols() -> u16 {
 fn default_rows() -> u16 {
     24
 }
+fn default_ready_timeout() -> u64 {
+    50000
+}
+
+/// 交互挂起句柄：host key 确认与键盘交互答案的 Swift 回填通道
+pub(crate) struct PendingConfirm {
+    pub host_key_tx: Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
+    pub answer_tx: Mutex<Option<tokio::sync::oneshot::Sender<Vec<String>>>>,
+    /// 服务端公钥快照（确认接受且要求写入 known_hosts 时使用）
+    pub server_key: Mutex<Option<russh::keys::PublicKey>>,
+    /// known_hosts 追加所需的主机信息
+    pub host: String,
+    pub port: u16,
+    pub known_hosts_path: Option<String>,
+}
 
 /// 会话内部共享状态
 struct SessionState {
-    /// 数据回调（注册后恒定，读泵与注册串行化由写锁保证）
+    /// 数据回调（注册后恒定）
     data_cb: Option<(DataCallback, *mut c_void)>,
     /// 事件回调
     event_cb: Option<(EventCallback, *mut c_void)>,
@@ -68,17 +88,29 @@ struct SessionState {
     buffer: BoundedBuffer,
     /// 缓冲溢出标记（溢出后会话应断开）
     overflowed: bool,
+    /// SSH 交互挂起句柄（本地会话为 None）
+    pending_confirm: Option<Arc<PendingConfirm>>,
+}
+
+/// SSH 传输持有物
+struct SshTransport {
+    write_half: russh::ChannelWriteHalf<russh::client::Msg>,
+    handle: russh::client::Handle<SquallHandler>,
+    pump: tokio::task::JoinHandle<()>,
 }
 
 /// 会话对象；跨 FFI 句柄即 `*mut Session`
 pub struct Session {
     state: Mutex<SessionState>,
+    // 本地 PTY 传输
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     child: Mutex<Option<Box<dyn Child + Send + Sync>>>,
     closed: std::sync::atomic::AtomicBool,
-    /// 读泵线程句柄（close 时 join）
+    /// 本地 PTY 读泵线程句柄（close 时 join）
     pump: Mutex<Option<std::thread::JoinHandle<()>>>,
+    // SSH 传输
+    ssh: Mutex<Option<SshTransport>>,
 }
 
 // 安全：Session 跨 FFI 传递给 Swift，Swift 侧只经 C ABI 访问；
@@ -87,6 +119,34 @@ unsafe impl Send for Session {}
 unsafe impl Sync for Session {}
 
 impl Session {
+    /// 构造仅含状态的会话骨架（SSH 用；PTY 路径由 new_local 填充传输）
+    pub(crate) fn new_shell_state(cols: u16, rows: u16) -> Arc<Session> {
+        let _ = (cols, rows); // PTY 尺寸由 SSH 通道自身持有，这里只留状态
+        Arc::new(Session {
+            state: Mutex::new(SessionState {
+                data_cb: None,
+                event_cb: None,
+                pending_events: Vec::new(),
+                buffer: BoundedBuffer::new(BoundedBuffer::DEFAULT_CAP),
+                overflowed: false,
+                pending_confirm: Some(Arc::new(PendingConfirm {
+                    host_key_tx: Mutex::new(None),
+                    answer_tx: Mutex::new(None),
+                    server_key: Mutex::new(None),
+                    host: String::new(),
+                    port: 22,
+                    known_hosts_path: None,
+                })),
+            }),
+            writer: Mutex::new(None),
+            master: Mutex::new(None),
+            child: Mutex::new(None),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            pump: Mutex::new(None),
+            ssh: Mutex::new(None),
+        })
+    }
+
     /// 创建本地 PTY 会话：spawn 进程、启动读泵、发 session_opened 事件
     pub fn new_local(cfg: &SessionConfig) -> Result<Arc<Session>, ScError> {
         let program = cfg.command.clone().unwrap_or_else(|| {
@@ -121,23 +181,17 @@ impl Session {
             .try_clone_reader()
             .map_err(|e| ScError::new(codes::PTY_SPAWN_FAILED, format!("获取 PTY 读端失败: {e}")))?;
 
-        // slave fd 需在 spawn 后关闭（已由 portable-pty 内部处理 drop 时机，显式 drop 保险）
+        // slave fd 在 spawn 后关闭
         drop(pair.slave);
 
-        let session = Arc::new(Session {
-            state: Mutex::new(SessionState {
-                data_cb: None,
-                event_cb: None,
-                pending_events: Vec::new(),
-                buffer: BoundedBuffer::new(BoundedBuffer::DEFAULT_CAP),
-                overflowed: false,
-            }),
-            writer: Mutex::new(Some(writer)),
-            master: Mutex::new(Some(pair.master)),
-            child: Mutex::new(Some(child)),
-            closed: std::sync::atomic::AtomicBool::new(false),
-            pump: Mutex::new(None),
-        });
+        let session = Session::new_shell_state(cfg.cols, cfg.rows);
+        {
+            let mut st = session.state.lock().unwrap();
+            st.pending_confirm = None; // 本地会话无交互挂起
+            *session.writer.lock().unwrap() = Some(writer);
+            *session.master.lock().unwrap() = Some(pair.master);
+            *session.child.lock().unwrap() = Some(child);
+        }
 
         // session_opened 事件先行入队（回调未注册则等待补投）
         session.emit_event("session_opened", &serde_json::json!({ "kind": "local", "program": program }));
@@ -151,6 +205,38 @@ impl Session {
         *session.pump.lock().unwrap() = Some(handle);
 
         Ok(session)
+    }
+
+    /// 挂接 SSH 传输（连接与认证成功后由 ssh.rs 调用）
+    pub(crate) fn attach_ssh(
+        self: &Arc<Self>,
+        handle: russh::client::Handle<SquallHandler>,
+        write_half: russh::ChannelWriteHalf<russh::client::Msg>,
+        mut read_half: russh::ChannelReadHalf,
+    ) {
+        let session = Arc::clone(self);
+        let pump = crate::ssh::runtime().spawn(async move {
+            loop {
+                match read_half.wait().await {
+                    Some(russh::ChannelMsg::Data { data }) => {
+                        session.dispatch_bytes(&data);
+                    }
+                    Some(russh::ChannelMsg::ExtendedData { data, .. }) => {
+                        session.dispatch_bytes(&data);
+                    }
+                    Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => {
+                        session.emit_event(
+                            "session_closed",
+                            &serde_json::json!({ "reason": "peer_closed" }),
+                        );
+                        session.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        *self.ssh.lock().unwrap() = Some(SshTransport { write_half, handle, pump });
     }
 
     /// 注册数据回调；注册后补投缓冲数据（先发待发事件保证 opened 先行）
@@ -195,6 +281,18 @@ impl Session {
         if self.is_closed() {
             return Err(ScError::new(codes::PEER_CLOSED, "会话已关闭"));
         }
+        // SSH 分支
+        {
+            let ssh_guard = self.ssh.lock().unwrap();
+            if let Some(ssh) = ssh_guard.as_ref() {
+                let wh = &ssh.write_half;
+                let data = bytes.to_vec();
+                return crate::ssh::runtime()
+                    .block_on(wh.data_bytes(data))
+                    .map_err(|e| ScError::new(codes::LOCAL_IO, format!("SSH 写入失败: {e}")));
+            }
+        }
+        // 本地 PTY 分支
         let mut guard = self.writer.lock().unwrap();
         if let Some(w) = guard.as_mut() {
             w.write_all(bytes)
@@ -207,6 +305,15 @@ impl Session {
 
     /// 调整终端尺寸
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), ScError> {
+        {
+            let ssh_guard = self.ssh.lock().unwrap();
+            if let Some(ssh) = ssh_guard.as_ref() {
+                let wh = &ssh.write_half;
+                return crate::ssh::runtime()
+                    .block_on(wh.window_change(cols as u32, rows as u32, 0, 0))
+                    .map_err(|e| ScError::new(codes::LOCAL_IO, format!("SSH 尺寸调整失败: {e}")));
+            }
+        }
         let guard = self.master.lock().unwrap();
         if let Some(m) = guard.as_ref() {
             m.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
@@ -221,18 +328,25 @@ impl Session {
         if self.closed.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return; // 已关闭，幂等返回
         }
-        // 1. 杀子进程（触发读泵 EOF）
+        // SSH 分支：断开连接并等待泵任务退出
+        if let Some(ssh) = self.ssh.lock().unwrap().take() {
+            ssh.pump.abort();
+            crate::ssh::runtime().block_on(async {
+                use russh::Disconnect;
+                let _ = ssh.pump.await;
+                let _ = ssh.handle.disconnect(Disconnect::ByApplication, "", "en").await;
+            });
+            return;
+        }
+        // 本地 PTY 分支
         if let Some(child) = self.child.lock().unwrap().as_mut() {
             let _ = child.kill();
         }
-        // 2. 回收 PTY master 与写端（确保读端 EOF）
         *self.writer.lock().unwrap() = None;
         *self.master.lock().unwrap() = None;
-        // 3. join 读泵，等待在途回调返回
         if let Some(handle) = self.pump.lock().unwrap().take() {
             let _ = handle.join();
         }
-        // 4. 回收子进程句柄
         if let Some(mut child) = self.child.lock().unwrap().take() {
             let _ = child.wait();
         }
@@ -242,7 +356,45 @@ impl Session {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// 读泵主体：阻塞读 PTY，按回调注册状态分发
+    /// 交互挂起句柄（SSH 会话）
+    pub(crate) fn pending_confirm(&self) -> Option<Arc<PendingConfirm>> {
+        self.state.lock().unwrap().pending_confirm.clone()
+    }
+
+    /// 填充交互挂起句柄的主机信息（new_ssh 早期调用；经状态锁保证唯一引用可变）
+    pub(crate) fn set_pending_host_info(&self, host: String, port: u16, path: Option<String>) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(pc) = st.pending_confirm.as_mut().and_then(Arc::get_mut) {
+            pc.host = host;
+            pc.port = port;
+            pc.known_hosts_path = path;
+        }
+    }
+
+    /// 数据分发共用路径：回调已注册直发，否则进有界缓冲
+    pub(crate) fn dispatch_bytes(&self, bytes: &[u8]) {
+        if self.is_closed() {
+            return;
+        }
+        let dispatch = {
+            let mut st = self.state.lock().unwrap();
+            match st.data_cb {
+                Some(cb) if !self.is_closed() => Some(cb),
+                _ => {
+                    if !st.buffer.push(bytes) {
+                        st.overflowed = true;
+                    }
+                    None
+                }
+            }
+        };
+        if let Some((cb, user)) = dispatch {
+            // 回调约定：拷贝即返回，禁止重入、禁止解引用其它指针
+            cb(user, bytes.as_ptr(), bytes.len());
+        }
+    }
+
+    /// 本地 PTY 读泵主体
     fn run_pump(&self, mut reader: Box<dyn Read + Send>) {
         let mut chunk = [0u8; 8192];
         loop {
@@ -256,31 +408,10 @@ impl Session {
                 Err(_) => break,
             };
             let bytes = &chunk[..n];
-            let dispatch = {
-                let mut st = self.state.lock().unwrap();
-                match st.data_cb {
-                    Some(cb) if !self.is_closed() => Some(cb),
-                    _ => {
-                        // 回调未注册：进有界缓冲；溢出置标记
-                        if !st.buffer.push(bytes) {
-                            st.overflowed = true;
-                        }
-                        None
-                    }
-                }
-            };
-            match dispatch {
-                Some((cb, user)) => {
-                    // 回调约定：拷贝即返回，禁止重入、禁止解引用其它指针
-                    cb(user, bytes.as_ptr(), bytes.len());
-                }
-                None => {
-                    // 溢出：发断开事件并结束读泵；未溢出则继续下一轮读取
-                    if self.state.lock().unwrap().overflowed {
-                        self.finish_with_overflow();
-                        return;
-                    }
-                }
+            self.dispatch_bytes(bytes);
+            if self.state.lock().unwrap().overflowed {
+                self.finish_with_overflow();
+                return;
             }
         }
         // 正常 EOF 或 close 触发退出
@@ -302,7 +433,7 @@ impl Session {
     }
 
     /// 投递事件：回调已注册则直发，否则入待发队列
-    fn emit_event(&self, type_name: &str, payload: &serde_json::Value) {
+    pub(crate) fn emit_event(&self, type_name: &str, payload: &serde_json::Value) {
         let envelope = serde_json::json!({
             "ver": 1,
             "type": type_name,
@@ -329,7 +460,6 @@ impl Session {
         }
     }
 }
-
 
 impl Drop for Session {
     fn drop(&mut self) {

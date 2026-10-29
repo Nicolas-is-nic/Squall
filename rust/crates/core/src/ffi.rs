@@ -49,9 +49,16 @@ pub extern "C" fn sc_session_new(cfg_json: *const c_char, result: *mut ScResult)
                 // 句柄交由 Swift 侧持有；close 时收回
                 Ok(Arc::into_raw(session) as ScHandle)
             }
+            "ssh" => {
+                let ssh_cfg = cfg.ssh.clone().ok_or_else(|| {
+                    ScError::new(codes::INVALID_CONFIG, "kind=ssh 需要 ssh 配置字段")
+                })?;
+                let session = Session::new_ssh(&cfg, ssh_cfg)?;
+                Ok(Arc::into_raw(session) as ScHandle)
+            }
             other => Err(ScError::new(
                 codes::INVALID_CONFIG,
-                format!("未支持的会话种类: {other}（ssh 分支于 M1 接入）"),
+                format!("未支持的会话种类: {other}"),
             )),
         }
     });
@@ -72,6 +79,66 @@ pub extern "C" fn sc_session_close(handle: ScHandle) {
         graveyard().lock().unwrap().push(arc);
         Ok(())
     });
+}
+
+/// host key 确认回流（2FA/键盘交互见 sc_session_answer）
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_session_confirm_host_key(
+    handle: ScHandle,
+    accept: bool,
+    write_known_hosts: bool,
+) -> ScResult {
+    guard_result(|| {
+        let session = session_from(handle)?;
+        let pending = session
+            .pending_confirm()
+            .ok_or_else(|| ScError::new(codes::ANSWER_WITHOUT_PROMPT, "会话无交互上下文"))?;
+        let tx = pending.host_key_tx.lock().unwrap().take();
+        if let Some(tx) = tx {
+            if accept && write_known_hosts {
+                let key = pending.server_key.lock().unwrap().clone();
+                if let Some(key) = key {
+                    crate::ssh::known_hosts_append(
+                        &pending.host,
+                        pending.port,
+                        pending.known_hosts_path.as_deref(),
+                        &key,
+                    );
+                }
+            }
+            let _ = tx.send(accept);
+            Ok(())
+        } else {
+            Err(ScError::new(codes::ANSWER_WITHOUT_PROMPT, "当前无待确认的 host key"))
+        }
+    })
+}
+
+/// 键盘交互（2FA）应答回流；responses_json 为字符串数组
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_session_answer(handle: ScHandle, responses_json: *const c_char) -> ScResult {
+    guard_result(|| {
+        let session = session_from(handle)?;
+        if responses_json.is_null() {
+            return Err(ScError::new(codes::INVALID_ARG, "responses_json 为空指针"));
+        }
+        // 安全：指针指向调用方持有的 NUL 结尾 JSON 文本
+        let text = unsafe { std::ffi::CStr::from_ptr(responses_json) }
+            .to_str()
+            .map_err(|_| ScError::new(codes::INVALID_ARG, "responses_json 非 UTF-8"))?;
+        let answers: Vec<String> = serde_json::from_str(text)
+            .map_err(|e| ScError::new(codes::INVALID_ARG, format!("responses_json 解析失败: {e}")))?;
+        let pending = session
+            .pending_confirm()
+            .ok_or_else(|| ScError::new(codes::ANSWER_WITHOUT_PROMPT, "会话无交互上下文"))?;
+        let tx = pending.answer_tx.lock().unwrap().take();
+        if let Some(tx) = tx {
+            let _ = tx.send(answers);
+            Ok(())
+        } else {
+            Err(ScError::new(codes::ANSWER_WITHOUT_PROMPT, "当前无待应答的认证提示"))
+        }
+    })
 }
 
 /// 已关闭会话墓园：保持 Session 内存有效，幂等 close 与后续调用可安全解引用
