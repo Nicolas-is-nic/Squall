@@ -1,0 +1,19 @@
+# Rust 构建产物
+rust/target/
+
+# macOS
+.DS_Store
+
+# Xcode 用户与构建产物
+app/**/xcuserdata/
+app/**/DerivedData/
+*.xcuserstate
+
+# 逆向分析临时产物（大体积证据文件，不入库）
+agent_scripts/tmp/
+
+# pi 会话配置
+.pi/
+
+# 日志
+*.log

@@ -1,0 +1,14 @@
+[package]
+name = "squall-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Squall 核心：SSH/SFTP/隧道/跳板/PTY 会话管理与 C ABI 导出"
+
+# staticlib 产出 libsquall_core.a，供 Xcode 侧 SPM binaryTarget 链接
+[lib]
+name = "squall_core"
+crate-type = ["staticlib", "rlib"]
+
+[lints]
+workspace = true

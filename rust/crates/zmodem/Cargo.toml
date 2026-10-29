@@ -1,0 +1,9 @@
+[package]
+name = "squall-zmodem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zmodem 协议状态机（移植自 npm 包 zmodem2）"
+
+[lints]
+workspace = true

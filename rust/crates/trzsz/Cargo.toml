@@ -1,0 +1,9 @@
+[package]
+name = "squall-trzsz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "trzsz 协议状态机（移植自 npm 包 trzsz2）"
+
+[lints]
+workspace = true
