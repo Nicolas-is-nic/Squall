@@ -8,6 +8,19 @@ struct TerminalTabView: View {
     let session: TerminalSession
     let title: String
     let onClose: () -> Void
+    /// M5b：会话仓库（断线自动重连重开 tab 用）
+    var store: SessionStore? = nil
+    /// M5b：断线重连配置（由外部传入；避免 TabItem 双向依赖）
+    var reconnectConfig: SessionConfigSwift? = nil
+    /// 分屏焦点环（M5a；nil = 单窗格不画）
+    var focused: Bool? = nil
+
+    /// M5b 工具入口（命令面板 / 批量输入由主窗口承载浮层）
+    var onOpenQuickCommands: (() -> Void)?
+    var onOpenBroadcast: (() -> Void)?
+
+    @State private var showSearch = false
+    @State private var searchTerm = ""
 
     @State private var hostKeyPrompt: HostKeyPrompt?
     @State private var authPrompt: AuthPromptData?
@@ -46,12 +59,35 @@ struct TerminalTabView: View {
                 )
                 .id(session.id)
 
+                // 分屏焦点环（M5a：wave 1px；单窗格不画）
+                if focused == true {
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(p.wave, lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+
                 // 右键菜单（5.8）：跟随点击位置
                 if let menu = contextMenu {
                     AnchorContextMenuView(entries: menu.entries, onDismiss: { contextMenu = nil })
                         .position(menu.point)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if showSearch {
+                TerminalSearchOverlay(term: $searchTerm, onNext: {
+                    guard let tv = findTerminalView() else { return false }
+                    return tv.findNext(searchTerm)
+                }, onPrevious: {
+                    guard let tv = findTerminalView() else { return false }
+                    return tv.findPrevious(searchTerm)
+                }, onClose: {
+                    showSearch = false
+                    findTerminalView()?.clearSearch()
+                })
+                .padding(.trailing, 14)
+                .padding(.top, 8)
             }
         }
         .animation(p.menuAnimation, value: contextMenu?.point)
@@ -174,6 +210,10 @@ struct TerminalTabView: View {
             .separator,
             .item(label: L10n.t("ctx.zmodemSend")) { pickAndSend(zmodem: true) },
             .item(label: L10n.t("ctx.trzszSend")) { pickAndSend(zmodem: false) },
+            .separator,
+            .item(label: L10n.t("ctx.search"), shortcut: "⌘F") { showSearch = true },
+            .item(label: L10n.t("ctx.quickCmd")) { onOpenQuickCommands?() },
+            .item(label: L10n.t("ctx.broadcast")) { onOpenBroadcast?() },
         ]
     }
 

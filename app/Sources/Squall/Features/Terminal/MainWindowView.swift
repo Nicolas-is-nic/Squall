@@ -19,6 +19,10 @@ struct MainWindowView: View {
     // 隧道（M3）
     @StateObject private var tunnelStore = TunnelStore()
     @State private var showTunnels = false
+    // M5b 工具浮层
+    @StateObject private var quickCommands = QuickCommandStore()
+    @State private var showQuickCommands = false
+    @State private var showBroadcast = false
     /// 「新建主机」入口打开管理器时直接进新建表单
     @State private var managerStartsNew = false
     var body: some View {
@@ -98,6 +102,23 @@ struct MainWindowView: View {
                     .zIndex(150)
             }
         }
+        // M5b：快速命令面板 / 批量输入（广播）
+        .overlay {
+            if showQuickCommands {
+                QuickCommandPanel(store: quickCommands, broadcast: false, onSend: { cmd in
+                    sendToFocused(cmd)
+                }, onClose: { showQuickCommands = false })
+                .zIndex(120)
+            }
+            if showBroadcast {
+                BroadcastInputSheet(paneCount: currentTabPanes, onSend: { text in
+                    broadcastToPanes(text)
+                }, onClose: { showBroadcast = false })
+                .zIndex(120)
+            }
+        }
+        .animation(p.menuAnimation, value: showQuickCommands)
+        .animation(p.menuAnimation, value: showBroadcast)
         // 全局 toast 层（5.9）：最高层级
         .overlay {
             ToastOverlay()
@@ -120,6 +141,31 @@ struct MainWindowView: View {
                 }
             }
             store.clearRuns(of: session)
+        }
+    }
+
+    /// 当前 tab 窗格数（广播输入用）
+    private var currentTabPanes: Int {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }) else { return 0 }
+        return item.panes.count
+    }
+
+    /// 命令发送到焦点窗格（M5b 快速命令）
+    private func sendToFocused(_ text: String) {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }),
+              item.focusedPane < item.panes.count else { return }
+        let session = item.panes[item.focusedPane]
+        try? session.write(Data((text + "\n").utf8))
+    }
+
+    /// 广播输入：发送到当前 tab 全部窗格
+    private func broadcastToPanes(_ text: String) {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }) else { return }
+        for session in item.panes {
+            try? session.write(Data(text.utf8))
         }
     }
 
@@ -180,7 +226,7 @@ struct MainWindowView: View {
                 }
                 // 全部会话保活：非选中仅隐藏（opacity 0 + 禁交互），切回不重建、缓冲不丢
                 ForEach(store.tabItems) { item in
-                    terminalPane(item)
+                    splitPane(item)
                         .opacity(item.id == store.selectedTabID && !showSftp ? 1 : 0)
                         .offset(y: item.id == store.selectedTabID ? 0 : 4)
                         .allowsHitTesting(item.id == store.selectedTabID)
@@ -190,6 +236,62 @@ struct MainWindowView: View {
             .background(p.termBg.ignoresSafeArea())
             .animation(p.contentAnimation, value: store.selectedTabID)
         }
+    }
+
+    /// 分屏窗格渲染（M5a：布局树 + 焦点环）
+    private func splitPane(_ item: SessionStore.TabItem) -> some View {
+        SplitLayoutView(node: item.layout, onRatio: { path, ratio in
+            store.setRatio(path: path, ratio: ratio, in: item)
+        }, pane: { paneIdx in
+            if paneIdx < item.panes.count {
+                let session = item.panes[paneIdx]
+                TerminalTabView(
+                    session: session,
+                    title: paneIdx == 0 ? item.title : "",
+                    onClose: { store.closeTab(item) },
+                    store: store,
+                    reconnectConfig: item.reconnectConfig,
+                    focused: paneIdx == item.focusedPane,
+                    onOpenQuickCommands: { showQuickCommands = true },
+                    onOpenBroadcast: { showBroadcast = true }
+                )
+                .id(session.id)
+                .padding(LayoutMetrics.terminalPadding)
+            } else {
+                Color.clear
+            }
+        })
+        .id(item.id)
+        .overlay(alignment: .topTrailing) {
+            if !showSftp && store.selectedTabID == item.id {
+                splitPresetMenu(item)
+                    .padding(6)
+            }
+        }
+    }
+
+    /// 布局预设切换菜单（M5a）
+    private func splitPresetMenu(_ item: SessionStore.TabItem) -> some View {
+        Menu {
+            ForEach(SplitPreset.allCases) { preset in
+                Button(preset.label) {
+                    store.applyPreset(preset, to: item)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                AnchorIcon(kind: .folderOpen, side: 10)
+                Text(L10n.t("split.toggle"))
+                    .font(.system(size: 11))
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 20)
+            .background(Capsule().fill(p.ink2))
+            .overlay(Capsule().stroke(p.line, lineWidth: 1))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
     }
 
     private func terminalPane(_ item: SessionStore.TabItem) -> some View {

@@ -33,6 +33,9 @@ struct SettingsDrawer: View {
                         CollapseSection(title: L10n.t("settings.sftpSection")) {
                             sftpFields
                         }
+                        CollapseSection(title: L10n.t("settings.proxySection")) {
+                            proxyFields
+                        }
                     }
                     .padding(12)
                 }
@@ -111,6 +114,26 @@ struct SettingsDrawer: View {
         }
         .onChange(of: editorText) { settings.externalEditor = $0 }
         .onChange(of: startDirText) { settings.startDirectoryLocal = $0 }
+    }
+
+    // MARK: 连接与重连字段（M5b）
+
+    @State private var proxyText = ""
+
+    private var proxyFields: some View {
+        VStack(spacing: 8) {
+            FormFieldRow(label: L10n.t("settings.globalProxy")) {
+                AnchorToggle(isOn: $settings.enableGlobalProxy)
+            }
+            FormFieldRow(label: L10n.t("settings.defaultProxy")) {
+                AnchorTextField(placeholder: "socks5://127.0.0.1:1080", text: $proxyText)
+            }
+            FormFieldRow(label: L10n.t("settings.autoReconnect")) {
+                AnchorToggle(isOn: $settings.autoReconnect)
+            }
+        }
+        .onAppear { proxyText = settings.defaultProxy }
+        .onChange(of: proxyText) { settings.defaultProxy = $0 }
     }
 
     // MARK: 头部：标题 + 关闭

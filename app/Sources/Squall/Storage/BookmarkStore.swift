@@ -14,10 +14,14 @@ struct Bookmark: Codable, Identifiable, Equatable, FetchableRecord, MutablePersi
     var keyPath: String?
     var category: String?
     var tags: String?
+    /// 跳板链（M5b 书签化；JSON 数组字符串：[{host,port,username,authKind,keyPath}]）
+    var hops: String?
+    /// 连接代理（"socks5://host:port" / "http://host:port"；空=直连）
+    var proxy: String?
     var createdAt: Date = Date()
 
     enum CodingKeys: String, CodingKey {
-        case id, title, host, port, username, keyPath, category, tags, createdAt
+        case id, title, host, port, username, keyPath, category, tags, hops, proxy, createdAt
         case authKind = "auth_kind"
     }
 }
@@ -49,7 +53,21 @@ final class BookmarkStore: ObservableObject {
                     t.column("keyPath", .text)
                     t.column("category", .text)
                     t.column("tags", .text)
+                    t.column("hops", .text)
+                    t.column("proxy", .text)
                     t.column("createdAt", .datetime).notNull()
+                }
+                // 旧库补列（GRDB 无 ifNotExists 的 addColumn 需自检）
+                let cols = try db.columns(in: "bookmark").map(\.name)
+                if !cols.contains("hops") {
+                    try db.alter(table: "bookmark") { t in
+                        t.add(column: "hops", .text)
+                    }
+                }
+                if !cols.contains("proxy") {
+                    try db.alter(table: "bookmark") { t in
+                        t.add(column: "proxy", .text)
+                    }
                 }
             }
             db = queue
@@ -114,19 +132,56 @@ final class BookmarkStore: ObservableObject {
     /// 书签转连接配置
     func config(for bookmark: Bookmark) -> SessionConfigSwift {
         let pw = password(for: bookmark)
+        var cfg: SessionConfigSwift
         switch bookmark.authKind {
         case "agent":
-            return SessionConfigSwift.sshAgent(host: bookmark.host, port: bookmark.port, username: bookmark.username)
+            cfg = SessionConfigSwift.sshAgent(host: bookmark.host, port: bookmark.port, username: bookmark.username)
         case "key":
-            return SessionConfigSwift.ssh(
+            cfg = SessionConfigSwift.ssh(
                 host: bookmark.host, port: bookmark.port,
                 username: bookmark.username, password: pw,
                 keyPath: bookmark.keyPath)
         default:
-            return SessionConfigSwift.ssh(
+            cfg = SessionConfigSwift.ssh(
                 host: bookmark.host, port: bookmark.port,
                 username: bookmark.username, password: pw)
         }
+        // M5b：跳板链书签化（JSON -> hops）
+        if let hopsJson = bookmark.hops, let data = hopsJson.data(using: .utf8),
+           let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            cfg.ssh?.hops = raw.compactMap { hop in
+                guard let host = hop["host"] as? String else { return nil }
+                let auth: SessionConfigSwift.SshAuthSwift
+                switch hop["authKind"] as? String {
+                case "key":
+                    let keyPath = hop["keyPath"] as? String
+                    if let keyPath, let key = try? String(contentsOfFile: keyPath, encoding: .utf8) {
+                        auth = .key(privateKey: key, passphrase: nil)
+                    } else {
+                        auth = .agent
+                    }
+                case "agent":
+                    auth = .agent
+                default:
+                    auth = .password(hop["password"] as? String ?? "")
+                }
+                return SessionConfigSwift.SshHopSwift(
+                    host: host,
+                    port: hop["port"] as? UInt16,
+                    username: hop["username"] as? String ?? NSUserName(),
+                    auth: auth,
+                    knownHostsPath: nil)
+            }
+        }
+        // M5b：书签代理（全局开关打开时生效）
+        if let proxy = bookmark.proxy, !proxy.isEmpty,
+           SettingsStore.shared.enableGlobalProxy {
+            cfg.ssh?.proxy = proxy
+        } else if SettingsStore.shared.enableGlobalProxy,
+                  !SettingsStore.shared.defaultProxy.isEmpty {
+            cfg.ssh?.proxy = SettingsStore.shared.defaultProxy
+        }
+        return cfg
     }
     // MARK: 空文件夹（管理器树用；文件夹=category 分组视图，无实体表）
 

@@ -42,6 +42,9 @@ pub struct SshConfig {
     /// 跳板链（ProxyJump 语义：逐级 direct-tcpip 嵌套至目标；M3）
     #[serde(default)]
     pub hops: Vec<SshHop>,
+    /// 连接代理（M5b）："socks5://host:port" 或 "http://host:port"
+    #[serde(default)]
+    pub proxy: Option<String>,
 }
 
 /// 单个跳板参数
@@ -228,11 +231,16 @@ async fn run_ssh_connect(
         known_hosts_path: kh,
     };
 
-    // 首段：直连目标，或先连第一跳
+    // 首段：直连目标，或先连第一跳（M5b：配置代理时先拨代理流）
     let mut handle: Handle<SquallHandler> = if ssh_cfg.hops.is_empty() {
-        let mut h = russh::client::connect(Arc::clone(&config), (host.as_str(), port), mk_handler(host.clone(), port, known_path.clone()))
-            .await
-            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("SSH 连接失败: {e}")))?;
+        let h = if let Some(proxy) = ssh_cfg.proxy.as_deref() {
+            connect_via_proxy(Arc::clone(&config), proxy, &host, port, mk_handler(host.clone(), port, known_path.clone())).await?
+        } else {
+            russh::client::connect(Arc::clone(&config), (host.as_str(), port), mk_handler(host.clone(), port, known_path.clone()))
+                .await
+                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("SSH 连接失败: {e}")))?
+        };
+        let mut h = h;
         authenticate(&mut h, &ssh_cfg.auth, &username, session, ready_timeout, host.clone(), port).await?;
         h
     } else {
@@ -394,6 +402,106 @@ async fn authenticate(
         }
     }
     Ok(())
+}
+
+/// 经代理连接（M5b）：SOCKS5/HTTP CONNECT 拨号后走 connect_stream
+async fn connect_via_proxy(
+    config: Arc<russh::client::Config>,
+    proxy: &str,
+    host: &str,
+    port: u16,
+    handler: SquallHandler,
+) -> Result<Handle<SquallHandler>, ScError> {
+    // 解析 scheme://host:port
+    let (scheme, rest) = proxy
+        .split_once("://")
+        .ok_or_else(|| ScError::new(codes::INVALID_CONFIG, "代理地址需为 scheme://host:port"))?;
+    let (proxy_host, proxy_port) = rest
+        .rsplit_once(':')
+        .ok_or_else(|| ScError::new(codes::INVALID_CONFIG, "代理缺少端口"))?;
+    let proxy_port: u16 = proxy_port
+        .parse()
+        .map_err(|_| ScError::new(codes::INVALID_CONFIG, "代理端口非法"))?;
+    let mut stream = tokio::net::TcpStream::connect((proxy_host, proxy_port))
+        .await
+        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("连接代理失败: {e}")))?;
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+    match scheme.to_ascii_lowercase().as_str() {
+        "socks5" | "socks5h" => {
+            // 问候：无认证
+            stream.write_all(&[0x05, 0x01, 0x00]).await
+                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理握手失败: {e}")))?;
+            let mut m = [0u8; 2];
+            stream.read_exact(&mut m).await
+                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理应答失败: {e}")))?;
+            if m[0] != 5 || m[1] != 0 {
+                return Err(ScError::new(codes::CONNECT_FAILED, "SOCKS5 代理要求认证（暂不支持）"));
+            }
+            // CONNECT（域名型）
+            let host_b = host.as_bytes();
+            let mut req = vec![0x05, 0x01, 0x00, 0x03, host_b.len() as u8];
+            req.extend_from_slice(host_b);
+            req.extend_from_slice(&port.to_be_bytes());
+            stream.write_all(&req).await
+                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理请求失败: {e}")))?;
+            let mut head = [0u8; 4];
+            stream.read_exact(&mut head).await
+                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理应答失败: {e}")))?;
+            if head[1] != 0 {
+                return Err(ScError::new(codes::CONNECT_FAILED, format!("SOCKS5 CONNECT 被拒: {}", head[1])));
+            }
+            // 跳过绑定地址
+            match head[3] {
+                0x01 => {
+                    let mut b = [0u8; 4 + 2];
+                    stream.read_exact(&mut b).await.map_err(|e| ScError::new(codes::CONNECT_FAILED, e.to_string()))?;
+                }
+                0x03 => {
+                    let mut len = [0u8; 1];
+                    stream.read_exact(&mut len).await.map_err(|e| ScError::new(codes::CONNECT_FAILED, e.to_string()))?;
+                    let mut b = vec![0u8; len[0] as usize + 2];
+                    stream.read_exact(&mut b).await.map_err(|e| ScError::new(codes::CONNECT_FAILED, e.to_string()))?;
+                }
+                0x04 => {
+                    let mut b = [0u8; 16 + 2];
+                    stream.read_exact(&mut b).await.map_err(|e| ScError::new(codes::CONNECT_FAILED, e.to_string()))?;
+                }
+                _ => return Err(ScError::new(codes::CONNECT_FAILED, "SOCKS5 应答地址类型非法")),
+            }
+        }
+        "http" | "https" | "http-connect" => {
+            let req = format!(
+                "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n"
+            );
+            stream.write_all(req.as_bytes()).await
+                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理请求失败: {e}")))?;
+            // 读到空行
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            loop {
+                stream.read_exact(&mut byte).await
+                    .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理应答失败: {e}")))?;
+                buf.push(byte[0]);
+                if buf.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+                if buf.len() > 8192 {
+                    return Err(ScError::new(codes::CONNECT_FAILED, "HTTP 代理应答过长"));
+                }
+            }
+            let head = String::from_utf8_lossy(&buf);
+            if !head.starts_with("HTTP/1.1 2") && !head.starts_with("HTTP/1.0 2") {
+                return Err(ScError::new(codes::CONNECT_FAILED, "HTTP CONNECT 被拒"));
+            }
+        }
+        other => {
+            return Err(ScError::new(codes::INVALID_CONFIG, format!("不支持的代理类型: {other}")));
+        }
+    }
+    russh::client::connect_stream(config, stream, handler)
+        .await
+        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理内 SSH 握手失败: {e}")))
 }
 
 /// 键盘交互认证循环：每个 InfoRequest 发 auth_prompt 事件并等 Swift 回填

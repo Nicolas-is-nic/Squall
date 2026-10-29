@@ -59,9 +59,11 @@ struct SessionConfigSwift: Codable {
         var knownHostsPath: String?
         /// 跳板链（M3；逐级 ProxyJump）
         var hops: [SshHopSwift]?
+        /// 连接代理（M5b；socks5:// http://）
+        var proxy: String?
 
         enum CodingKeys: String, CodingKey {
-            case host, port, username, auth, hops
+            case host, port, username, auth, hops, proxy
             case knownHostsPath = "known_hosts_path"
         }
     }

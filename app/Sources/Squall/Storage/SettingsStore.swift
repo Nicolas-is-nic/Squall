@@ -58,6 +58,18 @@ final class SettingsStore: ObservableObject {
     @Published var externalEditor: String {
         didSet { defaults.set(externalEditor, forKey: "defaultEditor") }
     }
+    /// 全局代理开关（M5b；对齐 ANCHOR enableGlobalProxy）
+    @Published var enableGlobalProxy: Bool {
+        didSet { defaults.set(enableGlobalProxy, forKey: "enableGlobalProxy") }
+    }
+    /// 默认代理地址（M5b；socks5://host:port 或 http://host:port）
+    @Published var defaultProxy: String {
+        didSet { defaults.set(defaultProxy, forKey: "defaultProxy") }
+    }
+    /// 断线自动重连（M5b）
+    @Published var autoReconnect: Bool {
+        didSet { defaults.set(autoReconnect, forKey: "autoReconnect") }
+    }
     /// 本地面板起始目录（P1；对齐 ANCHOR startDirectoryLocal，空 = 用户主目录）
     @Published var startDirectoryLocal: String {
         didSet { defaults.set(startDirectoryLocal, forKey: "startDirectoryLocal") }
@@ -88,6 +100,9 @@ final class SettingsStore: ObservableObject {
         sftpShowHidden = defaults.object(forKey: "sftpShowHidden") as? Bool ?? true
         dragDropBehavior = defaults.string(forKey: "dragDropBehavior") ?? "ask"
         externalEditor = defaults.string(forKey: "defaultEditor") ?? ""
+        enableGlobalProxy = defaults.object(forKey: "enableGlobalProxy") as? Bool ?? false
+        defaultProxy = defaults.string(forKey: "defaultProxy") ?? ""
+        autoReconnect = defaults.object(forKey: "autoReconnect") as? Bool ?? false
         startDirectoryLocal = defaults.string(forKey: "startDirectoryLocal") ?? ""
         fileProps = defaults.stringArray(forKey: "filePropsEnabled") ?? ["name", "size", "modifyTime"]
         autoRefreshSftp = defaults.object(forKey: "autoRefreshWhenSwitchToSftp") as? Bool ?? false
