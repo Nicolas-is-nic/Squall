@@ -53,7 +53,7 @@ pub extern "C" fn sc_session_new(cfg_json: *const c_char, result: *mut ScResult)
                 let ssh_cfg = cfg.ssh.clone().ok_or_else(|| {
                     ScError::new(codes::INVALID_CONFIG, "kind=ssh 需要 ssh 配置字段")
                 })?;
-                let session = Session::new_ssh(&cfg, ssh_cfg)?;
+                let session = Session::new_ssh(&cfg, ssh_cfg);
                 Ok(Arc::into_raw(session) as ScHandle)
             }
             other => Err(ScError::new(

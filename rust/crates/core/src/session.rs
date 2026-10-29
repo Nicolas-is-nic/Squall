@@ -30,7 +30,7 @@ pub type DataCallback = extern "C" fn(user: *mut c_void, data: *const u8, len: u
 pub type EventCallback = extern "C" fn(user: *mut c_void, json: *const c_char, len: usize);
 
 /// 会话配置（cfg_json 的 Rust 形态；kind=ssh 时 ssh 字段必填）
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct SessionConfig {
     /// 会话种类："local" | "ssh"
     pub kind: String,
@@ -119,7 +119,7 @@ pub struct Session {
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     child: Mutex<Option<Box<dyn Child + Send + Sync>>>,
-    closed: std::sync::atomic::AtomicBool,
+    pub(crate) closed: std::sync::atomic::AtomicBool,
     /// 本地 PTY 读泵线程句柄（close 时 join）
     pump: Mutex<Option<std::thread::JoinHandle<()>>>,
     // SSH 传输
@@ -456,7 +456,8 @@ impl Session {
         let direct: Option<(EventCallback, *mut c_void)> = {
             let st = self.state.lock().unwrap();
             match st.event_cb {
-                Some(cb) if !self.is_closed() => Some(cb),
+                // session_closed 豁免抑制：断开通知必须在关闭后仍可送达
+                Some(cb) if !self.is_closed() || type_name == "session_closed" => Some(cb),
                 _ => None,
             }
         };

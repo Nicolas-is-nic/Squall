@@ -112,42 +112,88 @@ impl Handler for SquallHandler {
 }
 
 impl Session {
-    /// 创建 SSH 会话：阻塞至 shell 通道建立（或首个错误）
-    pub fn new_ssh(cfg: &crate::session::SessionConfig, ssh_cfg: SshConfig) -> Result<Arc<Session>, ScError> {
-        let host = ssh_cfg.host.clone();
+    /// 创建 SSH 会话：立即返回句柄，连接/认证在后台任务进行。
+    ///
+    /// 关键修复：host key 确认与 2FA 提示发生在连接握手期间，
+    /// 若阻塞至 shell 建立才返回句柄，Swift 侧无法注册回调 → 双向死锁。
+    /// 现改为异步：句柄先返回，回调随即注册；连接事件（opened/closed/
+    /// host_key_prompt/auth_prompt）经事件流送达。
+    pub fn new_ssh(cfg: &crate::session::SessionConfig, ssh_cfg: SshConfig) -> Arc<Session> {
         let port = ssh_cfg.port.unwrap_or(22);
-        let term = ssh_cfg.term.clone();
-        let ready_timeout = Duration::from_millis(cfg.ssh_ready_timeout);
-
         let session = Session::new_shell_state(cfg.cols, cfg.rows);
-        session.set_pending_host_info(host.clone(), port, ssh_cfg.known_hosts_path.clone());
-        let username = ssh_cfg.username.clone();
-        let connect_host = host.clone();
-        let known_path = ssh_cfg.known_hosts_path.clone();
+        session.set_pending_host_info(ssh_cfg.host.clone(), port, ssh_cfg.known_hosts_path.clone());
 
-        let result = runtime().block_on(async {
-            let config = Arc::new(russh::client::Config {
+        let worker = Arc::clone(&session);
+        let cfg = cfg.clone();
+        runtime().spawn(async move {
+            match run_ssh_connect(&cfg, &ssh_cfg, &worker).await {
+                Ok((handle, write_half, read_half)) => {
+                    if worker.is_closed() {
+                        // 连接期间会话已被关闭：立即断开并丢弃
+                        use russh::Disconnect;
+                        let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+                        return;
+                    }
+                    worker.attach_ssh(handle, write_half, read_half);
+                    worker.emit_event(
+                        "session_opened",
+                        &serde_json::json!({ "kind": "ssh", "host": ssh_cfg.host }),
+                    );
+                }
+                Err(e) => {
+                    worker.mark_closed();
+                    worker.emit_event(
+                        "session_closed",
+                        &serde_json::json!({
+                            "reason": "error", "code": e.code, "message": e.message,
+                        }),
+                    );
+                }
+            }
+        });
+        session
+    }
+    /// 标记会话关闭（SSH 连接失败路径在后台任务中调用）
+    pub(crate) fn mark_closed(&self) {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// 连接全过程（在后台 tokio 任务中执行）
+async fn run_ssh_connect(
+    cfg: &crate::session::SessionConfig,
+    ssh_cfg: &SshConfig,
+    session: &Arc<Session>,
+) -> Result<(Handle<SquallHandler>, russh::ChannelWriteHalf<russh::client::Msg>, russh::ChannelReadHalf), ScError> {
+    let host = ssh_cfg.host.clone();
+    let port = ssh_cfg.port.unwrap_or(22);
+    let term = ssh_cfg.term.clone();
+    let ready_timeout = Duration::from_millis(cfg.ssh_ready_timeout);
+    let username = ssh_cfg.username.clone();
+    let known_path = ssh_cfg.known_hosts_path.clone();
+    let config = Arc::new(russh::client::Config {
                 keepalive_interval: Some(Duration::from_millis(cfg.keepalive_interval_ms)),
                 keepalive_max: cfg.keepalive_count_max as usize,
                 ..Default::default()
             });
-            let handler = SquallHandler {
-                session: Arc::clone(&session),
-                host: connect_host.clone(),
-                port,
-                known_hosts_path: known_path,
-            };
-            // TCP + 握手（host key 确认挂起期间不限时，属用户决策）
-            let mut handle: Handle<SquallHandler> =
-                match russh::client::connect(config, (connect_host.as_str(), port), handler).await {
-                    Ok(h) => h,
-                    Err(e) => {
-                        return Err(ScError::new(codes::CONNECT_FAILED, format!("SSH 连接失败: {e}")))
-                    }
-                };
+    let handler = SquallHandler {
+        session: Arc::clone(session),
+        host: host.clone(),
+        port,
+        known_hosts_path: known_path,
+    };
+    // TCP + 握手（host key 确认挂起期间不限时，属用户决策）
+    let mut handle: Handle<SquallHandler> =
+        match russh::client::connect(config, (host.as_str(), port), handler).await {
+            Ok(h) => h,
+            Err(e) => {
+                return Err(ScError::new(codes::CONNECT_FAILED, format!("SSH 连接失败: {e}")))
+            }
+        };
 
             // 认证（每步受就绪超时约束；交互应答等待属用户决策不限时）
-            match ssh_cfg.auth {
+    let auth = ssh_cfg.auth.clone();
+    match auth {
                 SshAuth::Password { password } => {
                     let mut pw = password;
                     let step = tokio::time::timeout(ready_timeout, async {
@@ -159,7 +205,7 @@ impl Session {
                         AuthResult::Success => {}
                         AuthResult::Failure { .. } => {
                             // 密码被拒：尝试键盘交互（2FA 场景），首答回填同一密码
-                            interactive_auth(&mut handle, &session, &username, Some(&pw)).await?;
+                            interactive_auth(&mut handle, session, &username, Some(&pw)).await?;
                         }
                     }
                     crate::zeroize::zeroize_string(&mut pw);
@@ -241,28 +287,8 @@ impl Session {
                 .await
                 .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("请求 shell 失败: {e}")))?;
 
-            let (read_half, write_half) = channel.split();
-            Ok::<_, ScError>((handle, write_half, read_half))
-        });
-
-        match result {
-            Ok((handle, write_half, read_half)) => {
-                session.attach_ssh(handle, write_half, read_half);
-                session.emit_event(
-                    "session_opened",
-                    &serde_json::json!({ "kind": "ssh", "host": host }),
-                );
-                Ok(session)
-            }
-            Err(e) => {
-                session.emit_event(
-                    "session_closed",
-                    &serde_json::json!({ "reason": "error", "code": e.code }),
-                );
-                Err(e)
-            }
-        }
-    }
+    let (read_half, write_half) = channel.split();
+    Ok((handle, write_half, read_half))
 }
 
 /// 键盘交互认证循环：每个 InfoRequest 发 auth_prompt 事件并等 Swift 回填

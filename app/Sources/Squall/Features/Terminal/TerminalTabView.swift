@@ -73,7 +73,8 @@ struct TerminalTabView: View {
             case "session_closed":
                 let reason = str(event.payload, "reason")
                 if reason == "error" {
-                    connectionError = L10n.t("ssh.error.closed")
+                    let detail = str(event.payload, "message")
+                    connectionError = detail.isEmpty ? L10n.t("ssh.error.closed") : detail
                 }
             default:
                 break // 未知事件忽略（契约）
