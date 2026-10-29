@@ -171,7 +171,33 @@ struct TerminalTabView: View {
                     try? await session.close()
                 }
             },
+            .separator,
+            .item(label: L10n.t("ctx.zmodemSend")) { pickAndSend(zmodem: true) },
+            .item(label: L10n.t("ctx.trzszSend")) { pickAndSend(zmodem: false) },
         ]
+    }
+
+    /// 文件选择 + 发起 zmodem/trzsz 发送
+    private func pickAndSend(zmodem: Bool) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        guard panel.runModal() == .OK else { return }
+        let paths = panel.urls.map(\.path)
+        guard !paths.isEmpty else { return }
+        let s = session
+        Task.detached {
+            do {
+                if zmodem {
+                    try s.zmodemSendBridge(paths)
+                } else {
+                    try s.trzszSendBridge(paths)
+                }
+            } catch {
+                await ToastManager.shared.show(.error, "\(error)")
+            }
+        }
     }
 
     // MARK: 事件监听：host key 确认、2FA、断开
@@ -198,6 +224,25 @@ struct TerminalTabView: View {
                     prefillPassword: event.payload["prefill_password"] as? Bool ?? false
                 )
                 answers = Array(repeating: "", count: prompts.count)
+            case "zmodem_start":
+                ToastManager.shared.show(.info, L10n.t("xfer.zmodem.start"))
+            case "zmodem_end":
+                let ok = event.payload["ok"] as? Bool ?? false
+                let file = event.payload["file"] as? String ?? ""
+                if ok {
+                    ToastManager.shared.show(.success, file.isEmpty
+                        ? L10n.t("xfer.zmodem.done")
+                        : L10n.t("xfer.saved", file.isEmpty ? "-" : file))
+                } else {
+                    ToastManager.shared.show(.error, (event.payload["message"] as? String)
+                        ?? L10n.t("xfer.zmodem.failed"))
+                }
+            case "trzsz_start":
+                ToastManager.shared.show(.info, L10n.t("xfer.trzsz.start"))
+            case "trzsz_end":
+                let ok = event.payload["ok"] as? Bool ?? false
+                ToastManager.shared.show(ok ? .success : .error,
+                                         ok ? L10n.t("xfer.trzsz.done") : L10n.t("xfer.trzsz.failed"))
             case "session_closed":
                 // 断线提示 → toast（方案 6 章）；关闭 tab
                 let reason = str(event.payload, "reason")

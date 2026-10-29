@@ -128,6 +128,10 @@ pub struct Session {
     pub(crate) sftp: Mutex<Option<Arc<crate::sftp::SftpState>>>,
     // 隧道注册表（close 时取消全部隧道）
     pub(crate) tunnels: crate::tunnel::TunnelRegistry,
+    // 字节流嗅探改道（M4：zmodem/trzsz）
+    pub(crate) xfer: Mutex<crate::xfer::XferState>,
+    // 发送驱动桥接（协议应答字节：pump 推入，发送线程取走）
+    pub(crate) xfer_bridge: Mutex<Vec<u8>>,
 }
 
 
@@ -164,6 +168,8 @@ impl Session {
             ssh: Mutex::new(None),
             sftp: Mutex::new(None),
             tunnels: crate::tunnel::TunnelRegistry::new(),
+            xfer: Mutex::new(crate::xfer::XferState::new()),
+            xfer_bridge: Mutex::new(Vec::new()),
         })
     }
 
@@ -390,6 +396,16 @@ impl Session {
         self.ssh.lock().unwrap().is_some()
     }
 
+    /// 发送驱动桥接：推入协议应答字节（pump 侧调用）
+    pub(crate) fn bridge_push(&self, bytes: &[u8]) {
+        self.xfer_bridge.lock().unwrap().extend_from_slice(bytes);
+    }
+
+    /// 发送驱动桥接：取走并清空（发送线程调用）
+    pub(crate) fn bridge_take(&self) -> Vec<u8> {
+        std::mem::take(&mut self.xfer_bridge.lock().unwrap())
+    }
+
     pub fn is_closed(&self) -> bool {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -409,11 +425,26 @@ impl Session {
         }
     }
 
-    /// 数据分发共用路径：回调已注册直发，否则进有界缓冲
+    /// 数据分发共用路径：先过 xfer 嗅探（协议字节被吞，回包直接写会话）
     pub(crate) fn dispatch_bytes(&self, bytes: &[u8]) {
         if self.is_closed() {
             return;
         }
+        // M4c：嗅探窗口内检测 zmodem/trzsz 触发；激活后协议字节不再进终端
+        let passthrough = crate::xfer::on_incoming(self, bytes);
+        if passthrough.is_empty() && !self.xfer.lock().unwrap().sniff.is_empty() {
+            // 已被嗅探消费（可能未触发也可能已激活）：仅在完全吞掉时短路
+            // 未触发时 sniff 会积累并在后续透传（on_incoming Idle 分支处理）
+        }
+        let terminal_bytes: &[u8] = if passthrough.is_empty() {
+            &[]
+        } else {
+            &passthrough
+        };
+        if terminal_bytes.is_empty() {
+            return;
+        }
+        let bytes = terminal_bytes;
         let dispatch = {
             let mut st = self.state.lock().unwrap();
             match st.data_cb {

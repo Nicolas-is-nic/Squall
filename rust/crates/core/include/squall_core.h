@@ -51,6 +51,12 @@ sc_value sc_sftp_call(sc_handle handle, const char *op_json, sc_result *result);
 int64_t sc_sftp_task_new(sc_handle handle, const char *task_json, sc_result *result);
 sc_result sc_transfer_cancel(sc_handle handle, int64_t task_id);
 
+/* zmodem / trzsz（M4）：本地发送 + 会话级取消；传输经 zmodem_start/end、trzsz_start/end 事件 */
+sc_result sc_zmodem_send(sc_handle handle, const char *paths_json);
+sc_result sc_trzsz_send(sc_handle handle, const char *paths_json);
+sc_result sc_zmodem_cancel(sc_handle handle);
+sc_result sc_trzsz_cancel(sc_handle handle);
+
 /* 隧道（M3）：L 本地转发 / R 远程转发 / D SOCKS5；状态经 tunnel_state 事件 */
 int64_t sc_tunnel_new(sc_handle handle, const char *tunnel_json, sc_result *result);
 sc_result sc_tunnel_close(sc_handle handle, int64_t tunnel_id);

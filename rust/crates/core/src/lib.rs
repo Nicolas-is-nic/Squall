@@ -13,4 +13,5 @@ pub mod session;
 pub mod ssh;
 pub mod sftp;
 pub mod tunnel;
+pub mod xfer;
 pub mod zeroize;

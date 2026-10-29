@@ -28,6 +28,9 @@ actor TerminalSession: Identifiable {
     /// 隧道事件流（M3）：tunnel_state 并行分发
     private var tunnelContinuation: AsyncStream<ScEvent>.Continuation?
     private var pendingTunnelEvents: [ScEvent] = []
+    /// 传输事件流（M4）：zmodem_*/trzsz_* 并行分发
+    private var xferContinuation: AsyncStream<ScEvent>.Continuation?
+    private var pendingXferEvents: [ScEvent] = []
     /// 订阅前到达的数据/事件缓冲（订阅时冲积压）
     private var pendingData: [Data] = []
     private var pendingEvents: [ScEvent] = []
@@ -80,6 +83,17 @@ actor TerminalSession: Identifiable {
                 continuation.yield(event)
             }
             self.pendingSftpEvents = []
+        }
+    }
+
+    /// 订阅传输事件流（zmodem_*/trzsz_*）：先冲积压事件
+    func subscribeXferEvents() -> AsyncStream<ScEvent> {
+        AsyncStream { continuation in
+            self.xferContinuation = continuation
+            for event in self.pendingXferEvents {
+                continuation.yield(event)
+            }
+            self.pendingXferEvents = []
         }
     }
 
@@ -156,6 +170,14 @@ actor TerminalSession: Identifiable {
                 pendingTunnelEvents.append(event)
             }
         }
+        // 传输事件并行分发（M4）
+        if event.type.hasPrefix("zmodem_") || event.type.hasPrefix("trzsz_") {
+            if let cont = xferContinuation {
+                cont.yield(event)
+            } else {
+                pendingXferEvents.append(event)
+            }
+        }
     }
 
     /// 键盘输入（热路径）
@@ -202,6 +224,7 @@ actor TerminalSession: Identifiable {
         eventContinuation?.finish()
         sftpContinuation?.finish()
         tunnelContinuation?.finish()
+        xferContinuation?.finish()
     }
 
     // ---- C 回调入口（Rust 线程执行）：仅拷贝，经队列转发 ----
@@ -290,6 +313,39 @@ extension TerminalSession {
     nonisolated func tunnelCancelBridge(_ tunnelId: Int64) {
         guard let h = handle else { return }
         var res = sc_tunnel_close(h, tunnelId)
+        try? scCheck(&res)
+    }
+
+    /// 本地发起 zmodem 发送（远端已 rz；paths 为本地绝对路径数组）
+    nonisolated func zmodemSendBridge(_ paths: [String]) throws {
+        guard let h = handle else {
+            throw ScErrorFfi(code: 3003, message: L10n.t("sftp.sessionUnavailable"))
+        }
+        let data = try JSONSerialization.data(withJSONObject: paths)
+        let text = String(data: data, encoding: .utf8) ?? "[]"
+        var res = text.withCString { ptr in
+            sc_zmodem_send(h, ptr)
+        }
+        try scCheck(&res)
+    }
+
+    /// 本地发起 trzsz 发送（远端已 trz）
+    nonisolated func trzszSendBridge(_ paths: [String]) throws {
+        guard let h = handle else {
+            throw ScErrorFfi(code: 3003, message: L10n.t("sftp.sessionUnavailable"))
+        }
+        let data = try JSONSerialization.data(withJSONObject: paths)
+        let text = String(data: data, encoding: .utf8) ?? "[]"
+        var res = text.withCString { ptr in
+            sc_trzsz_send(h, ptr)
+        }
+        try scCheck(&res)
+    }
+
+    /// 会话级取消（zmodem：CAN 恢复序列；trzsz：fail 行）
+    nonisolated func xferCancelBridge(zmodem: Bool) {
+        guard let h = handle else { return }
+        var res = zmodem ? sc_zmodem_cancel(h) : sc_trzsz_cancel(h)
         try? scCheck(&res)
     }
 }

@@ -326,6 +326,56 @@ pub extern "C" fn sc_tunnel_close(handle: ScHandle, tunnel_id: i64) -> ScResult 
     })
 }
 
+/// 本地发起 zmodem 发送（远端已运行 rz；文件列表为本地绝对路径数组）
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_zmodem_send(handle: ScHandle, paths_json: *const c_char) -> ScResult {
+    guard_result(|| {
+        let paths = parse_paths(paths_json)?;
+        let session = session_from(handle)?;
+        crate::xfer::zmodem_send(session, &paths)
+    })
+}
+
+/// 本地发起 trzsz 发送（远端已运行 trz）
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_trzsz_send(handle: ScHandle, paths_json: *const c_char) -> ScResult {
+    guard_result(|| {
+        let paths = parse_paths(paths_json)?;
+        let session = session_from(handle)?;
+        crate::xfer::trzsz_send(session, &paths)
+    })
+}
+
+/// 会话级取消：zmodem 发 8×CAN 恢复序列；trzsz 发 fail 行
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_zmodem_cancel(handle: ScHandle) -> ScResult {
+    guard_result(|| {
+        let session = session_from(handle)?;
+        crate::xfer::cancel(session, "zmodem")
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_trzsz_cancel(handle: ScHandle) -> ScResult {
+    guard_result(|| {
+        let session = session_from(handle)?;
+        crate::xfer::cancel(session, "trzsz")
+    })
+}
+
+/// paths_json 解析：字符串数组
+fn parse_paths(paths_json: *const c_char) -> Result<Vec<String>, ScError> {
+    if paths_json.is_null() {
+        return Err(ScError::new(codes::INVALID_ARG, "paths_json 为空指针"));
+    }
+    // 安全：paths_json 指向调用方持有的 NUL 结尾 JSON 文本，仅在此处读取
+    let text = unsafe { std::ffi::CStr::from_ptr(paths_json) }
+        .to_str()
+        .map_err(|_| ScError::new(codes::INVALID_ARG, "paths_json 非 UTF-8"))?;
+    serde_json::from_str(text)
+        .map_err(|e| ScError::new(codes::INVALID_ARG, format!("paths_json 解析失败: {e}")))
+}
+
 /// 释放 sc_value 的 json 内存（幂等，空指针安全）
 #[unsafe(no_mangle)]
 pub extern "C" fn sc_value_free(value: *mut crate::error::ScValue) {
