@@ -281,7 +281,7 @@ struct FilePaneView: View {
                         }
                     }
                 }
-                .onDrop(of: [UTType(DragPayload.typeId)!, .fileURL], isTargeted: nil) { providers in
+                .onDrop(of: [DragPayload.dropType, .fileURL], isTargeted: nil) { providers in
                     handleDrop(providers)
                 }
             }
@@ -594,6 +594,8 @@ struct NewFolderSheet: View {
 
 struct DragPayload {
     static let typeId = "com.squall.sftpentry"
+    /// 导出类型声明：UTType(typeId) 对未注册标识返回 nil（曾致面板一渲染即崩溃），exportedAs 恒可用
+    static let dropType = UTType(exportedAs: typeId)
 
     let side: SftpPanelView.PaneSide
     let name: String

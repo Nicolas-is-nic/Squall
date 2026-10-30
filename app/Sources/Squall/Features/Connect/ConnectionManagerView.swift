@@ -32,6 +32,8 @@ struct ConnectionManagerView: View {
     /// 新建文件夹输入弹层
     @State private var showFolderInput = false
     @State private var newFolderName = ""
+    /// 新建主机时预填的分类（来自选中的文件夹，右键或选中态入口写入）
+    @State private var pendingCategory: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -69,6 +71,13 @@ struct ConnectionManagerView: View {
         )
         .shadow(color: Color.black.opacity(p.modalShadow.opacity),
                 radius: p.modalShadow.radius, y: p.modalShadow.y)
+        .overlay {
+            // 新建文件夹命名弹窗：居中模态（原 toolbar 右上小浮层会被树区遮挡且位置偏角落）
+            if showFolderInput {
+                folderInputPopover
+            }
+        }
+        .animation(p.menuAnimation, value: showFolderInput)
         .onAppear {
             if startInNewMode { selected = .newBookmark }
         }
@@ -87,6 +96,8 @@ struct ConnectionManagerView: View {
     private var toolbar: some View {
         HStack(spacing: 8) {
             ManagerToolButton(title: L10n.t("mgr.newHost"), icon: .plus) {
+                // 选中文件夹时新建：分类预填该文件夹名，保存即归入
+                if case .folder(let name) = selected { pendingCategory = name } else { pendingCategory = nil }
                 selected = .newBookmark
             }
             ManagerToolButton(title: L10n.t("mgr.newFolder"), icon: .plus) {
@@ -106,12 +117,6 @@ struct ConnectionManagerView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(p.line).frame(height: 1)
         }
-        .overlay(alignment: .topTrailing) {
-            // 新建文件夹命名输入（行内小浮层）
-            if showFolderInput {
-                folderInputPopover
-            }
-        }
     }
 
     /// 搜索框 mg-search：弹性宽 高 26 全圆角 14 底 ink0 聚焦 wave
@@ -127,32 +132,26 @@ struct ConnectionManagerView: View {
             .frame(maxWidth: .infinity)
     }
 
-    /// 文件夹命名输入
+    /// 文件夹命名输入（居中模态 5.10：遮罩 + Esc/点遮罩关闭）
     private var folderInputPopover: some View {
-        VStack(spacing: 6) {
-            Text(L10n.t("mgr.newFolder"))
-                .font(.system(size: 11))
-                .foregroundStyle(p.fog)
-            TextField("", text: $newFolderName)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(p.snow)
-                .frame(width: 160)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: Radii.button).fill(p.ink0))
-                .overlay(RoundedRectangle(cornerRadius: Radii.button).stroke(p.line, lineWidth: 1))
-                .onSubmit { confirmNewFolder() }
-            HStack(spacing: 8) {
-                AnchorTextButton(title: L10n.t("common.cancel")) { showFolderInput = false }
-                AnchorTextButton(title: L10n.t("common.save")) { confirmNewFolder() }
+        AnchorModal(title: L10n.t("mgr.newFolder"), width: 320, onDismiss: { showFolderInput = false }) {
+            VStack(alignment: .leading, spacing: 12) {
+                TextField("", text: $newFolderName)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.snow)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: Radii.button).fill(p.ink0))
+                    .overlay(RoundedRectangle(cornerRadius: Radii.button).stroke(p.line, lineWidth: 1))
+                    .onSubmit { confirmNewFolder() }
+                ModalButtonRow(cancelTitle: L10n.t("common.cancel"),
+                               onCancel: { showFolderInput = false },
+                               confirmTitle: L10n.t("common.save"),
+                               onConfirm: { confirmNewFolder() })
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: Radii.menu).fill(p.ink1))
-        .overlay(RoundedRectangle(cornerRadius: Radii.menu).stroke(p.line, lineWidth: 1))
-        .offset(y: 8)
-        .zIndex(20)
+        .zIndex(30)
     }
 
     private func confirmNewFolder() {
@@ -258,8 +257,13 @@ struct ConnectionManagerView: View {
                     depth: depth,
                     selected: selected == .folder(name),
                     query: searchText,
-                    onTap: { toggleFolder(name) },
-                    onDelete: { bookmarks.removeFolder(name) }
+                    onTap: {
+                        // 点文件夹：选中并展开/收起（选中态供新建主机预填分类）
+                        selected = .folder(name)
+                        toggleFolder(name)
+                    },
+                    onDelete: { bookmarks.removeFolder(name) },
+                    onNewInFolder: { newBookmark(in: $0) }
                 )
                 if expanded {
                     ForEach(children.sorted(by: { $0.createdAt > $1.createdAt })) { bookmark in
@@ -296,6 +300,12 @@ struct ConnectionManagerView: View {
         } else {
             expandedFolders.insert(name)
         }
+    }
+
+    /// 在文件夹内新建连接（右键入口）：预填分类后进入新建表单
+    private func newBookmark(in folder: String) {
+        pendingCategory = folder
+        selected = .newBookmark
     }
 
     /// SSH Config 只读分组（5.6：点击即连，图标区别于普通书签）
@@ -377,9 +387,10 @@ struct ConnectionManagerView: View {
             }
         case .newBookmark:
             // 新建：空白草稿（端口默认 22）
+            // 新建：空白草稿（端口默认 22）；选中文件夹时分类预填
             draft = Bookmark(title: "", host: "", port: 22,
                              username: NSUserName(), authKind: "password")
-            draftPassword = ""
+            draft?.category = pendingCategory
         case .folder, .sshConfig, .none:
             draft = nil
         }
@@ -465,6 +476,8 @@ struct TreeRowView: View {
     var onDoubleTap: () -> Void = {}
     var onEdit: () -> Void = {}
     var onDelete: () -> Void = {}
+    /// 文件夹行右键「新建连接」回调（仅文件夹行生效）
+    var onNewInFolder: ((String) -> Void)? = nil
 
     @State private var hover = false
 
@@ -495,6 +508,7 @@ struct TreeRowView: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(accessibilityText))
         .accessibilityAddTraits(.isButton)
+        .modifier(FolderRowContextMenu(kind: kind, onNewInFolder: onNewInFolder))
     }
 
     private var rowBackground: Color {
@@ -602,5 +616,23 @@ struct TreeRowView: View {
         }
         attr[range].backgroundColor = p.searchHitBg
         return attr
+    }
+}
+
+/// 文件夹行右键菜单（仅文件夹行挂载；与 SFTP 面板一致用原生 contextMenu）
+private struct FolderRowContextMenu: ViewModifier {
+    let kind: TreeRowView.Kind
+    let onNewInFolder: ((String) -> Void)?
+
+    func body(content: Content) -> some View {
+        if case .folder(_, let name, _) = kind {
+            content.contextMenu {
+                Button { onNewInFolder?(name) } label: {
+                    Text(L10n.t("mgr.newInFolder"))
+                }
+            }
+        } else {
+            content
+        }
     }
 }
