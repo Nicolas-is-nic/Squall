@@ -21,3 +21,6 @@ agent_scripts/tmp/
 
 # SPM 构建产物
 app/.build/
+
+# App 打包产物
+app/dist/
