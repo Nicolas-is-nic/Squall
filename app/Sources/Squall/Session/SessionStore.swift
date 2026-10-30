@@ -146,4 +146,45 @@ final class SessionStore: ObservableObject {
             }
         }
     }
+    /// 关闭单个窗格（M5a）：末窗格退化为关 tab；多窗格时移除该窗格并重排布局树索引
+    func closePane(session: TerminalSession) {
+        guard let idx = tabItems.firstIndex(where: { $0.panes.contains { $0.id == session.id } }) else { return }
+        guard tabItems[idx].panes.count > 1 else {
+            closeTab(tabItems[idx])
+            return
+        }
+        guard let k = tabItems[idx].panes.firstIndex(where: { $0.id == session.id }) else { return }
+        Task { await session.close() }
+        tabItems[idx].panes.remove(at: k)
+        // 布局树窗格索引重排：>k 的索引减一，k 本身剔除；单侧为空时提升另一侧
+        tabItems[idx].layout = Self.removingPane(k, from: tabItems[idx].layout) ?? .pane(0)
+        if tabItems[idx].focusedPane == k {
+            tabItems[idx].focusedPane = 0
+        } else if tabItems[idx].focusedPane > k {
+            tabItems[idx].focusedPane -= 1
+        }
+    }
+
+    /// 布局树剔除窗格 k 并重排索引；被剔除侧为唯一子树时返回另一侧（可选链语义）
+    static func removingPane(_ k: Int, from node: SplitNode) -> SplitNode? {
+        switch node {
+        case .pane(let i):
+            if i == k { return nil }
+            return .pane(i > k ? i - 1 : i)
+        case .split(let axis, let ratio, let top, let bottom):
+            let t = removingPane(k, from: top)
+            let b = removingPane(k, from: bottom)
+            switch (t, b) {
+            case (let t?, let b?):
+                return .split(axis: axis, ratio: ratio, top: t, bottom: b)
+            case (let t?, nil):
+                return t
+            case (nil, let b?):
+                return b
+            default:
+                return nil
+            }
+        }
+    }
+
 }

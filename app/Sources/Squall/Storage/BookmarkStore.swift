@@ -209,6 +209,22 @@ final class BookmarkStore: ObservableObject {
         guard !hasBookmarks else { return }
         emptyFolders.removeAll { $0 == name }
     }
+    /// 级联删除文件夹：删除该分类下全部书签（含 Keychain 秘钥）并移除空文件夹记录
+    func deleteFolderCascade(_ name: String) {
+        guard let db else { return }
+        let victims = bookmarks.filter { $0.category == name }
+        try? db.write { db in
+            for b in victims {
+                _ = try? Bookmark.deleteOne(db, key: b.id)
+            }
+        }
+        for b in victims {
+            KeychainHelper.delete(service: keychainService, account: b.id.uuidString)
+        }
+        emptyFolders.removeAll { $0 == name }
+        reload()
+    }
+
 
     /// 全部分类名（书签 category 去重 + 空文件夹，排序）
     var allCategories: [String] {

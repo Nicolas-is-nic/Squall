@@ -34,6 +34,8 @@ struct ConnectionManagerView: View {
     @State private var newFolderName = ""
     /// 新建主机时预填的分类（来自选中的文件夹，右键或选中态入口写入）
     @State private var pendingCategory: String?
+    /// 行内 × 的删除请求（书签/含连接文件夹二次确认由外层 ManagerOverlay 呈现）
+    var onDeleteRequest: ((DeleteRequest) -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -262,7 +264,15 @@ struct ConnectionManagerView: View {
                         selected = .folder(name)
                         toggleFolder(name)
                     },
-                    onDelete: { bookmarks.removeFolder(name) },
+                    onDelete: {
+                        // 有连接的文件夹 → 二次确认级联删除；空文件夹直接删
+                        let count = bookmarks.bookmarks.filter { $0.category == name }.count
+                        if count > 0, let cb = onDeleteRequest {
+                            cb(.folder(name: name, count: count))
+                        } else {
+                            bookmarks.removeFolder(name)
+                        }
+                    },
                     onNewInFolder: { newBookmark(in: $0) }
                 )
                 if expanded {
@@ -275,7 +285,7 @@ struct ConnectionManagerView: View {
                             onTap: { selected = .bookmark(bookmark.id) },
                             onDoubleTap: { connectBookmark(bookmark) },
                             onEdit: { selected = .bookmark(bookmark.id) },
-                            onDelete: { bookmarks.delete(bookmark) }
+                            onDelete: { onDeleteRequest?(.bookmark(bookmark)) }
                         )
                     }
                 }
@@ -289,7 +299,7 @@ struct ConnectionManagerView: View {
                 onTap: { selected = .bookmark(bookmark.id) },
                 onDoubleTap: { connectBookmark(bookmark) },
                 onEdit: { selected = .bookmark(bookmark.id) },
-                onDelete: { bookmarks.delete(bookmark) }
+                onDelete: { onDeleteRequest?(.bookmark(bookmark)) }
             )
         }
     }
@@ -635,4 +645,10 @@ private struct FolderRowContextMenu: ViewModifier {
             content
         }
     }
+}
+
+/// 删除确认请求（管理器树行 × 触发；弹窗由 ManagerOverlay 全窗口呈现）
+enum DeleteRequest {
+    case bookmark(Bookmark)
+    case folder(name: String, count: Int)
 }

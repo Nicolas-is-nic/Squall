@@ -53,8 +53,6 @@ struct MainWindowView: View {
             }
         }
         .background(p.ink0.ignoresSafeArea())
-        // 主题注入：子视图统一 @Environment(\.palette) 取色（8 章）
-        .environment(\.palette, theme.palette)
         .background(WindowConfigurator())
         // 主题切换 0.18s 全窗口过渡（7 章）
         .animation(p.themeAnimation, value: theme.kind)
@@ -124,6 +122,9 @@ struct MainWindowView: View {
             ToastOverlay()
                 .zIndex(200)
         }
+        // 主题注入：必须挂在修饰链最外层。后面挂的 overlay 子树（管理器/设置抽屉/浮窗等）
+        // 与上方链路是兄弟子树，注入挂在中途时它们继承不到、落到默认亮色（曾致暗色主题下管理器整块亮色）
+        .environment(\.palette, theme.palette)
     }
 
     /// 隧道事件泵登记（会话 id -> pump 任务）
@@ -243,29 +244,32 @@ struct MainWindowView: View {
         SplitLayoutView(node: item.layout, onRatio: { path, ratio in
             store.setRatio(path: path, ratio: ratio, in: item)
         }, pane: { paneIdx in
-            if paneIdx < item.panes.count {
-                let session = item.panes[paneIdx]
-                TerminalTabView(
-                    session: session,
-                    title: paneIdx == 0 ? item.title : "",
-                    onClose: { store.closeTab(item) },
-                    store: store,
-                    reconnectConfig: item.reconnectConfig,
-                    focused: paneIdx == item.focusedPane,
-                    onOpenQuickCommands: { showQuickCommands = true },
-                    onOpenBroadcast: { showBroadcast = true }
-                )
-                .id(session.id)
-                .padding(LayoutMetrics.terminalPadding)
-            } else {
-                Color.clear
-            }
+                if paneIdx < item.panes.count {
+                    let session = item.panes[paneIdx]
+                    PaneCloseChrome(showsClose: item.panes.count > 1, onClose: { store.closePane(session: session) }) {
+                        TerminalTabView(
+                            session: session,
+                            title: paneIdx == 0 ? item.title : "",
+                            // 多窗格时只关该窗格（布局降级）；单窗格退化为关整个 tab
+                            onClose: { store.closePane(session: session) },
+                            store: store,
+                            reconnectConfig: item.reconnectConfig,
+                            focused: paneIdx == item.focusedPane,
+                            onOpenQuickCommands: { showQuickCommands = true },
+                            onOpenBroadcast: { showBroadcast = true }
+                        )
+                        .id(session.id)
+                    }
+                    .padding(LayoutMetrics.terminalPadding)
+                } else {
+                    Color.clear
+                }
         })
         .id(item.id)
         .overlay(alignment: .topTrailing) {
             if !showSftp && store.selectedTabID == item.id {
                 splitPresetMenu(item)
-                    .padding(6)
+                    .padding(12)
             }
         }
     }
@@ -304,6 +308,39 @@ struct MainWindowView: View {
         .padding(LayoutMetrics.terminalPadding) // 终端四边内边距 10（4 章）
     }
 }
+/// 分屏窗格关闭钮（M5a：多窗格时右上角常显 ×；仅关该窗格并降级布局）
+struct PaneCloseChrome<Content: View>: View {
+    @Environment(\.palette) private var p
+    let showsClose: Bool
+    let onClose: () -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var btnHover = false
+
+    var body: some View {
+        content()
+            .overlay(alignment: .topTrailing) {
+                if showsClose {
+                    Button {
+                        onClose()
+                    } label: {
+                        Text("×")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(btnHover ? p.alert : p.fog)
+                            .frame(width: 20, height: 20)
+                            .background(Capsule().fill(p.ink2))
+                            .overlay(Capsule().stroke(btnHover ? p.alert : p.line, lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { btnHover = $0 }
+                    .animation(p.hoverAnimation, value: btnHover)
+                    .padding(8)
+                    .accessibilityLabel(Text(L10n.t("common.close")))
+                }
+            }
+    }
+}
+
 
 // MARK: - NSWindow 配置（4 章：原生红黄绿保留，标题栏透明 + 全尺寸内容）
 
@@ -336,6 +373,8 @@ struct ManagerOverlay: View {
     let onClose: () -> Void
 
     @State private var sshConfigEntries: [SshConfigEntry] = []
+    /// 删除二次确认（树行 × → 全窗口模态）
+    @State private var confirmDelete: DeleteRequest?
 
     var body: some View {
         ZStack {
@@ -352,7 +391,8 @@ struct ManagerOverlay: View {
                     onConnect(cfg)
                     onClose()
                 },
-                startInNewMode: startsNew
+                startInNewMode: startsNew,
+                onDeleteRequest: { confirmDelete = $0 }
             )
         }
         .onAppear { sshConfigEntries = SshConfigParser.loadDefault() }
@@ -362,6 +402,39 @@ struct ManagerOverlay: View {
                 .keyboardShortcut(.cancelAction)
                 .opacity(0)
                 .accessibilityHidden(true)
+        }
+        .overlay {
+            // 删除二次确认（全窗口遮罩；书签 / 含连接的文件夹）
+            if let req = confirmDelete {
+                AnchorModal(title: L10n.t("mgr.delete.confirm"), width: 420, onDismiss: { confirmDelete = nil }) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        switch req {
+                        case .bookmark(let b):
+                            Text(String(format: L10n.t("mgr.delete.host"), b.title.isEmpty ? b.host : b.title))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(p.fog)
+                        case .folder(let name, let count):
+                            Text(String(format: L10n.t("mgr.delete.folder"), name, count))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(p.fog)
+                        }
+                        ModalButtonRow(cancelTitle: L10n.t("common.cancel"),
+                                       onCancel: { confirmDelete = nil },
+                                       confirmTitle: L10n.t("common.delete"),
+                                       confirmDanger: true,
+                                       onConfirm: {
+                                           switch req {
+                                           case .bookmark(let b):
+                                               bookmarks.delete(b)
+                                           case .folder(let name, _):
+                                               bookmarks.deleteFolderCascade(name)
+                                           }
+                                           confirmDelete = nil
+                                       })
+                    }
+                }
+                .zIndex(110)
+            }
         }
     }
 }
