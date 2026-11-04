@@ -54,7 +54,8 @@ struct ConnectionManagerView: View {
                             bookmarks.save(saved.bookmark, password: saved.password)
                             ToastManager.shared.show(.success, L10n.t("toast.bookmarkSaved"))
                             draft = nil
-                            if case .newBookmark = selected { selected = nil }
+                            // 保存后取消选中：残留 .bookmark(id) 会让再点同行「编辑」不触发 onChange（表单打不开）
+                            selected = nil
                         }
                     )
                     .frame(width: 300)
@@ -348,6 +349,10 @@ struct ConnectionManagerView: View {
     private func connectBookmark(_ bookmark: Bookmark) {
         var cfg = bookmarks.config(for: bookmark)
         SettingsStore.shared.apply(to: &cfg)
+        // 书签级保活覆盖全局（秒 → 毫秒；0/nil 跟随全局）
+        if let secs = bookmark.keepaliveInterval, secs > 0 {
+            cfg.keepaliveIntervalMs = UInt64(secs) * 1000
+        }
         onConnect(cfg)
     }
 
@@ -492,29 +497,32 @@ struct TreeRowView: View {
     @State private var hover = false
 
     var body: some View {
-        HStack(spacing: 7) {
-            leadingPart
-            middlePart
-            Spacer(minLength: 0)
-            trailingPart
+        // 行点击用 Button：onTapGesture 在本视图层级被吞（实测手势永不触发），Button 全环境可靠
+        Button(action: onTap) {
+            HStack(spacing: 7) {
+                leadingPart
+                middlePart
+                Spacer(minLength: 0)
+                trailingPart
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .padding(.leading, CGFloat(depth) * 14)
+            .background(
+                RoundedRectangle(cornerRadius: Radii.button)
+                    .fill(rowBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Radii.button)
+                    .stroke(selected ? p.wave : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
+            .animation(p.hoverAnimation, value: hover)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .padding(.leading, CGFloat(depth) * 14)
-        .background(
-            RoundedRectangle(cornerRadius: Radii.button)
-                .fill(rowBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Radii.button)
-                .stroke(selected ? p.wave : Color.clear, lineWidth: 1)
-        )
-        .contentShape(Rectangle())
-        .onHover { hover = $0 }
-        // 双击手势优先注册（SwiftUI 高 count 手势优先匹配）
+        .buttonStyle(.plain)
+        // 双击连接：会先单击选中再触发连接（高 count 手势挂在 Button 外层）
         .onTapGesture(count: 2, perform: onDoubleTap)
-        .onTapGesture(perform: onTap)
-        .animation(p.hoverAnimation, value: hover)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(accessibilityText))
         .accessibilityAddTraits(.isButton)

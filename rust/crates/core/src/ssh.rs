@@ -566,27 +566,30 @@ fn known_hosts_check(
     path: Option<&str>,
     key: &russh::keys::PublicKey,
 ) -> &'static str {
-    let content = std::fs::read_to_string(known_hosts_path(host, port, path)).unwrap_or_default();
-    let entry = format!("{host}:{port}");
     let mut found_same = false;
+    let entry = format!("{host}:{port}");
+    let content = std::fs::read_to_string(known_hosts_path(host, port, path)).unwrap_or_default();
+    // 当前协商出的 host key 的算法与 blob（openssh 行首两段）
+    let current = key.to_openssh().ok();
+    let current_algo = current.as_deref().and_then(|c| c.split_whitespace().next());
+    let current_blob = current.as_deref().and_then(|c| c.split_whitespace().nth(1));
     for line in content.lines() {
         let mut parts = line.split_whitespace();
-        let (Some(hosts), Some(_algo), Some(blob)) = (parts.next(), parts.next(), parts.next()) else {
+        let (Some(hosts), Some(algo), Some(blob)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
         };
         if !hosts.split(',').any(|h| h == entry || h == host) {
             continue;
         }
-        match key.to_openssh() {
-            Ok(current) => {
-                let current_blob = current.split_whitespace().nth(1).unwrap_or("");
-                if current_blob == blob {
-                    found_same = true;
-                } else {
-                    return "changed";
-                }
-            }
-            Err(_) => return "conflict",
+        // 同主机多种算法的条目正常共存（如 rsa 与 ed25519），只比对同算法行；
+        // 否则 rsa 旧条目会把 ed25519 连接误判为密钥变更（实测踩坑）
+        if current_algo != Some(algo) {
+            continue;
+        }
+        match current_blob {
+            Some(cur) if cur == blob => found_same = true,
+            Some(_) => return "changed",
+            None => return "conflict",
         }
     }
     if found_same {
