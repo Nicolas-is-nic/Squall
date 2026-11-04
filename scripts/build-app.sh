@@ -12,13 +12,20 @@ swift build -c release
 BIN="$ROOT/app/.build/release/Squall"
 [[ -f "$BIN" ]] || { echo "错误: 未找到 release 二进制 $BIN"; exit 1; }
 
+# 固定签名身份（复用 BongoCatMac 经验）：ad-hoc 签名每次打包都变，会丢 Keychain/TCC 授权
+IDENTITY="Apple Development: REDACTED (REDACTED)"
+
 echo "[2/3] 组装 .app bundle..."
 DIST="$ROOT/app/dist/Squall.app"
 rm -rf "$DIST"
 mkdir -p "$DIST/Contents/MacOS" "$DIST/Contents/Resources"
 
 cp "$BIN" "$DIST/Contents/MacOS/Squall"
+cp "$BIN" "$DIST/Contents/MacOS/Squall"
 
+# 应用图标（scripts/make-icon.sh 产出）
+ICNS="$ROOT/app/Assets/AppIcon.icns"
+[[ -f "$ICNS" ]] && cp "$ICNS" "$DIST/Contents/Resources/AppIcon.icns"
 # SPM 资源 bundle（字体等）：运行时 Bundle.module 按主 bundle Resources 查找
 for bundle in "$ROOT/app/.build/release/"*.bundle; do
     [[ -d "$bundle" ]] && cp -R "$bundle" "$DIST/Contents/Resources/"
@@ -29,6 +36,8 @@ cat > "$DIST/Contents/Info.plist" <<'EOF'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleName</key>
     <string>Squall</string>
     <key>CFBundleDisplayName</key>
@@ -53,5 +62,20 @@ cat > "$DIST/Contents/Info.plist" <<'EOF'
 </plist>
 EOF
 
-echo "[3/3] 完成: $DIST"
-echo "启动: open $DIST"
+# 固定身份签名：DR 稳定 → Keychain ACL / 系统授权不因重打包失效
+if security find-identity -v -p codesigning 2>/dev/null | grep -qF "$IDENTITY"; then
+    codesign --force --sign "$IDENTITY" --identifier com.yangming.squall "$DIST" \
+        && echo "已签名: $IDENTITY" \
+        || echo "警告: 签名失败（不影响运行，但钥匙串授权可能因身份变化重置）"
+else
+    echo "警告: 未找到签名证书，跳过签名（钥匙串授权可能在重打包后重置）"
+fi
+
+# 安装到 /Applications（存在即覆盖）：启动台/Spotlight 可见，可拖程序坞固定，免去命令行启动
+if [[ -w /Applications ]]; then
+    rm -rf /Applications/Squall.app
+    cp -R "$DIST" /Applications/Squall.app
+    echo "已安装: /Applications/Squall.app"
+else
+    echo "跳过安装: /Applications 不可写，可手动执行 cp -R $DIST /Applications/"
+fi
