@@ -354,6 +354,9 @@ struct WindowConfigurator: NSViewRepresentable {
             window.styleMask.insert(.fullSizeContentView) // 内容延伸到标题栏区
             window.isMovableByWindowBackground = true  // 背景拖拽（titlebar 整条可拖）
             window.backgroundColor = .clear
+            // 禁用绿色缩放：透明标题栏 + fullSizeContentView 下系统 zoom 会把窗口缩放到
+            // 不可恢复的空 frame（实测点绿钮后窗口消失、进程假死观感）；全屏走 Ctrl+Cmd+F
+            window.standardWindowButton(.zoomButton)?.isEnabled = false
         }
         return view
     }
