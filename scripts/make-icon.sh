@@ -21,7 +21,30 @@ import sys
 from PIL import Image, ImageDraw
 src, dst = sys.argv[1], sys.argv[2]
 img = Image.open(src).convert("RGB")
-# 主体放大到 836 再中心裁 824：吃掉源图贴边可能残留的 1-2px 描边
+# 四边自动检测白边并裁除（GPT 生成图常见单边白条；裁后主体再进缩放）
+w, h = img.size
+def near_white(px): return min(px) > 225
+def edge_white(axis, fixed, forward):
+    # 沿边逐行/列采样中段多点，全白才算白边行
+    n = 0
+    rng = range(0, w if axis == "x" else h)
+    rng = rng if forward else reversed(rng)
+    for i in rng:
+        pts = [0.3, 0.5, 0.7]
+        pxs = [img.getpixel((i, int(fixed * t)) if axis == "x" else (int(fixed * t), i)) for t in pts]
+        if all(near_white(p) for p in pxs):
+            n += 1
+        else:
+            break
+    return n
+left = edge_white("x", h, True)
+right = edge_white("x", h, False)
+top = edge_white("y", w, True)
+bottom = edge_white("y", w, False)
+if left or right or top or bottom:
+    print(f"检测到白边: 左{left} 右{right} 上{top} 下{bottom} px，已裁除")
+img = img.crop((left, top, w - right, h - bottom))
+# 主体放大到 836 再中心裁 824：再吃掉贴边残留 1-2px
 body = img.resize((836, 836), Image.LANCZOS).crop((6, 6, 830, 830))
 mask = Image.new("L", (824, 824), 0)
 ImageDraw.Draw(mask).rounded_rectangle([0, 0, 824, 824], radius=186, fill=255)
