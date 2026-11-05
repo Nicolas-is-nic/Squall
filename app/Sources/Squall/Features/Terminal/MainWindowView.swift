@@ -191,33 +191,39 @@ struct MainWindowView: View {
     // MARK: 内容区：无会话 → home 页；有会话 → 全部终端保活叠放（切换不丢缓冲）
 
     @ViewBuilder
+    /// 首页内容（无会话铺满内容区；有存活会话点 + 时叠加在保活面板之上）
+    private var homePage: some View {
+        HomeView(
+            bookmarks: bookmarksStore,
+            onConnectBookmark: { bookmark in
+                var cfg = bookmarksStore.config(for: bookmark)
+                SettingsStore.shared.apply(to: &cfg)
+                store.newSession(cfg)
+            },
+            onQuickConnect: { target in
+                // 快速连接直连：密码留空，认证提示经 auth_prompt 事件弹层
+                var cfg = SessionConfigSwift.ssh(
+                    host: target.host,
+                    port: target.port,
+                    username: target.username ?? NSUserName(),
+                    password: "")
+                SettingsStore.shared.apply(to: &cfg)
+                store.newSession(cfg)
+            },
+            onOpenManager: { showManager = true },
+            onNewHost: {
+                managerStartsNew = true
+                showManager = true
+            },
+            onLocalSession: { store.newLocalSession() }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
     private var content: some View {
         if store.tabItems.isEmpty {
-            HomeView(
-                bookmarks: bookmarksStore,
-                onConnectBookmark: { bookmark in
-                    var cfg = bookmarksStore.config(for: bookmark)
-                    SettingsStore.shared.apply(to: &cfg)
-                    store.newSession(cfg)
-                },
-                onQuickConnect: { target in
-                    // 快速连接直连：密码留空，认证提示经 auth_prompt 事件弹层
-                    var cfg = SessionConfigSwift.ssh(
-                        host: target.host,
-                        port: target.port,
-                        username: target.username ?? NSUserName(),
-                        password: "")
-                    SettingsStore.shared.apply(to: &cfg)
-                    store.newSession(cfg)
-                },
-                onOpenManager: { showManager = true },
-                onNewHost: {
-                    managerStartsNew = true
-                    showManager = true
-                },
-                onLocalSession: { store.newLocalSession() }
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            homePage
         } else {
             ZStack {
                 if showSftp, let sftp = currentSftpStore {
@@ -232,6 +238,12 @@ struct MainWindowView: View {
                         .offset(y: item.id == store.selectedTabID ? 0 : 4)
                         .allowsHitTesting(item.id == store.selectedTabID)
                         .accessibilityHidden(item.id != store.selectedTabID)
+                }
+                // 有存活会话时点 + 回首页：HomeView 叠加呈现（面板不销毁，缓冲不丢）；
+                // 此前 nil 选中会让全部面板 opacity 0，只剩 termBg 空屏
+                if store.selectedTabID == nil {
+                    homePage
+                        .background(p.ink0.ignoresSafeArea())
                 }
             }
             .background(p.termBg.ignoresSafeArea())
