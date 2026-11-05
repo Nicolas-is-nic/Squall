@@ -11,6 +11,8 @@ struct SquallApp: App {
                 .frame(minWidth: LayoutMetrics.windowMinWidth,
                        minHeight: LayoutMetrics.windowMinHeight)
         }
+        .defaultSize(width: LayoutMetrics.windowDefaultWidth,
+                     height: LayoutMetrics.windowDefaultHeight)
     }
 }
 

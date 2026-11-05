@@ -107,6 +107,8 @@ struct ImportSheet: View {
     let onDone: () -> Void
 
     @State private var pass = ""
+    /// 已选导入文件（第一步；未选前口令输入不可用）
+    @State private var fileURL: URL?
     @State private var working = false
     @State private var errorText: String?
 
@@ -116,8 +118,36 @@ struct ImportSheet: View {
                 Text(L10n.t("secret.import.hint"))
                     .font(.system(size: 12))
                     .foregroundStyle(p.fog)
+                // 第一步：选文件（已选后显示文件名，可重点换文件）
+                FormFieldRow(label: L10n.t("secret.import.file")) {
+                    Button(action: pickFile) {
+                        HStack(spacing: 6) {
+                            Text(fileURL?.lastPathComponent ?? L10n.t("secret.import.pickFile"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(fileURL == nil ? p.fog : p.snow)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: Radii.button)
+                                .fill(p.ink2)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radii.button)
+                                .stroke(p.line, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                // 第二步：口令（选完文件才可用）
                 FormFieldRow(label: L10n.t("secret.passphrase")) {
                     AnchorTextField(placeholder: "", text: $pass, secure: true)
+                        .disabled(fileURL == nil)
+                        .onSubmit { runImport() }
                 }
                 if let errorText {
                     Text(errorText)
@@ -132,6 +162,7 @@ struct ImportSheet: View {
                             .foregroundStyle(p.fog)
                     }
                 }
+                // 第三步：确认后校验（口令错误常驻提示，可改口令重试）
                 ModalButtonRow(cancelTitle: L10n.t("common.cancel"),
                                onCancel: onDone,
                                confirmTitle: L10n.t("secret.import.confirm"),
@@ -140,8 +171,21 @@ struct ImportSheet: View {
         }
     }
 
-    private func runImport() {
+    private func pickFile() {
         guard let url = openPanel() else { return }
+        fileURL = url
+        errorText = nil
+    }
+
+    private func runImport() {
+        guard let url = fileURL else {
+            errorText = L10n.t("secret.import.noFile")
+            return
+        }
+        guard !pass.isEmpty else {
+            errorText = L10n.t("secret.import.noPass")
+            return
+        }
         guard let raw = try? Data(contentsOf: url) else {
             errorText = L10n.t("secret.import.readFailed")
             return

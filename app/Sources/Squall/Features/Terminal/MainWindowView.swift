@@ -345,6 +345,8 @@ struct PaneCloseChrome<Content: View>: View {
 // MARK: - NSWindow 配置（4 章：原生红黄绿保留，标题栏透明 + 全尺寸内容）
 
 struct WindowConfigurator: NSViewRepresentable {
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async {
@@ -354,14 +356,38 @@ struct WindowConfigurator: NSViewRepresentable {
             window.styleMask.insert(.fullSizeContentView) // 内容延伸到标题栏区
             window.isMovableByWindowBackground = true  // 背景拖拽（titlebar 整条可拖）
             window.backgroundColor = .clear
-            // 禁用绿色缩放：透明标题栏 + fullSizeContentView 下系统 zoom 会把窗口缩放到
-            // 不可恢复的空 frame（实测点绿钮后窗口消失、进程假死观感）；全屏走 Ctrl+Cmd+F
-            window.standardWindowButton(.zoomButton)?.isEnabled = false
+            // 绿钮恢复可用：拦截系统 zoom（透明标题栏 + fullSizeContentView 下会算出空 frame
+            // 导致窗口消失），动作改为原生全屏切换，与 Ctrl+Cmd+F 完全等价
+            if let zoomButton = window.standardWindowButton(.zoomButton) {
+                zoomButton.isEnabled = true
+                zoomButton.target = context.coordinator
+                zoomButton.action = #selector(Coordinator.enterFullScreen(_:))
+            }
+            // 历史遗留的过小窗口尺寸（zoom bug 时代的 autosave 残留）只救一次：
+            // UserDefaults 标记防止每次启动都劫持用户合法的小窗口偏好（review P1-1）
+            let bumpKey = "didBumpLegacyWindowFrame"
+            if !UserDefaults.standard.bool(forKey: bumpKey) {
+                UserDefaults.standard.set(true, forKey: bumpKey)
+                if window.frame.width < LayoutMetrics.windowMinWidth + 100
+                    || window.frame.height < LayoutMetrics.windowMinHeight + 40 {
+                    window.setContentSize(NSSize(width: LayoutMetrics.windowDefaultWidth,
+                                                 height: LayoutMetrics.windowDefaultHeight))
+                    window.center()
+                }
+            }
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
+
+    /// 绿钮动作：直接切原生全屏（不用系统 zoom 的 bestFrame 计算，规避空 frame 崩坏）
+    final class Coordinator: NSObject {
+        @objc func enterFullScreen(_ sender: Any?) {
+            guard let button = sender as? NSButton, let window = button.window else { return }
+            window.toggleFullScreen(nil)
+        }
+    }
 }
 
 // MARK: - 连接管理器占位（批②实现 5.5 弹窗本体）

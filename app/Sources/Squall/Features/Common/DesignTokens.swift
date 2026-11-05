@@ -121,6 +121,8 @@ enum LayoutMetrics {
     static let terminalPadding: CGFloat = 10          // 终端四边内边距
     static let windowMinWidth: CGFloat = 900
     static let windowMinHeight: CGFloat = 600
+    static let windowDefaultWidth: CGFloat = 1280   // 首启默认尺寸（连接管理器 860 宽可完整展示）
+    static let windowDefaultHeight: CGFloat = 800
 }
 
 /// 圆角速查（3.5）

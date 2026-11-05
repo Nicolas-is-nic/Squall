@@ -51,8 +51,12 @@ struct ConnectionManagerView: View {
                         bookmarks: bookmarks,
                         draft: $draft,
                         draftPassword: $draftPassword,
-                        categories: bookmarks.allCategories,
-                        onCancel: { draft = nil },
+                        // 分类下拉候选：已有分类 ∪ 空文件夹，排序去重（新建分类弹窗可即时新增）
+                        categories: Array(Set(bookmarks.allCategories)
+                                            .union(bookmarks.emptyFolders)).sorted(),
+                        // 取消走 closeForm：draft/selected/draftPassword 三态齐清
+                        // （残留会让再点同行不触发 onChange；密码残留会被新建表单预填，review P1-2）
+                        onCancel: { closeForm() },
                         onSave: { saved in
                             bookmarks.save(saved.bookmark, password: saved.password)
                             ToastManager.shared.show(.success, L10n.t("toast.bookmarkSaved"))
@@ -97,6 +101,8 @@ struct ConnectionManagerView: View {
         }
         .onAppear {
             if startInNewMode { selected = .newBookmark }
+            // 进入管理器默认全部展开（文件夹行为已收敛为：单击行即切换展开/收起）
+            expandedFolders = Set(bookmarks.allCategories).union(bookmarks.emptyFolders)
         }
         .onChange(of: selected) { newValue in
             syncDraft(with: newValue)
@@ -120,12 +126,6 @@ struct ConnectionManagerView: View {
             ManagerToolButton(title: L10n.t("mgr.newFolder"), icon: .plus) {
                 showFolderInput = true
                 newFolderName = ""
-            }
-            ManagerToolButton(title: L10n.t("mgr.expand"), icon: .caretRight) {
-                expandedFolders = Set(bookmarks.allCategories)
-            }
-            ManagerToolButton(title: L10n.t("mgr.collapse"), icon: .caretRight) {
-                expandedFolders.removeAll()
             }
             ManagerToolButton(title: L10n.t("secret.export.short"), icon: .folderOpen) {
                 showExport = true
@@ -179,6 +179,7 @@ struct ConnectionManagerView: View {
 
     private func confirmNewFolder() {
         bookmarks.addFolder(newFolderName)
+        expandedFolders.insert(newFolderName.trimmingCharacters(in: .whitespaces))   // 新文件夹默认展开
         showFolderInput = false
     }
 
@@ -209,7 +210,7 @@ struct ConnectionManagerView: View {
         .padding(.vertical, 10)
     }
 
-    // MARK: 底栏 mg-foot：上边框 line；右侧「双击连接」提示 + kbd 样式
+    // MARK: 底栏 mg-foot：上边框 line；右侧「双击连接」提示
 
     private var footer: some View {
         HStack {
@@ -217,12 +218,6 @@ struct ConnectionManagerView: View {
             Text(L10n.t("mgr.foot.tip"))
                 .font(.system(size: 12))
                 .foregroundStyle(p.fog)
-            Text("Enter")
-                .font(FontAssets.plexMono(10))
-                .foregroundStyle(p.tertiaryText)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: Radii.small).fill(p.ink0))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -303,9 +298,9 @@ struct ConnectionManagerView: View {
                             depth: depth + 1,
                             selected: selected == .bookmark(bookmark.id),
                             query: searchText,
-                            onTap: { selected = .bookmark(bookmark.id) },
+                            onTap: { selectHost(bookmark) },
                             onDoubleTap: { connectBookmark(bookmark) },
-                            onEdit: { selected = .bookmark(bookmark.id) },
+                            onEdit: { editHost(bookmark) },
                             onDelete: { onDeleteRequest?(.bookmark(bookmark)) }
                         )
                     }
@@ -317,9 +312,9 @@ struct ConnectionManagerView: View {
                 depth: depth,
                 selected: selected == .bookmark(bookmark.id),
                 query: searchText,
-                onTap: { selected = .bookmark(bookmark.id) },
+                onTap: { selectHost(bookmark) },
                 onDoubleTap: { connectBookmark(bookmark) },
-                onEdit: { selected = .bookmark(bookmark.id) },
+                onEdit: { editHost(bookmark) },
                 onDelete: { onDeleteRequest?(.bookmark(bookmark)) }
             )
         }
@@ -410,24 +405,41 @@ struct ConnectionManagerView: View {
         onConnect(cfg)
     }
 
-    /// 选中态 → 表单草稿
+    /// 单击主机行：仅高亮选中并关掉旧表单（编辑是低频操作，入口在行内「编辑」按钮）
+    private func selectHost(_ bookmark: Bookmark) {
+        selected = .bookmark(bookmark.id)
+        draft = nil
+        draftPassword = ""   // 防上一书签密码残留进后续新建表单（review P1-2）
+    }
+
+    /// 打开编辑表单（行内「编辑」按钮）：装载完整草稿 + 密码
+    private func editHost(_ bookmark: Bookmark) {
+        selected = .bookmark(bookmark.id)
+        draft = bookmark
+        draftPassword = bookmarks.password(for: bookmark)
+    }
+
+    /// 关闭编辑表单：三态一起清（selected 残留致 onChange 不触发；密码残留致错存，review P1-2）
+    private func closeForm() {
+        draft = nil
+        selected = nil
+        draftPassword = ""
+    }
+
+    /// 选中态 → 表单草稿（注意：.bookmark 只选中不装载表单，装载由 editHost 直接驱动）
     private func syncDraft(with selection: Selection?) {
         switch selection {
-        case .bookmark(let id):
-            if let bookmark = bookmarks.bookmarks.first(where: { $0.id == id }) {
-                if draft?.id != bookmark.id {
-                    draft = bookmark
-                    draftPassword = bookmarks.password(for: bookmark)
-                }
-            }
+        case .bookmark:
+            break
         case .newBookmark:
-            // 新建：空白草稿（端口默认 22）
-            // 新建：空白草稿（端口默认 22）；选中文件夹时分类预填
+            // 新建：空白草稿（端口默认 22，用户名不预填）；选中文件夹时分类预填
+            draftPassword = ""   // 清上一书签装载的密码（review P1-2）
             draft = Bookmark(title: "", host: "", port: 22,
-                             username: NSUserName(), authKind: "password")
+                             username: "", authKind: "password")
             draft?.category = pendingCategory
         case .folder, .sshConfig, .none:
             draft = nil
+            draftPassword = ""   // 同 P1-2
         }
     }
 }
@@ -517,32 +529,37 @@ struct TreeRowView: View {
     @State private var hover = false
 
     var body: some View {
-        // 行点击用 Button：onTapGesture 在本视图层级被吞（实测手势永不触发），Button 全环境可靠
-        Button(action: onTap) {
-            HStack(spacing: 7) {
-                leadingPart
-                middlePart
-                Spacer(minLength: 0)
-                trailingPart
+        // 行主体仍是 Button（onTapGesture 在本层级被吞，Button 可靠）；但行尾操作按钮必须
+        // 放在 Button 之外——嵌套按钮点击时内外两个 action 都会触发（实测），点「编辑」会被
+        // 外层 onTap 的 selectHost 立刻清掉 draft，表单永远打不开
+        HStack(spacing: 7) {
+            Button(action: onTap) {
+                HStack(spacing: 7) {
+                    leadingPart
+                    middlePart
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .padding(.leading, CGFloat(depth) * 14)
-            .background(
-                RoundedRectangle(cornerRadius: Radii.button)
-                    .fill(rowBackground)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Radii.button)
-                    .stroke(selected ? p.wave : Color.clear, lineWidth: 1)
-            )
-            .contentShape(Rectangle())
-            .onHover { hover = $0 }
-            .animation(p.hoverAnimation, value: hover)
+            .buttonStyle(.plain)
+            trailingPart
         }
-        .buttonStyle(.plain)
-        // 双击连接：会先单击选中再触发连接（高 count 手势挂在 Button 外层）
-        .onTapGesture(count: 2, perform: onDoubleTap)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .padding(.leading, CGFloat(depth) * 14)
+        .background(
+            RoundedRectangle(cornerRadius: Radii.button)
+                .fill(rowBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radii.button)
+                .stroke(selected ? p.wave : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .animation(p.hoverAnimation, value: hover)
+        // 双击连接：手势挂在行容器（非 Button 本体），单击选中（不开表单）后第二击触发连接
+        .simultaneousGesture(TapGesture(count: 2).onEnded { onDoubleTap() })
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(accessibilityText))
         .accessibilityAddTraits(.isButton)
