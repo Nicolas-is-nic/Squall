@@ -24,3 +24,7 @@ app/.build/
 
 # App 打包产物
 app/dist/
+
+# agent 工作文档与脚本（含个人工作流信息，不入库）
+agent_docs/
+agent_scripts/

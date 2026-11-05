@@ -12,8 +12,10 @@ swift build -c release
 BIN="$ROOT/app/.build/release/Squall"
 [[ -f "$BIN" ]] || { echo "错误: 未找到 release 二进制 $BIN"; exit 1; }
 
-# 固定签名身份（复用 BongoCatMac 经验）：ad-hoc 签名每次打包都变，会丢 Keychain/TCC 授权
-IDENTITY="Apple Development: REDACTED (REDACTED)"
+# 签名身份运行时动态获取（固定串会把账号邮箱写进仓库）：取本机第一个 Apple Development 证书 hash；
+# ad-hoc 签名每次打包都变，会丢 Keychain/TCC 授权，故必须用固定证书
+IDENTITY="$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')"
+[[ -n "$IDENTITY" ]] || { echo "错误: 未找到 Apple Development 签名身份（钥匙串里需已导入）"; exit 1; }
 
 echo "[2/3] 组装 .app bundle..."
 DIST="$ROOT/app/dist/Squall.app"
