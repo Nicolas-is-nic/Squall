@@ -101,7 +101,7 @@ fn 真实跳板链经macmini到ali() {
     println!("跳板链会话就绪，耗时 {:?}", start.elapsed());
 
     // 落点验证：whoami 应为目标机用户（若只连上跳板未穿透，输出会是跳板用户）
-    let probe = format!("echo SQUALL_$(whoami)_OK; hostname\r\n");
+    let probe = "echo SQUALL_$(whoami)_OK; hostname\r\n".to_string();
     let st = ffi::sc_session_write(handle, probe.as_bytes().as_ptr(), probe.len());
     assert_eq!(st.code, 0, "写入命令应成功");
     ffi::sc_result_free(&mut { st });

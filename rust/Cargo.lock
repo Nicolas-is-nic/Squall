@@ -502,6 +502,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array 0.14.7",
+ "rand_core 0.6.4",
  "typenum",
 ]
 
@@ -2577,15 +2578,21 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 name = "squall-core"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm 0.10.3",
+ "base64",
+ "pbkdf2 0.12.2",
  "portable-pty",
+ "rand 0.8.8",
  "russh",
  "russh-keys",
  "russh-sftp",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "squall-trzsz",
  "squall-zmodem",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

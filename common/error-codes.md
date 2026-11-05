@@ -23,3 +23,14 @@
 | 4002 | SFTP 通道初始化失败 | channel_open/子系统请求/协议握手失败 |
 | 4003 | SFTP 协议操作失败 | stat/mkdir/rename/read/write 等对端返回错误 |
 | 4004 | 传输已取消 | sc_transfer_cancel 命中、会话关闭连坐取消、或取消已结束的任务 |
+
+## 7xxx 凭据库（方案 B 2026-11-04 冻结）
+
+| 码 | 含义 | 场景 |
+|---|---|---|
+| 7001 | 凭据模块未初始化 | sc_secret_init 未调用或失败后调用 encrypt/decrypt/export/import |
+| 7002 | 解密失败 | 密文损坏（个别行）或本机密钥链变更（机器标识/salt 变化，check 行同样失败） |
+| 7003 | 导入口令错误或文件损坏 | GCM tag 校验失败（二者不可区分是密码学事实） |
+| 7004 | 导出文件格式/版本不受支持 | magic 不符、version/kdf_id 不识别、长度不足 |
+
+配套映射：init 文件类失败沿用 6002；非法 base64、超短 blob 用 1001。

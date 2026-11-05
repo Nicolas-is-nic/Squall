@@ -34,6 +34,9 @@ struct ConnectionManagerView: View {
     @State private var newFolderName = ""
     /// 新建主机时预填的分类（来自选中的文件夹，右键或选中态入口写入）
     @State private var pendingCategory: String?
+    /// 书签导入/导出弹窗（方案 B）
+    @State private var showExport = false
+    @State private var showImport = false
     /// 行内 × 的删除请求（书签/含连接文件夹二次确认由外层 ManagerOverlay 呈现）
     var onDeleteRequest: ((DeleteRequest) -> Void)? = nil
 
@@ -81,6 +84,17 @@ struct ConnectionManagerView: View {
             }
         }
         .animation(p.menuAnimation, value: showFolderInput)
+        .overlay {
+            // 书签导出/导入（方案 B：口令加密跨机迁移）
+            if showExport {
+                ExportSheet(bookmarks: bookmarks, onDone: { showExport = false })
+                    .zIndex(40)
+            }
+            if showImport {
+                ImportSheet(bookmarks: bookmarks, onDone: { showImport = false })
+                    .zIndex(40)
+            }
+        }
         .onAppear {
             if startInNewMode { selected = .newBookmark }
         }
@@ -112,6 +126,12 @@ struct ConnectionManagerView: View {
             }
             ManagerToolButton(title: L10n.t("mgr.collapse"), icon: .caretRight) {
                 expandedFolders.removeAll()
+            }
+            ManagerToolButton(title: L10n.t("secret.export.short"), icon: .folderOpen) {
+                showExport = true
+            }
+            ManagerToolButton(title: L10n.t("secret.import.short"), icon: .folderOpen) {
+                showImport = true
             }
             searchField
         }

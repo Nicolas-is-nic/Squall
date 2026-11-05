@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-/// 书签模型（GRDB 行；密码不入库，存 Keychain）
+/// 书签模型（GRDB 行；密码存 secret 表密文，不落本表）
 struct Bookmark: Codable, Identifiable, Equatable, FetchableRecord, MutablePersistableRecord {
     var id: UUID = UUID()
     var title: String
@@ -23,24 +23,28 @@ struct Bookmark: Codable, Identifiable, Equatable, FetchableRecord, MutablePersi
     var createdAt: Date = Date()
 
     enum CodingKeys: String, CodingKey {
-        case authKind = "auth_kind"
         case id, title, host, port, username, keyPath, category, tags, hops, proxy, keepaliveInterval, createdAt
+        case authKind = "auth_kind"
     }
 }
 
-/// 书签存储：GRDB（书签明文）+ Keychain（密码）
+/// 书签存储：GRDB（书签明文 + secret 密文两表）+ 凭据加密经 Rust sc_secret_*（方案 B）
 @MainActor
 final class BookmarkStore: ObservableObject {
     @Published private(set) var bookmarks: [Bookmark] = []
     @Published var searchText = ""
+    /// 凭据模块就绪（init + check 自检通过；此前读密码回退 Keychain）
+    @Published private(set) var secretReady = false
 
     private var db: DatabaseQueue?
 
-    /// 密码经 Keychain 读写（service 常量；account 为书签 UUID）
+    /// Keychain（仅迁移期与回退读；方案 B 前的旧存储）
     private let keychainService = "local.squall.bookmark"
+    private let dataDir: String
 
     init() {
         let dir = NSHomeDirectory() + "/Library/Application Support/Squall"
+        dataDir = dir
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         do {
             let queue = try DatabaseQueue(path: dir + "/bookmarks.sqlite")
@@ -59,6 +63,15 @@ final class BookmarkStore: ObservableObject {
                     t.column("proxy", .text)
                     t.column("keepaliveInterval", .integer)
                     t.column("createdAt", .datetime).notNull()
+                }
+                // 凭据密文表（方案 B；id 与 bookmark.id 同键同 BLOB 编码）
+                try db.create(table: "secret", ifNotExists: true) { t in
+                    t.column("id", .blob).primaryKey()
+                    t.column("blob", .text).notNull()
+                }
+                try db.create(table: "secret_meta", ifNotExists: true) { t in
+                    t.column("key", .text).primaryKey()
+                    t.column("value", .blob).notNull()
                 }
                 // 旧库补列（GRDB 无 ifNotExists 的 addColumn 需自检）
                 let cols = try db.columns(in: "bookmark").map(\.name)
@@ -93,6 +106,149 @@ final class BookmarkStore: ObservableObject {
         } catch {
             NSLog("[Squall] 书签库初始化失败: %@", "\(error)")
         }
+        bootstrapSecrets()
+    }
+
+    // MARK: 凭据模块引导（后台；100k PBKDF2 + ioreg 不冻主线程）
+
+    private func bootstrapSecrets() {
+        guard let dbQueue = db else { return }
+        let dir = dataDir
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                // salt：读库或生成落库（GRDB 独占写）
+                let salt: String = try await dbQueue.write { db in
+                    if let row = try SecretMetaRow.fetchOne(db, key: "salt"),
+                       let existing = String(data: row.value, encoding: .utf8) {
+                        return existing
+                    }
+                    let fresh = try SecretFfi.genSalt()
+                    var saltRow = SecretMetaRow(key: "salt", value: Data(fresh.utf8))
+                    try saltRow.save(db)
+                    return fresh
+                }
+                try SecretFfi.initialize(saltB64: salt, deviceDir: dir)
+                // check 行自检（密钥链完整性；缺行则建立）
+                try await dbQueue.write { db in
+                    if let row = try SecretMetaRow.fetchOne(db, key: "check"),
+                       let blob = String(data: row.value, encoding: .utf8) {
+                        _ = try SecretFfi.decrypt(blob) // 失败即密钥链断（机器标识/salt 变更）
+                    } else {
+                        let blob = try SecretFfi.encrypt("squall-check")
+                        var checkRow = SecretMetaRow(key: "check", value: Data(blob.utf8))
+                        try checkRow.save(db)
+                    }
+                }
+                await self?.markSecretReady()
+                await self?.migrateFromKeychain()
+            } catch {
+                // 密钥链断/初始化失败：读路径维持 Keychain 回退，本启不迁移
+                NSLog("[Squall] 凭据模块初始化失败（回退 Keychain 读）: %@", "\(error)")
+            }
+        }
+    }
+
+    private func markSecretReady() {
+        secretReady = true
+    }
+
+    // MARK: Keychain → secret 迁移（可幂等、可回滚、回验后延迟删）
+
+    /// 连续 N 启迁移完整后才删 Keychain 条目（窗口内可全身回退）
+    private static let keychainDeleteAfterLaunches = 3
+
+    private func migrateFromKeychain() async {
+        guard let db else { return }
+        do {
+            var migrated: [(UUID, String)] = []
+            for b in bookmarks {
+                // 只迁 Keychain 仍可读到的（用户拒绝授权=保留条目下启再试）
+                guard let pw = KeychainHelper.get(service: keychainService, account: b.id.uuidString),
+                      !pw.isEmpty else { continue }
+                let blob = try SecretFfi.encrypt(pw)
+                // 回读比对一致才计入待删（防加密静默损坏）
+                let verified = (try? SecretFfi.decrypt(blob)) == pw
+                try await db.write { db in
+                    var row = SecretRow(id: b.id, blob: blob)
+                    try row.save(db)
+                }
+                if verified {
+                    migrated.append((b.id, pw))
+                } else {
+                    NSLog("[Squall] 凭据迁移回验不一致，中止本启迁移: %@", b.title)
+                    return
+                }
+            }
+            // kmig 计数（连续完整迁移的启动次数）
+            let count: Int = try await db.write { db in
+                let current = try SecretMetaRow.fetchOne(db, key: "kmig")
+                    .flatMap { Int(String(data: $0.value, encoding: .utf8) ?? "") } ?? 0
+                let next = current + 1
+                var kmigRow = SecretMetaRow(key: "kmig", value: Data("\(next)".utf8))
+                try? kmigRow.save(db)
+                return next
+            }
+            if count >= Self.keychainDeleteAfterLaunches {
+                for (id, _) in migrated {
+                    KeychainHelper.delete(service: keychainService, account: id.uuidString)
+                }
+                try? await db.write { db in
+                    _ = try SecretMetaRow.deleteOne(db, key: "kmig")
+                }
+                NSLog("[Squall] Keychain 凭据迁移完成，已清理 %lu 条旧条目", migrated.count)
+            }
+        } catch {
+            NSLog("[Squall] Keychain 凭据迁移中止（保留条目下启重试）: %@", "\(error)")
+        }
+    }
+
+    // MARK: 密码读写（secret 表密文；未就绪/解密失败回退 Keychain）
+
+    /// 取书签密码（连接时用；读出后立即用于 cfg，不落日志）
+    func password(for bookmark: Bookmark) -> String {
+        guard let db else { return "" }
+        if secretReady,
+           let row = try? db.read({ db in try SecretRow.fetchOne(db, key: bookmark.id) }),
+           let plain = try? SecretFfi.decrypt(row.blob) {
+            return plain
+        }
+        return KeychainHelper.get(service: keychainService, account: bookmark.id.uuidString) ?? ""
+    }
+
+    /// 同事务写书签 + 密文（agent 分支显式删密文行）
+    func save(_ bookmark: Bookmark, password: String?) {
+        guard let db else { return }
+        do {
+            var b = bookmark
+            let needsSecret = bookmark.authKind != "agent"
+            let blob: String? = if needsSecret, let password, !password.isEmpty {
+                try SecretFfi.encrypt(password)
+            } else {
+                nil
+            }
+            try db.write { db in
+                try b.save(db)
+                if let blob {
+                    var row = SecretRow(id: b.id, blob: blob)
+                    try row.save(db)
+                } else {
+                    _ = try SecretRow.deleteOne(db, key: b.id)
+                }
+            }
+            reload()
+        } catch {
+            NSLog("[Squall] 书签保存失败: %@", "\(error)")
+        }
+    }
+
+    func delete(_ bookmark: Bookmark) {
+        guard let db else { return }
+        try? db.write { db in
+            _ = try Bookmark.deleteOne(db, key: bookmark.id)
+            _ = try SecretRow.deleteOne(db, key: bookmark.id)
+        }
+        KeychainHelper.delete(service: keychainService, account: bookmark.id.uuidString)
+        reload()
     }
 
     /// 搜索过滤后的书签列表
@@ -116,39 +272,6 @@ final class BookmarkStore: ObservableObject {
         }) ?? []
     }
 
-    /// 新增或更新书签；password 非空时写入 Keychain
-    func save(_ bookmark: Bookmark, password: String?) {
-        guard let db else { return }
-        do {
-            var b = bookmark
-            try db.write { db in
-                try b.save(db)
-            }
-            // 密码未变化时跳过重写：set 的重建动作会重置条目 ACL，导致此后每次读都弹钥匙串授权框
-            if let password, !password.isEmpty,
-               KeychainHelper.get(service: keychainService, account: bookmark.id.uuidString) != password {
-                KeychainHelper.set(service: keychainService, account: bookmark.id.uuidString, value: password)
-            }
-            reload()
-        } catch {
-            NSLog("[Squall] 书签保存失败: %@", "\(error)")
-        }
-    }
-
-    func delete(_ bookmark: Bookmark) {
-        guard let db else { return }
-        try? db.write { db in
-            _ = try Bookmark.deleteOne(db, key: bookmark.id)
-        }
-        KeychainHelper.delete(service: keychainService, account: bookmark.id.uuidString)
-        reload()
-    }
-
-    /// 取书签密码（连接时用；读出后立即用于 cfg，不落日志）
-    func password(for bookmark: Bookmark) -> String {
-        KeychainHelper.get(service: keychainService, account: bookmark.id.uuidString) ?? ""
-    }
-
     /// 书签转连接配置
     func config(for bookmark: Bookmark) -> SessionConfigSwift {
         let pw = password(for: bookmark)
@@ -166,7 +289,6 @@ final class BookmarkStore: ObservableObject {
                 host: bookmark.host, port: bookmark.port,
                 username: bookmark.username, password: pw)
         }
-        // M5b：跳板链书签化（JSON -> hops）
         // M5b→M6：跳板链书签引用化（hops = 有序书签 id JSON；连接时解析，认证凭据跟随被引用书签）
         cfg.ssh?.hops = resolveHopChain(of: bookmark, visited: [bookmark.id])
         // M5b：书签代理（全局开关打开时生效）
@@ -179,6 +301,7 @@ final class BookmarkStore: ObservableObject {
         }
         return cfg
     }
+
     /// 解析跳板引用链（递归拉平被引用书签自身的跳板；visited 防环与自引用）
     private func resolveHopChain(of bookmark: Bookmark, visited: Set<UUID>) -> [SessionConfigSwift.SshHopSwift] {
         guard let json = bookmark.hops, let data = json.data(using: .utf8),
@@ -197,13 +320,13 @@ final class BookmarkStore: ObservableObject {
         return result
     }
 
-    /// 书签 → 单跳配置（认证按其 authKind：密码走 Keychain，私钥口令也走 Keychain；读文件失败回退 agent 并记日志）
+    /// 书签 → 单跳配置（认证按其 authKind：密码/私钥口令走凭据库；读文件失败回退 agent 并记日志）
     private func hopConfig(from b: Bookmark) -> SessionConfigSwift.SshHopSwift {
         let auth: SessionConfigSwift.SshAuthSwift
         switch b.authKind {
         case "key":
             if let path = b.keyPath, let key = try? String(contentsOfFile: path, encoding: .utf8) {
-                // 口令与密码同槽位存 Keychain；加密私钥缺口令会在 Rust 侧解密失败（review P1-2）
+                // 口令与密码同槽位；加密私钥缺口令会在 Rust 侧解密失败（review P1-2）
                 auth = .key(privateKey: key, passphrase: password(for: b))
             } else {
                 NSLog("[Squall] 跳板私钥读取失败，回退 agent 认证: %@", b.title)
@@ -217,6 +340,160 @@ final class BookmarkStore: ObservableObject {
         return SessionConfigSwift.SshHopSwift(
             host: b.host, port: b.port, username: b.username,
             auth: auth, knownHostsPath: nil)
+    }
+
+    // MARK: 导入导出（方案 B；口令加密单一文件跨机迁移）
+
+    struct ExportPayload {
+        let json: String
+        let undecryptable: Int
+    }
+
+    /// 导出装配（主线程快路径：解密各条密码组 JSON；600k PBKDF2 加密由调用方后台执行）
+    func exportPayload() -> ExportPayload {
+        var items: [[String: Any]] = []
+        var failed = 0
+        for b in bookmarks {
+            var item: [String: Any] = [
+                "id": b.id.uuidString,
+                "title": b.title,
+                "host": b.host,
+                "port": b.port ?? 22,
+                "username": b.username,
+                "authKind": b.authKind,
+                "keyPath": b.keyPath ?? "",
+                "category": b.category ?? "",
+                "hops": b.hops ?? "",
+                "proxy": b.proxy ?? "",
+                "keepaliveInterval": b.keepaliveInterval ?? 0,
+                "createdAt": b.createdAt.timeIntervalSince1970,
+            ]
+            let pw = password(for: b)
+            if pw.isEmpty && b.authKind != "agent" && hasStoredSecret(b.id) {
+                failed += 1 // 有存档但本机解不开（密钥链变更）
+            }
+            item["secret"] = pw
+            items.append(item)
+        }
+        let json = (try? JSONSerialization.data(withJSONObject: ["version": 1, "bookmarks": items]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        return ExportPayload(json: json, undecryptable: failed)
+    }
+
+    private func hasStoredSecret(_ id: UUID) -> Bool {
+        guard let db else { return false }
+        return ((try? db.read({ db in try SecretRow.fetchOne(db, key: id) })) ?? nil) != nil
+    }
+
+    struct ImportOutcome {
+        let added: Int
+        let updated: Int
+        let droppedHops: Int
+    }
+
+    /// 导入并合并（同 host+port+username 同 authKind → 更新；不同 authKind → 追加；id 撞车重生成并重映射 hops）
+    /// decryptedJson 由调用方后台解密后传入（避免 MainActor 上跑 600k PBKDF2）
+    func importMerge(decryptedJson: String) throws -> ImportOutcome {
+        guard let db else { throw ScErrorFfi(code: 6002, message: "书签库不可用") }
+        let json = decryptedJson
+        guard let data = json.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = root["bookmarks"] as? [[String: Any]] else {
+            throw ScErrorFfi(code: 7004, message: "导出文件结构异常")
+        }
+        // 归一化判重键
+        func normKey(_ host: String, _ port: Int, _ user: String) -> String {
+            "\(host.trimmingCharacters(in: .whitespaces).lowercased()):\(port):\(user.trimmingCharacters(in: .whitespaces))"
+        }
+        var existing: [String: Bookmark] = [:]
+        for b in bookmarks {
+            existing[normKey(b.host, Int(b.port ?? 22), b.username) + "|" + b.authKind] = b
+        }
+        var toAdd: [Bookmark] = []
+        var toUpdate: [Bookmark] = []
+        var secrets: [UUID: String] = [:]
+        var idRemap: [UUID: UUID] = [:]
+        for item in items {
+            let host = (item["host"] as? String) ?? ""
+            guard !host.isEmpty else { continue }
+            let port = (item["port"] as? Int) ?? 22
+            let user = (item["username"] as? String) ?? NSUserName()
+            let authKind = (item["authKind"] as? String) ?? "password"
+            let key = normKey(host, port, user) + "|" + authKind
+            let id = UUID(uuidString: item["id"] as? String ?? "") ?? UUID()
+            var bm: Bookmark
+            if let mine = existing[key] {
+                bm = mine // 更新分支保持本机 id（hops 引用不断链）
+                bm.title = (item["title"] as? String) ?? mine.title
+                bm.keyPath = (item["keyPath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                bm.category = (item["category"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                bm.hops = (item["hops"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                bm.proxy = (item["proxy"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                bm.keepaliveInterval = (item["keepaliveInterval"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+                toUpdate.append(bm)
+            } else {
+                bm = Bookmark(
+                    id: id,
+                    title: (item["title"] as? String) ?? host,
+                    host: host,
+                    port: UInt16(clamping: port),
+                    username: user,
+                    authKind: authKind,
+                    keyPath: (item["keyPath"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                    category: (item["category"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                    tags: nil,
+                    hops: (item["hops"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                    proxy: (item["proxy"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                    keepaliveInterval: (item["keepaliveInterval"] as? Int).flatMap { $0 > 0 ? $0 : nil },
+                    createdAt: Date())
+                // id 撞本机已有：重生成并记录 old→new（供 hops 引用重映射）
+                if bookmarks.contains(where: { $0.id == id }) || toAdd.contains(where: { $0.id == id }) {
+                    let fresh = UUID()
+                    bm.id = fresh
+                    idRemap[id] = fresh
+                }
+                toAdd.append(bm)
+            }
+            if let secret = item["secret"] as? String, !secret.isEmpty {
+                secrets[bm.id] = secret
+            }
+        }
+        // hops 引用重映射（id 撞车重生成的 old→new）+ 悬空过滤
+        var dropped = 0
+        func remapHops(_ json: String?, owner: UUID) -> String? {
+            guard let json, let data = json.data(using: .utf8),
+                  var ids = try? JSONDecoder().decode([UUID].self, from: data) else { return json }
+            ids = ids.map { idRemap[$0] ?? $0 }
+            // 悬空引用（指向导入集与本机库都不存在的书签）丢弃
+            let valid = Set(toAdd.map(\.id)).union(Set(toUpdate.map(\.id))).union(Set(bookmarks.map(\.id))).subtracting([owner])
+            let filtered = ids.filter { valid.contains($0) }
+            dropped += ids.count - filtered.count
+            if filtered.isEmpty { return nil }
+            return String(data: (try? JSONEncoder().encode(filtered)) ?? Data(), encoding: .utf8)
+        }
+        for i in toAdd.indices {
+            toAdd[i].hops = remapHops(toAdd[i].hops, owner: toAdd[i].id)
+        }
+        for i in toUpdate.indices {
+            toUpdate[i].hops = remapHops(toUpdate[i].hops, owner: toUpdate[i].id)
+        }
+        // 单事务落库（书签 + 密文）
+        try db.write { db in
+            for var bm in toUpdate {
+                try bm.save(db)
+            }
+            for var bm in toAdd {
+                try bm.save(db)
+            }
+            for (id, secret) in secrets {
+                if let blob = try? SecretFfi.encrypt(secret) {
+                    var row = SecretRow(id: id, blob: blob)
+                    try row.save(db)
+                }
+            }
+        }
+        reload()
+        return ImportOutcome(added: toAdd.count, updated: toUpdate.count, droppedHops: dropped)
     }
 
     // MARK: 空文件夹（管理器树用；文件夹=category 分组视图，无实体表）
@@ -245,25 +522,30 @@ final class BookmarkStore: ObservableObject {
         guard !hasBookmarks else { return }
         emptyFolders.removeAll { $0 == name }
     }
-    /// 级联删除文件夹：DB 删除成功的行才清 Keychain；失败行记日志不阻塞其余（review P2-1）
+
+    /// 级联删除文件夹：同事务删书签与密文行；DB 删除成功才清 Keychain；失败行记日志不阻塞其余
     func deleteFolderCascade(_ name: String) {
         guard let db else { return }
         let victims = bookmarks.filter { $0.category == name }
+        var keychainVictims: [UUID] = []
         try? db.write { db in
             for b in victims {
                 do {
+                    _ = try SecretRow.deleteOne(db, key: b.id)
                     if try Bookmark.deleteOne(db, key: b.id) {
-                        KeychainHelper.delete(service: keychainService, account: b.id.uuidString)
+                        keychainVictims.append(b.id)
                     }
                 } catch {
                     NSLog("[Squall] 级联删除书签失败（保留行与口令）%@: %@", b.title, "\(error)")
                 }
             }
         }
+        for id in keychainVictims {
+            KeychainHelper.delete(service: keychainService, account: id.uuidString)
+        }
         emptyFolders.removeAll { $0 == name }
         reload()
     }
-
 
     /// 全部分类名（书签 category 去重 + 空文件夹，排序）
     var allCategories: [String] {
@@ -273,7 +555,7 @@ final class BookmarkStore: ObservableObject {
 
 }
 
-/// Keychain 读写工具（Generic Password；M1 简化为同步接口）
+/// Keychain 读写工具（旧存储；方案 B 迁移期回退读 + 迁移源，验证完成后移除）
 enum KeychainHelper {
     static func set(service: String, account: String, value: String) {
         let data = Data(value.utf8)

@@ -73,3 +73,11 @@ sc_result sc_test_panic(void);
 #endif
 
 #endif /* SQUALL_CORE_H */
+
+/* 凭据加密存储（方案 B 2026-11-04）：AES-256-GCM；机器标识派生本机密钥，口令派生导出文件密钥 */
+sc_value sc_secret_gen_salt(sc_result *result);
+sc_result sc_secret_init(const char *cfg_json);
+sc_value sc_secret_encrypt(const char *plain, sc_result *result);
+sc_value sc_secret_decrypt(const char *blob_b64, sc_result *result);
+sc_value sc_secret_export(const char *bookmarks_json, const char *passphrase, sc_result *result);
+sc_value sc_secret_import(const char *file_b64, const char *passphrase, sc_result *result);

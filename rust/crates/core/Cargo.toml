@@ -19,9 +19,16 @@ squall-zmodem = { path = "../zmodem" }
 squall-trzsz = { path = "../trzsz" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+aes-gcm = "0.10"
+rand = "0.8"
+sha2 = "0.10"
+base64 = "0.22"
+pbkdf2 = "0.12"
+zeroize = "1"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "fs", "io-util"] }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+base64 = "0.22"

@@ -396,3 +396,126 @@ fn session_from(handle: ScHandle) -> Result<&'static Session, ScError> {
     Ok(unsafe { &*(handle as *const Session) })
 }
 
+
+// ---- 凭据加密存储（方案 B；无句柄域，全局单例） ----
+
+/// 生成 32B 随机 salt（base64）——Swift 落库后经 sc_secret_init 传回
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_secret_gen_salt(result: *mut ScResult) -> crate::error::ScValue {
+    let (value, res) = guard_opt(|| -> Result<crate::error::ScValue, ScError> {
+        if result.is_null() {
+            return Err(ScError::new(codes::INVALID_ARG, "result 为空指针"));
+        }
+        let salt = crate::secret::gen_salt()?;
+        Ok(crate::error::ScValue::from_json(
+            serde_json::json!({ "salt": salt }).to_string(),
+        ))
+    });
+    // 安全：result 出参由调用方分配，此处写入
+    if !result.is_null() {
+        unsafe { *result = res };
+    }
+    value.unwrap_or_else(crate::error::ScValue::null)
+}
+
+/// 幂等初始化：cfg_json = {"salt_b64":"...","device_dir":"..."}；失败可重试
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_secret_init(cfg_json: *const c_char) -> ScResult {
+    guard_result(|| {
+        let text = parse_cstr(cfg_json, "cfg_json")?;
+        crate::secret::init(&text)
+    })
+}
+
+/// 本机加密：plain → {"blob":"base64(nonce||ct+tag)"}
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_secret_encrypt(plain: *const c_char, result: *mut ScResult) -> crate::error::ScValue {
+    secret_value_call(plain, result, |text| {
+        let blob = crate::secret::encrypt(&text)?;
+        Ok(serde_json::json!({ "blob": blob }))
+    })
+}
+
+/// 本机解密：blob → {"plain":"..."}（明文用毕 sc_value_free 会覆写）
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_secret_decrypt(blob_b64: *const c_char, result: *mut ScResult) -> crate::error::ScValue {
+    secret_value_call(blob_b64, result, |text| {
+        let plain = crate::secret::decrypt(&text)?;
+        Ok(serde_json::json!({ "plain": plain.as_str() }))
+    })
+}
+
+/// 导出：书签 JSON + 口令 → {"file":"base64"}（文件头自描述 KDF 参数）
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_secret_export(bookmarks_json: *const c_char, passphrase: *const c_char, result: *mut ScResult) -> crate::error::ScValue {
+    let (value, res) = guard_opt(|| -> Result<crate::error::ScValue, ScError> {
+        if result.is_null() {
+            return Err(ScError::new(codes::INVALID_ARG, "result 为空指针"));
+        }
+        let json = parse_cstr(bookmarks_json, "bookmarks_json")?;
+        let pass = parse_cstr(passphrase, "passphrase")?;
+        let file = crate::secret::export(&json, &pass)?;
+        Ok(crate::error::ScValue::from_json(
+            serde_json::json!({ "file": file }).to_string(),
+        ))
+    });
+    if !result.is_null() {
+        // 安全：result 出参由调用方分配，此处写入
+        unsafe { *result = res };
+    }
+    value.unwrap_or_else(crate::error::ScValue::null)
+}
+
+/// 导入：文件 base64 + 口令 → {"json":"书签JSON（含明文密码）"}
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_secret_import(file_b64: *const c_char, passphrase: *const c_char, result: *mut ScResult) -> crate::error::ScValue {
+    let (value, res) = guard_opt(|| -> Result<crate::error::ScValue, ScError> {
+        if result.is_null() {
+            return Err(ScError::new(codes::INVALID_ARG, "result 为空指针"));
+        }
+        let file = parse_cstr(file_b64, "file_b64")?;
+        let pass = parse_cstr(passphrase, "passphrase")?;
+        let json = crate::secret::import(&file, &pass)?;
+        Ok(crate::error::ScValue::from_json(
+            serde_json::json!({ "json": json.as_str() }).to_string(),
+        ))
+    });
+    if !result.is_null() {
+        // 安全：result 出参由调用方分配，此处写入
+        unsafe { *result = res };
+    }
+    value.unwrap_or_else(crate::error::ScValue::null)
+}
+
+/// 凭据域单入参调用模板（文本入 → json 出）
+fn secret_value_call(
+    input: *const c_char,
+    result: *mut ScResult,
+    f: impl Fn(String) -> Result<serde_json::Value, ScError>,
+) -> crate::error::ScValue {
+    let (value, res) = guard_opt(|| -> Result<crate::error::ScValue, ScError> {
+        if result.is_null() {
+            return Err(ScError::new(codes::INVALID_ARG, "result 为空指针"));
+        }
+        let text = parse_cstr(input, "input")?;
+        let out = f(text)?;
+        Ok(crate::error::ScValue::from_json(out.to_string()))
+    });
+    if !result.is_null() {
+        // 安全：result 出参由调用方分配，此处写入
+        unsafe { *result = res };
+    }
+    value.unwrap_or_else(crate::error::ScValue::null)
+}
+
+/// CSTR 解析小工具（凭据域）
+fn parse_cstr(ptr: *const c_char, name: &str) -> Result<String, ScError> {
+    if ptr.is_null() {
+        return Err(ScError::new(codes::INVALID_ARG, format!("{name} 为空指针")));
+    }
+    // 安全：ptr 指向调用方持有的 NUL 结尾文本，仅在此处读取
+    unsafe { std::ffi::CStr::from_ptr(ptr) }
+        .to_str()
+        .map(|s| s.to_string())
+        .map_err(|_| ScError::new(codes::INVALID_ARG, format!("{name} 非 UTF-8")))
+}

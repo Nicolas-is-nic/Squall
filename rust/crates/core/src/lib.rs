@@ -9,6 +9,7 @@ pub mod error;
 pub mod ffi;
 pub mod panic_guard;
 pub mod ringbuf;
+pub mod secret;
 pub mod session;
 pub mod ssh;
 pub mod sftp;

@@ -58,8 +58,19 @@ impl ScValue {
     /// 释放 json 指针（对应 sc_value_free）
     pub fn free(&mut self) {
         if !self.json.is_null() {
-            // 安全：json 由 CString::into_raw 产生，此处收回所有权并立即丢弃
-            unsafe { drop(CString::from_raw(self.json)) };
+            // 安全：json 由 CString::into_raw 产生，此处收回所有权；释放前覆写
+            // 字节收窄明文驻留窗口（凭据域 decrypt 返回值是全链路最大明文驻留物）
+            unsafe {
+                let ptr = self.json;
+                let len = std::ffi::CStr::from_ptr(ptr).to_bytes().len();
+                std::ptr::write_volatile(ptr, 0);
+                let mut i = 1usize;
+                while i <= len {
+                    std::ptr::write_volatile(ptr.add(i), 0);
+                    i += 1;
+                }
+                drop(CString::from_raw(ptr));
+            }
             self.json = std::ptr::null_mut();
         }
     }
@@ -110,6 +121,12 @@ pub mod codes {
     // 6xxx 本地资源
     pub const PTY_SPAWN_FAILED: i32 = 6001;
     pub const LOCAL_IO: i32 = 6002;
+
+    // 7xxx 凭据库（方案 B 2026-11-04）
+    pub const SECRET_NOT_INIT: i32 = 7001;
+    pub const SECRET_DECRYPT_FAILED: i32 = 7002;
+    pub const SECRET_PASSPHRASE: i32 = 7003;
+    pub const SECRET_FORMAT: i32 = 7004;
 
     // 9xxx 内部错误
     pub const PANIC: i32 = 9001;
