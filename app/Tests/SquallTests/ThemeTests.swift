@@ -67,7 +67,7 @@ final class ThemeTests: XCTestCase {
     func test首启默认亮色() {
         UserDefaults.standard.removeObject(forKey: ThemeManager.storageKey)
         let mgr = ThemeManager()
-        XCTAssertEqual(mgr.kind, .light, "首启默认亮色（与 ANCHOR 一致）")
+        XCTAssertEqual(mgr.kind, .light, "首启默认亮色（与参考实现 一致）")
     }
 
     @MainActor

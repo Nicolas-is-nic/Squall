@@ -57,10 +57,10 @@ struct SettingsDrawer: View {
     private var sftpFields: some View {
         VStack(spacing: 8) {
             FormFieldRow(label: L10n.t("settings.showHidden")) {
-                AnchorToggle(isOn: $settings.sftpShowHidden)
+                SquallToggle(isOn: $settings.sftpShowHidden)
             }
             FormFieldRow(label: L10n.t("settings.dragDrop")) {
-                AnchorDropdown(
+                SquallDropdown(
                     options: [L10n.t("settings.dragDrop.ask"), L10n.t("settings.dragDrop.overwrite"), L10n.t("settings.dragDrop.skip")],
                     selection: Binding(
                         get: {
@@ -79,16 +79,16 @@ struct SettingsDrawer: View {
                 )
             }
             FormFieldRow(label: L10n.t("settings.externalEditor")) {
-                AnchorTextField(placeholder: "/usr/local/bin/vim", text: $editorText)
+                SquallTextField(placeholder: "/usr/local/bin/vim", text: $editorText)
             }
             FormFieldRow(label: L10n.t("settings.startDir")) {
-                AnchorTextField(placeholder: L10n.t("settings.startDirHint"), text: $startDirText)
+                SquallTextField(placeholder: L10n.t("settings.startDirHint"), text: $startDirText)
             }
             FormFieldRow(label: L10n.t("settings.autoRefresh")) {
-                AnchorToggle(isOn: $settings.autoRefreshSftp)
+                SquallToggle(isOn: $settings.autoRefreshSftp)
             }
             FormFieldRow(label: L10n.t("settings.colSize")) {
-                AnchorToggle(isOn: Binding(
+                SquallToggle(isOn: Binding(
                     get: { settings.fileProps.contains("size") },
                     set: { on in
                         settings.fileProps = on
@@ -98,7 +98,7 @@ struct SettingsDrawer: View {
                 ))
             }
             FormFieldRow(label: L10n.t("settings.colDate")) {
-                AnchorToggle(isOn: Binding(
+                SquallToggle(isOn: Binding(
                     get: { settings.fileProps.contains("modifyTime") },
                     set: { on in
                         settings.fileProps = on
@@ -123,13 +123,13 @@ struct SettingsDrawer: View {
     private var proxyFields: some View {
         VStack(spacing: 8) {
             FormFieldRow(label: L10n.t("settings.globalProxy")) {
-                AnchorToggle(isOn: $settings.enableGlobalProxy)
+                SquallToggle(isOn: $settings.enableGlobalProxy)
             }
             FormFieldRow(label: L10n.t("settings.defaultProxy")) {
-                AnchorTextField(placeholder: "socks5://127.0.0.1:1080", text: $proxyText)
+                SquallTextField(placeholder: "socks5://127.0.0.1:1080", text: $proxyText)
             }
             FormFieldRow(label: L10n.t("settings.autoReconnect")) {
-                AnchorToggle(isOn: $settings.autoReconnect)
+                SquallToggle(isOn: $settings.autoReconnect)
             }
         }
         .onAppear { proxyText = settings.defaultProxy }
@@ -189,7 +189,7 @@ struct SettingsDrawer: View {
             }
         }
         FormFieldRow(label: L10n.t("settings.cursorStyle")) {
-            AnchorDropdown(
+            SquallDropdown(
                 options: [L10n.t("settings.cursor.block"), L10n.t("settings.cursor.bar"), L10n.t("settings.cursor.underline")],
                 selection: Binding(
                     get: { cursorStyleLabel(settings.cursorStyle) },
@@ -198,12 +198,12 @@ struct SettingsDrawer: View {
         }
         FormFieldRow(label: L10n.t("settings.cursorBlink")) {
             HStack {
-                AnchorToggle(isOn: $settings.cursorBlink)
+                SquallToggle(isOn: $settings.cursorBlink)
                 Spacer()
             }
         }
         FormFieldRow(label: L10n.t("settings.terminalType")) {
-            AnchorTextField(placeholder: "xterm-256color", text: $settings.terminalType)
+            SquallTextField(placeholder: "xterm-256color", text: $settings.terminalType)
         }
     }
 
@@ -233,11 +233,11 @@ struct SettingsDrawer: View {
     @ViewBuilder
     private var generalFields: some View {
         FormFieldRow(label: L10n.t("settings.execMac")) {
-            AnchorTextField(placeholder: "/bin/zsh", text: $settings.execMac)
+            SquallTextField(placeholder: "/bin/zsh", text: $settings.execMac)
         }
         FormFieldRow(label: L10n.t("settings.language")) {
             VStack(alignment: .leading, spacing: 4) {
-                AnchorDropdown(
+                SquallDropdown(
                     options: [L10n.t("settings.language.system"), "简体中文", "English"],
                     selection: Binding(
                         get: { languageLabel(settings.language) },

@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - 管理器主机编辑表单（5.5 右栏 / 5.6 fld 字段体系）
 //
 // 宽 300 固定：标签 58 右对齐 + 输入框弹性宽；认证方式切换显示密码/私钥字段。
-// 跳板链/高级为 dr-sec 折叠区（对齐 ANCHOR 书签表单分区：跳板引用已有主机，保活秒数）。
+// 跳板链/高级为 dr-sec 折叠区（对齐参考实现 书签表单分区：跳板引用已有主机，保活秒数）。
 
 struct ManagerFormView: View {
     @Environment(\.palette) private var p
@@ -54,19 +54,19 @@ struct ManagerFormView: View {
             ScrollView {
                 VStack(spacing: 8) {
                     FormFieldRow(label: L10n.t("form.title")) {
-                        AnchorTextField(placeholder: "", text: $title)
+                        SquallTextField(placeholder: "", text: $title)
                     }
                     FormFieldRow(label: L10n.t("form.host")) {
-                        AnchorTextField(placeholder: "", text: $host)
+                        SquallTextField(placeholder: "", text: $host)
                     }
                     FormFieldRow(label: L10n.t("form.port")) {
-                        AnchorTextField(placeholder: "22", text: $port)
+                        SquallTextField(placeholder: "22", text: $port)
                     }
                     FormFieldRow(label: L10n.t("form.user")) {
-                        AnchorTextField(placeholder: "", text: $username)
+                        SquallTextField(placeholder: "", text: $username)
                     }
                     FormFieldRow(label: L10n.t("form.auth")) {
-                        AnchorDropdown(options: authOrder.map(authLabel),
+                        SquallDropdown(options: authOrder.map(authLabel),
                                        selection: Binding(
                                         get: { authLabel(authKind) },
                                         set: { newValue in
@@ -75,19 +75,19 @@ struct ManagerFormView: View {
                     }
                     if authKind == "password" {
                         FormFieldRow(label: L10n.t("form.password")) {
-                            AnchorTextField(placeholder: "", text: $password, secure: true)
+                            SquallTextField(placeholder: "", text: $password, secure: true)
                         }
                     }
                     if authKind == "key" {
                         FormFieldRow(label: L10n.t("form.keyPath")) {
-                            AnchorTextField(placeholder: "~/.ssh/id_ed25519", text: $keyPath)
+                            SquallTextField(placeholder: "~/.ssh/id_ed25519", text: $keyPath)
                         }
                         FormFieldRow(label: L10n.t("form.passphrase")) {
-                            AnchorTextField(placeholder: "", text: $passphrase, secure: true)
+                            SquallTextField(placeholder: "", text: $passphrase, secure: true)
                         }
                     }
                     FormFieldRow(label: L10n.t("form.category")) {
-                        AnchorDropdown(options: categoryOptions, selection: categorySelection)
+                        SquallDropdown(options: categoryOptions, selection: categorySelection)
                     }
                     hopSection
                     advancedSection
@@ -98,8 +98,8 @@ struct ManagerFormView: View {
             // 底部按钮组：右对齐 取消 + 保存(pri)
             HStack(spacing: 10) {
                 Spacer()
-                AnchorButton(title: L10n.t("common.cancel")) { onCancel() }
-                AnchorPrimaryButton(title: L10n.t("common.save")) { save() }
+                SquallButton(title: L10n.t("common.cancel")) { onCancel() }
+                SquallPrimaryButton(title: L10n.t("common.save")) { save() }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -122,7 +122,7 @@ struct ManagerFormView: View {
         .animation(p.menuAnimation, value: showNewCategory)
     }
 
-    // MARK: 跳板链（对齐 ANCHOR：引用已有主机，有序，上下移/移除）
+    // MARK: 跳板链（对齐 参考实现：引用已有主机，有序，上下移/移除）
 
     /// 可选跳板候选（排除自己，防自引用）
     private var hopCandidates: [Bookmark] {
@@ -172,7 +172,7 @@ struct ManagerFormView: View {
                 ForEach(Array(displaySlots.enumerated()), id: \.offset) { idx, _ in
                     hopRow(idx)
                 }
-                AnchorTextButton(title: "+ " + L10n.t("form.hops.add")) {
+                SquallTextButton(title: "+ " + L10n.t("form.hops.add")) {
                     ensureSlotsLoaded()
                     hopSlots.append(nil)
                 }
@@ -186,7 +186,7 @@ struct ManagerFormView: View {
                 .font(FontAssets.plexMono(11))
                 .foregroundStyle(p.fog)
                 .frame(width: 12)
-            AnchorDropdown(
+            SquallDropdown(
                 options: [L10n.t("form.hops.pick")] + hopCandidates.map(hopLabel),
                 selection: Binding(
                     get: {
@@ -228,7 +228,7 @@ struct ManagerFormView: View {
         CollapseSection(title: L10n.t("form.advanced")) {
             FormFieldRow(label: L10n.t("form.keepalive")) {
                 HStack(spacing: 6) {
-                    AnchorTextField(placeholder: L10n.t("form.keepalive.ph"), text: $keepaliveText)
+                    SquallTextField(placeholder: L10n.t("form.keepalive.ph"), text: $keepaliveText)
                     Text(L10n.t("form.keepalive.unit"))
                         .font(.system(size: 11))
                         .foregroundStyle(p.fog)
@@ -263,7 +263,7 @@ struct ManagerFormView: View {
     }
 
     private var newCategoryPopover: some View {
-        AnchorModal(title: L10n.t("form.category.new"), width: 280,
+        SquallModal(title: L10n.t("form.category.new"), width: 280,
                     onDismiss: { showNewCategory = false }) {
             VStack(alignment: .leading, spacing: 12) {
                 TextField("", text: $newCategoryName)

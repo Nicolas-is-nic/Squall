@@ -4,7 +4,7 @@
 
 ## OVERVIEW
 
-Project: **Squall** — 原生 macOS SSH 终端客户端（替代 ANCHOR/Electerm，个人自用）
+Project: **Squall** — 原生 macOS SSH 终端客户端（替代 参考实现/Electerm，个人自用）
 
 Stack:
 
@@ -79,7 +79,7 @@ ssh-client/
 
 ## NOTES
 
-- **进度对齐 ANCHOR（Electerm 5.3.14 换壳）**：功能行为以它为基准（方案 A 口径）；逆向产物在 `agent_scripts/tmp/`（99MB REA 证据包，已 gitignore，勿删勿提交）
+- **进度对齐参考实现（Electerm 5.3.14 换壳）**：功能行为以参考实现为基准（方案 A 口径）；逆向产物在 `agent_scripts/tmp/`（99MB REA 证据包，已 gitignore，勿删勿提交）
 - **SwiftTerm 锁死 v1.20.0**：上游 main 需 swift-tools 6.2，本机 Xcode 16.2 只有 6.0
 - **改 Rust 后忘跑 build-core.sh** 是最常见翻车点（Swift 链接旧 .a，符号找不到或行为陈旧）
 - 大改文件优先整文件重写（write）而非多次锚点替换；小改后立即 build 验证（本项目曾多次锚点替换致结构破损）

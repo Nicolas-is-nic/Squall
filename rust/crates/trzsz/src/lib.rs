@@ -1,4 +1,4 @@
-//! squall-trzsz：trzsz 协议客户端状态机（移植自 ANCHOR 内嵌 npm trzsz2）。
+//! squall-trzsz：trzsz 协议客户端状态机（移植自参考实现内嵌 npm trzsz2）。
 //!
 //! 线协议：`#TYPE:payload\n` 行；payload 为 base64(deflate(bytes))（字符串/二进制）
 //! 或十进制整数（整数行）。握手：ACT/CFG → NUM/SUCC → 每文件 NAME/SUCC → SIZE/SUCC

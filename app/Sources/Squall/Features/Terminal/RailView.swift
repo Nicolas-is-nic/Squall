@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - 遥测侧栏（5.2 anchor-rail）
+// MARK: - 遥测侧栏（5.2 rail）
 
 /// 宽 212 固定，ink1 底，右边框 1px line，内 padding 12。
 /// 本期无数据源：TARGET 区块仅画占位态；TREND 不画（方案 5.2）。

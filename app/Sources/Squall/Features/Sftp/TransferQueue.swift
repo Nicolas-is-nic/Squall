@@ -67,7 +67,7 @@ struct TransferHistoryEntry: Codable, Identifiable {
     let message: String
 }
 
-/// 传输队列：串行执行（一次一个任务，对齐 ANCHOR 行为），暂停=取消+记偏移，续传=偏移重入队
+/// 传输队列：串行执行（一次一个任务，对齐参考实现 行为），暂停=取消+记偏移，续传=偏移重入队
 @MainActor
 final class TransferQueue: ObservableObject {
     @Published private(set) var items: [TransferItem] = []

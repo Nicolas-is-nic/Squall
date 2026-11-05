@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - 传输浮窗（anchor-transfer-float 风格）与传输历史
+// MARK: - 传输浮窗（transfer-float 风格）与传输历史
 
 /// 右下角传输浮窗：当前任务名/进度/速度；点击展开历史列表
 struct TransferFloatView: View {

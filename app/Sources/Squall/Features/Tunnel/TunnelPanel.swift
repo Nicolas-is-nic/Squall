@@ -167,7 +167,7 @@ struct TunnelPanelView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(p.snow)
                     Spacer()
-                    AnchorPrimaryButton(title: L10n.t("tunnel.add")) {
+                    SquallPrimaryButton(title: L10n.t("tunnel.add")) {
                         editing = TunnelConfig(kind: "L", name: "", bindHost: "127.0.0.1",
                                                bindPort: 0, destHost: "", destPort: 22, bookmarkHost: nil)
                     }
@@ -288,28 +288,28 @@ struct TunnelEditSheet: View {
     @State private var destPort = "22"
 
     var body: some View {
-        AnchorModal(title: L10n.t("tunnel.edit"), width: 420, onDismiss: onCancel) {
+        SquallModal(title: L10n.t("tunnel.edit"), width: 420, onDismiss: onCancel) {
             VStack(spacing: 10) {
                 FormFieldRow(label: L10n.t("tunnel.kind")) {
-                    AnchorDropdown(
+                    SquallDropdown(
                         options: ["L", "R", "D"],
                         selection: $kind
                     )
                 }
                 FormFieldRow(label: L10n.t("tunnel.name")) {
-                    AnchorTextField(placeholder: L10n.t("tunnel.nameHint"), text: $name)
+                    SquallTextField(placeholder: L10n.t("tunnel.nameHint"), text: $name)
                 }
                 FormFieldRow(label: L10n.t("tunnel.bind")) {
                     HStack(spacing: 6) {
-                        AnchorTextField(placeholder: "127.0.0.1", text: $bindHost)
-                        AnchorTextField(placeholder: "0", text: $bindPort)
+                        SquallTextField(placeholder: "127.0.0.1", text: $bindHost)
+                        SquallTextField(placeholder: "0", text: $bindPort)
                             .frame(width: 64)
                     }
                 }
                 FormFieldRow(label: L10n.t("tunnel.dest")) {
                     HStack(spacing: 6) {
-                        AnchorTextField(placeholder: kind == "D" ? "-" : "host", text: $destHost)
-                        AnchorTextField(placeholder: "22", text: $destPort)
+                        SquallTextField(placeholder: kind == "D" ? "-" : "host", text: $destHost)
+                        SquallTextField(placeholder: "22", text: $destPort)
                             .frame(width: 64)
                     }
                 }

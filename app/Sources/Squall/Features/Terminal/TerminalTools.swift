@@ -12,9 +12,9 @@ struct TerminalSearchOverlay: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            AnchorIcon(kind: .folder, side: 12)
+            SquallIcon(kind: .folder, side: 12)
                 .foregroundStyle(p.amber)
-            AnchorTextField(placeholder: L10n.t("search.placeholder"), text: $term)
+            SquallTextField(placeholder: L10n.t("search.placeholder"), text: $term)
                 .frame(width: 220)
             PaneIconButton(title: "↑", disabled: false) { _ = onPrevious() }
             PaneIconButton(title: "↓", disabled: false) { _ = onNext() }
@@ -107,12 +107,12 @@ struct QuickCommandPanel: View {
                 Divider().overlay(p.line)
 
                 HStack(spacing: 8) {
-                    AnchorTextField(placeholder: L10n.t("search.placeholder"), text: $search)
+                    SquallTextField(placeholder: L10n.t("search.placeholder"), text: $search)
                         .frame(width: 200)
-                    AnchorTextField(placeholder: L10n.t("quickcmd.nameHint"), text: $newName)
+                    SquallTextField(placeholder: L10n.t("quickcmd.nameHint"), text: $newName)
                         .frame(width: 120)
-                    AnchorTextField(placeholder: L10n.t("quickcmd.cmdHint"), text: $newCommand)
-                    AnchorPrimaryButton(title: L10n.t("quickcmd.add")) {
+                    SquallTextField(placeholder: L10n.t("quickcmd.cmdHint"), text: $newCommand)
+                    SquallPrimaryButton(title: L10n.t("quickcmd.add")) {
                         let name = newName.trimmingCharacters(in: .whitespaces)
                         let cmd = newCommand.trimmingCharacters(in: .whitespaces)
                         guard !name.isEmpty, !cmd.isEmpty else { return }
@@ -187,12 +187,12 @@ struct BroadcastInputSheet: View {
     @State private var text = ""
 
     var body: some View {
-        AnchorModal(title: L10n.t("broadcast.title"), width: 420, onDismiss: onClose) {
+        SquallModal(title: L10n.t("broadcast.title"), width: 420, onDismiss: onClose) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(L10n.t("broadcast.desc", "\(paneCount)"))
                     .font(.system(size: 12.5))
                     .foregroundStyle(p.fog)
-                AnchorTextField(placeholder: L10n.t("broadcast.hint"), text: $text)
+                SquallTextField(placeholder: L10n.t("broadcast.hint"), text: $text)
                 ModalButtonRow(
                     cancelTitle: L10n.t("common.cancel"),
                     onCancel: onClose,

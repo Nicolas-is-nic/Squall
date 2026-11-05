@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - Home 快速连接页（5.4 page-home）
 
 /// 无会话时的内容页：ink0 底，标题区 + qc-panel（工具条 + 快速连接行 + 主机列表/空态）。
-/// 快速连接输入行为 Squall 融合项（ANCHOR 无此元素，视觉从属面板）。
+/// 快速连接输入行为 Squall 融合项（参考实现无此元素，视觉从属面板）。
 struct HomeView: View {
     @Environment(\.palette) private var p
     @ObservedObject var bookmarks: BookmarkStore
@@ -95,15 +95,15 @@ struct HomeView: View {
                 .foregroundStyle(p.amber)
             Spacer()
             // hint 按钮：最近 / 全部 切换
-            AnchorHintButton(title: showAll ? "RECENT" : "ALL HOSTS") {
+            SquallHintButton(title: showAll ? "RECENT" : "ALL HOSTS") {
                 showAll.toggle()
             }
             // hint 按钮：本地终端（M1 清单功能入口）
-            AnchorHintButton(title: L10n.t("home.local")) {
+            SquallHintButton(title: L10n.t("home.local")) {
                 onLocalSession()
             }
             // hint 按钮：新建主机（打开管理器新建）
-            AnchorHintButton(title: L10n.t("home.newHost")) {
+            SquallHintButton(title: L10n.t("home.newHost")) {
                 onNewHost()
             }
         }
@@ -176,10 +176,10 @@ struct HomeView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(p.fog)
             HStack(spacing: 10) {
-                AnchorPrimaryButton(title: L10n.t("home.openMgr")) {
+                SquallPrimaryButton(title: L10n.t("home.openMgr")) {
                     onOpenManager()
                 }
-                AnchorButton(title: L10n.t("home.newHost")) {
+                SquallButton(title: L10n.t("home.newHost")) {
                     onNewHost()
                 }
             }
@@ -263,7 +263,7 @@ struct QcRowView: View {
 
 // MARK: - hint 按钮（5.4）：无边框 12px fog 圆角 4 padding 2 8；hover 文字 snow 底 ink2
 
-struct AnchorHintButton: View {
+struct SquallHintButton: View {
     @Environment(\.palette) private var p
     let title: String
     var action: () -> Void

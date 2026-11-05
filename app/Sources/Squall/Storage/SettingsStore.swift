@@ -26,7 +26,7 @@ final class SettingsStore: ObservableObject {
     @Published var cursorStyle: String {
         didSet { defaults.set(cursorStyle, forKey: "cursorStyle") }
     }
-    /// 本地终端 shell（P0，对齐 ANCHOR execMac）
+    /// 本地终端 shell（P0，对齐参考实现 execMac）
     @Published var execMac: String {
         didSet { defaults.set(execMac, forKey: "execMac") }
     }
@@ -42,23 +42,23 @@ final class SettingsStore: ObservableObject {
     @Published var keepaliveCountMax: Int {
         didSet { defaults.set(keepaliveCountMax, forKey: "keepaliveCountMax") }
     }
-    /// 界面语言（P0；切换重启生效，对齐 ANCHOR）
+    /// 界面语言（P0；切换重启生效，对齐 参考实现）
     @Published var language: String {
         didSet { L10n.language = language }
     }
-    /// SFTP 初始显示隐藏文件（P1；对齐 ANCHOR showHiddenFilesOnSftpStart，默认开）
+    /// SFTP 初始显示隐藏文件（P1；对齐参考实现 showHiddenFilesOnSftpStart，默认开）
     @Published var sftpShowHidden: Bool {
         didSet { defaults.set(sftpShowHidden, forKey: "sftpShowHidden") }
     }
-    /// 拖放传输冲突行为：ask/overwrite/skip（P1；对齐 ANCHOR dragDropBehavior）
+    /// 拖放传输冲突行为：ask/overwrite/skip（P1；对齐参考实现 dragDropBehavior）
     @Published var dragDropBehavior: String {
         didSet { defaults.set(dragDropBehavior, forKey: "dragDropBehavior") }
     }
-    /// 外部编辑器路径（P1；对齐 ANCHOR defaultEditor）
+    /// 外部编辑器路径（P1；对齐参考实现 defaultEditor）
     @Published var externalEditor: String {
         didSet { defaults.set(externalEditor, forKey: "defaultEditor") }
     }
-    /// 全局代理开关（M5b；对齐 ANCHOR enableGlobalProxy）
+    /// 全局代理开关（M5b；对齐参考实现 enableGlobalProxy）
     @Published var enableGlobalProxy: Bool {
         didSet { defaults.set(enableGlobalProxy, forKey: "enableGlobalProxy") }
     }
@@ -70,15 +70,15 @@ final class SettingsStore: ObservableObject {
     @Published var autoReconnect: Bool {
         didSet { defaults.set(autoReconnect, forKey: "autoReconnect") }
     }
-    /// 本地面板起始目录（P1；对齐 ANCHOR startDirectoryLocal，空 = 用户主目录）
+    /// 本地面板起始目录（P1；对齐参考实现 startDirectoryLocal，空 = 用户主目录）
     @Published var startDirectoryLocal: String {
         didSet { defaults.set(startDirectoryLocal, forKey: "startDirectoryLocal") }
     }
-    /// 文件面板列显示（P1；对齐 ANCHOR filePropsEnabled，默认 name/size/modifyTime）
+    /// 文件面板列显示（P1；对齐参考实现 filePropsEnabled，默认 name/size/modifyTime）
     @Published var fileProps: [String] {
         didSet { defaults.set(fileProps, forKey: "filePropsEnabled") }
     }
-    /// 切到 SFTP 面板时自动刷新（P1；对齐 ANCHOR autoRefreshWhenSwitchToSftp，默认关）
+    /// 切到 SFTP 面板时自动刷新（P1；对齐参考实现 autoRefreshWhenSwitchToSftp，默认关）
     @Published var autoRefreshSftp: Bool {
         didSet { defaults.set(autoRefreshSftp, forKey: "autoRefreshWhenSwitchToSftp") }
     }

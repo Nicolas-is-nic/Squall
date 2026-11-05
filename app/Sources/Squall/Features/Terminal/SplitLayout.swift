@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - 分屏布局树（M5a：递归 split + 七种 ANCHOR 布局预设）
+// MARK: - 分屏布局树（M5a：递归 split + 七种参考布局预设）
 
 /// 布局树节点：叶子 = 窗格索引；分支 = 轴向 + 比例
 indirect enum SplitNode: Codable, Equatable {
@@ -50,7 +50,7 @@ enum SplitAxis: String, Codable {
 
 typealias Box = SplitNode
 
-/// 七种布局预设（对齐 ANCHOR 分屏预设）
+/// 七种布局预设（对齐参考实现 分屏预设）
 enum SplitPreset: String, CaseIterable, Identifiable {
     case single       // 单窗格
     case twoColumns   // 左右

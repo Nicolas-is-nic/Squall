@@ -2,8 +2,8 @@ import SwiftUI
 
 // MARK: - 通用控件（5.6 表单体系 / 5.7 按钮体系）
 
-/// 普通按钮（5.7 anchor-btn）：边框 line 透明底 文字 snow 12 圆角 5；hover 边框 fog
-struct AnchorButton: View {
+/// 普通按钮（5.7 btn）：边框 line 透明底 文字 snow 12 圆角 5；hover 边框 fog
+struct SquallButton: View {
     @Environment(\.palette) private var p
     let title: String
     var action: () -> Void
@@ -30,8 +30,8 @@ struct AnchorButton: View {
     }
 }
 
-/// 主按钮（5.7 anchor-btn pri）：amber 底，文字暗色（亮色主题白字）；hover 提亮
-struct AnchorPrimaryButton: View {
+/// 主按钮（5.7 btn pri）：amber 底，文字暗色（亮色主题白字）；hover 提亮
+struct SquallPrimaryButton: View {
     @Environment(\.palette) private var p
     let title: String
     var action: () -> Void
@@ -59,7 +59,7 @@ struct AnchorPrimaryButton: View {
 }
 
 /// 文字按钮（危险操作用：hover 变 alert）
-struct AnchorTextButton: View {
+struct SquallTextButton: View {
     @Environment(\.palette) private var p
     let title: String
     var danger = false
@@ -84,7 +84,7 @@ struct AnchorTextButton: View {
 }
 
 /// 表单输入框（5.6 fld 输入框）：ink0 底 line 边框 圆角 5；聚焦 wave（不发光）
-struct AnchorTextField: View {
+struct SquallTextField: View {
     @Environment(\.palette) private var p
     let placeholder: String
     @Binding var text: String
@@ -190,7 +190,7 @@ struct CollapseSection<Content: View>: View {
 }
 
 /// 下拉选择（5.6）：ink2 底 line 边框 圆角 5；选中项暗 #2a2216 文字 amber
-struct AnchorDropdown: View {
+struct SquallDropdown: View {
     @Environment(\.palette) private var p
     let options: [String]
     @Binding var selection: String
@@ -262,7 +262,7 @@ struct AnchorDropdown: View {
 }
 
 /// 开关（5.6 Switch）：轨道选中 amber / 未选 dot，把手白，约 28×16
-struct AnchorToggle: View {
+struct SquallToggle: View {
     @Environment(\.palette) private var p
     @Binding var isOn: Bool
 

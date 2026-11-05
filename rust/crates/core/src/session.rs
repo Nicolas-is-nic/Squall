@@ -49,14 +49,14 @@ pub struct SessionConfig {
     /// SSH 连接参数（kind=ssh 时必填）
     #[serde(default)]
     pub ssh: Option<crate::ssh::SshConfig>,
-    /// 连接就绪超时（毫秒），默认 50000（对齐 ANCHOR sshReadyTimeout）
-    /// 连接就绪超时（毫秒），默认 50000（对齐 ANCHOR sshReadyTimeout）
+    /// 连接就绪超时（毫秒），默认 50000（对齐参考实现 sshReadyTimeout）
+    /// 连接就绪超时（毫秒），默认 50000（对齐参考实现 sshReadyTimeout）
     #[serde(default = "default_ready_timeout")]
     pub ssh_ready_timeout: u64,
-    /// keepalive 间隔毫秒（对齐 ANCHOR keepaliveInterval）
+    /// keepalive 间隔毫秒（对齐参考实现 keepaliveInterval）
     #[serde(default = "default_keepalive_interval")]
     pub keepalive_interval_ms: u64,
-    /// keepalive 无应答上限（对齐 ANCHOR keepaliveCountMax）
+    /// keepalive 无应答上限（对齐参考实现 keepaliveCountMax）
     #[serde(default = "default_keepalive_max")]
     pub keepalive_count_max: u32,
 }

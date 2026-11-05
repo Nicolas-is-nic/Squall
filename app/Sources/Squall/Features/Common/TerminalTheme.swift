@@ -1,6 +1,6 @@
 import AppKit
 
-// MARK: - 终端主题（设计方案 3.2 节，取值来源 ANCHOR QN 常量，勿手改数值）
+// MARK: - 终端主题（设计方案 3.2 节，取值来源参考实现 QN 常量，勿手改数值）
 
 /// 终端 16 色 + 光标 + 选区配色，用于 SwiftTerm
 struct TerminalTheme {
@@ -17,7 +17,7 @@ struct TerminalTheme {
         ansi.indices.contains(index) ? ansi[index] : foreground
     }
 
-    /// 琥珀暗（UI 暗色时使用，ANCHOR 默认终端主题）
+    /// 琥珀暗（UI 暗色时使用，参考实现默认终端主题）
     static let amberDark = TerminalTheme(
         background: NSColor(hex: 0x0F141D),
         foreground: NSColor(hex: 0xDCE1F0),

@@ -100,7 +100,7 @@ enum ProxyJumpParser {
     }
 }
 
-/// 快速连接解析（对齐 ANCHOR parse-quick-connect 行为：host / user@host / host:port / user@host:port / ssh://…）
+/// 快速连接解析（对齐参考实现 parse-quick-connect 行为：host / user@host / host:port / user@host:port / ssh://…）
 enum QuickConnectParser {
     struct Target: Equatable {
         var host: String

@@ -23,7 +23,7 @@ struct FileEntry: Identifiable, Hashable {
 }
 
 enum FileEntrySort {
-    /// 目录优先、名称不区分大小写排序（对齐 ANCHOR 双栏默认排序）
+    /// 目录优先、名称不区分大小写排序（对齐参考实现 双栏默认排序）
     static func sort(_ entries: [FileEntry]) -> [FileEntry] {
         entries.sorted { a, b in
             if a.isDir != b.isDir { return a.isDir }

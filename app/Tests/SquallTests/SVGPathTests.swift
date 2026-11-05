@@ -3,7 +3,7 @@ import SwiftUI
 
 @testable import Squall
 
-/// SVG path 解析器测试（ANCHOR 图标数据基础）
+/// SVG path 解析器测试（参考实现 图标数据基础）
 final class SVGPathTests: XCTestCase {
     func test简单矩形() {
         // M0 0 H10 V10 H0 Z = 10x10 矩形
@@ -51,8 +51,8 @@ final class SVGPathTests: XCTestCase {
 
     func test全部图标路径可解析() {
         // 9 个 antd 图标逐个解析：非空且包围盒落在 viewBox 附近
-        for kind in AnchorIconKind.allCases {
-            let data = AnchorIconProvider.shared.data(for: kind)
+        for kind in SquallIconKind.allCases {
+            let data = SquallIconProvider.shared.data(for: kind)
             XCTAssertNotNil(data, "图标缺少数据: \(kind)")
             guard let data else { continue }
             for d in data.paths {
@@ -68,7 +68,7 @@ final class SVGPathTests: XCTestCase {
     }
 
     func test图标缩放后尺寸正确() {
-        let data = AnchorIconProvider.shared.data(for: .folderOpen)
+        let data = SquallIconProvider.shared.data(for: .folderOpen)
         XCTAssertNotNil(data)
         guard let data else { return }
         let path = data.path(in: 12)

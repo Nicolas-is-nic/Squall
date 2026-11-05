@@ -11,7 +11,7 @@ struct ConflictDialog: View {
     @State private var applyAll = false
 
     var body: some View {
-        AnchorModal(title: L10n.t("sftp.conflict.title"), width: 440, onDismiss: {
+        SquallModal(title: L10n.t("sftp.conflict.title"), width: 440, onDismiss: {
             queue.resolveCurrent(.skip, applyAll: applyAll)
         }) {
             VStack(alignment: .leading, spacing: 10) {
@@ -41,17 +41,17 @@ struct ConflictDialog: View {
                 let renamed = renameCandidate(request.name)
 
                 HStack(spacing: 10) {
-                    AnchorButton(title: L10n.t("sftp.conflict.skip")) {
+                    SquallButton(title: L10n.t("sftp.conflict.skip")) {
                         queue.resolveCurrent(.skip, applyAll: applyAll)
                     }
-                    AnchorButton(title: L10n.t("sftp.conflict.merge")) {
+                    SquallButton(title: L10n.t("sftp.conflict.merge")) {
                         queue.resolveCurrent(.merge, applyAll: applyAll)
                     }
-                    AnchorButton(title: L10n.t("sftp.conflict.rename") + " (\(renamed))") {
+                    SquallButton(title: L10n.t("sftp.conflict.rename") + " (\(renamed))") {
                         queue.resolveCurrent(.renameTo(renamedBase(request.name)), applyAll: applyAll)
                     }
                     Spacer()
-                    AnchorPrimaryButton(title: L10n.t("sftp.conflict.overwrite")) {
+                    SquallPrimaryButton(title: L10n.t("sftp.conflict.overwrite")) {
                         queue.resolveCurrent(.overwrite, applyAll: applyAll)
                     }
                 }
@@ -97,7 +97,7 @@ struct PermissionEditor: View {
     @State private var perm: UInt32 = 0
 
     var body: some View {
-        AnchorModal(title: L10n.t("sftp.perm") + " · " + entryName, width: 380,
+        SquallModal(title: L10n.t("sftp.perm") + " · " + entryName, width: 380,
                     onDismiss: onCancel) {
             VStack(alignment: .leading, spacing: 12) {
                 permGrid

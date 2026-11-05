@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - Tab 条（5.3 anchor-tabbar）
+// MARK: - Tab 条（5.3 tabbar）
 
 /// 高 40，ink1 底，下边框 1px line，横向 padding 10，元素间距 6。
 /// 布局：连接管理器钮 | tab 列表（横向滚动）| 新建钮 | 弹性空隙 | 昼夜切换。
@@ -40,14 +40,14 @@ struct TabbarView: View {
         }
     }
 
-    // MARK: 连接管理器按钮（5.3 anchor-mgr-btn）
+    // MARK: 连接管理器按钮（5.3 mgr-btn）
 
     @State private var mgrHover = false
 
     private var managerButton: some View {
         Button(action: onOpenManager) {
             HStack(spacing: 6) {
-                AnchorIcon(kind: .folderOpen, side: 12)
+                SquallIcon(kind: .folderOpen, side: 12)
                 Text(L10n.t("mgr.open"))
                     .font(.system(size: 12))
             }
@@ -88,7 +88,7 @@ struct TabbarView: View {
         .accessibilityElement(children: .contain)
     }
 
-    // MARK: 新建按钮（5.3 anchor-newtab：26×26 虚线边框，点击回 home 页）
+    // MARK: 新建按钮（5.3 newtab：26×26 虚线边框，点击回 home 页）
 
     @State private var newTabHover = false
 
@@ -119,7 +119,7 @@ struct TabbarView: View {
     private var sftpButton: some View {
         Button(action: onToggleSftp) {
             HStack(spacing: 6) {
-                AnchorIcon(kind: .folder, side: 12)
+                SquallIcon(kind: .folder, side: 12)
                 Text(L10n.t("sftp.toggle"))
                     .font(.system(size: 12))
             }
@@ -163,14 +163,14 @@ struct TabbarView: View {
         .accessibilityLabel(Text(L10n.t("tunnel.toggle")))
     }
 
-    // MARK: 昼夜切换（5.3 anchor-theme-btn：高 26 药丸；亮色显「黑夜」+月亮，暗色显「白天」+太阳）
+    // MARK: 昼夜切换（5.3 theme-btn：高 26 药丸；亮色显「黑夜」+月亮，暗色显「白天」+太阳）
 
     @State private var themeHover = false
 
     private var themeButton: some View {
         Button(action: { theme.toggle() }) {
             HStack(spacing: 6) {
-                AnchorIcon(kind: theme.kind == .light ? .moon : .sun, side: 12)
+                SquallIcon(kind: theme.kind == .light ? .moon : .sun, side: 12)
                 Text(theme.kind == .light ? L10n.t("theme.toLight") : L10n.t("theme.toDark"))
                     .font(.system(size: 12))
             }

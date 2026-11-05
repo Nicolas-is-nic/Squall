@@ -68,7 +68,7 @@ struct TerminalTabView: View {
 
                 // 右键菜单（5.8）：跟随点击位置
                 if let menu = contextMenu {
-                    AnchorContextMenuView(entries: menu.entries, onDismiss: { contextMenu = nil })
+                    SquallContextMenuView(entries: menu.entries, onDismiss: { contextMenu = nil })
                         .position(menu.point)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
@@ -97,7 +97,7 @@ struct TerminalTabView: View {
         // MARK: host key 确认模态（5.10）
         .overlay {
             if let prompt = hostKeyPrompt {
-                AnchorModal(title: L10n.t("ssh.hostkey.title"), width: 460, onDismiss: { hostKeyPrompt = nil }) {
+                SquallModal(title: L10n.t("ssh.hostkey.title"), width: 460, onDismiss: { hostKeyPrompt = nil }) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(prompt.knownKind == "changed"
                              ? L10n.t("ssh.hostkey.changed", prompt.host)
@@ -137,7 +137,7 @@ struct TerminalTabView: View {
         // MARK: 2FA 应答模态（5.10）
         .overlay {
             if let prompt = authPrompt {
-                AnchorModal(title: prompt.name.isEmpty ? L10n.t("ssh.authprompt.title") : prompt.name,
+                SquallModal(title: prompt.name.isEmpty ? L10n.t("ssh.authprompt.title") : prompt.name,
                             onDismiss: { authPrompt = nil }) {
                     VStack(alignment: .leading, spacing: 10) {
                         if !prompt.instruction.isEmpty {
@@ -147,12 +147,12 @@ struct TerminalTabView: View {
                         }
                         ForEach(Array(prompt.prompts.enumerated()), id: \.offset) { idx, item in
                             FormFieldRow(label: item.prompt) {
-                                AnchorTextField(placeholder: "", text: binding(idx), secure: !item.echo)
+                                SquallTextField(placeholder: "", text: binding(idx), secure: !item.echo)
                             }
                         }
                         HStack {
                             Spacer()
-                            AnchorPrimaryButton(title: L10n.t("ssh.connect")) {
+                            SquallPrimaryButton(title: L10n.t("ssh.connect")) {
                                 let final = prompt.prefillPassword && prompt.prompts.count == 1 && answers[0].isEmpty
                                     ? nil // 留空由 Rust 端预填逻辑处理
                                     : answers

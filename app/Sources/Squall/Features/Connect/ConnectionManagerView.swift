@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - 连接管理器弹窗（5.5 anchor-mgr）
+// MARK: - 连接管理器弹窗（5.5 mgr）
 //
 // 860×62vh 居中浮层：ink2 底 边框 line 圆角 8 大阴影；工具条 + 树/表单双栏 + 底栏。
 // 呈现方式：MainWindowView 顶层遮罩浮层（非系统 sheet），出现 0.12s scale 淡入。
@@ -157,7 +157,7 @@ struct ConnectionManagerView: View {
 
     /// 文件夹命名输入（居中模态 5.10：遮罩 + Esc/点遮罩关闭）
     private var folderInputPopover: some View {
-        AnchorModal(title: L10n.t("mgr.newFolder"), width: 320, onDismiss: { showFolderInput = false }) {
+        SquallModal(title: L10n.t("mgr.newFolder"), width: 320, onDismiss: { showFolderInput = false }) {
             VStack(alignment: .leading, spacing: 12) {
                 TextField("", text: $newFolderName)
                     .textFieldStyle(.plain)
@@ -449,7 +449,7 @@ struct ConnectionManagerView: View {
 struct ManagerToolButton: View {
     @Environment(\.palette) private var p
     let title: String
-    let icon: AnchorIconKind
+    let icon: SquallIconKind
     var action: () -> Void
 
     @State private var hover = false
@@ -457,7 +457,7 @@ struct ManagerToolButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                AnchorIcon(kind: icon, side: 11)
+                SquallIcon(kind: icon, side: 11)
                 Text(title)
                     .font(.system(size: 12))
             }
@@ -583,19 +583,19 @@ struct TreeRowView: View {
                 .rotationEffect(.degrees(expanded ? 90 : 0))
                 .animation(p.menuAnimation, value: expanded)
                 .frame(width: 12)
-            AnchorIcon(kind: .folder, side: 12)
+            SquallIcon(kind: .folder, side: 12)
                 .foregroundStyle(p.amber)
         case .host:
             Text(" ")
                 .font(.system(size: 9))
                 .frame(width: 12)
-            AnchorIcon(kind: .desktop, side: 12)
+            SquallIcon(kind: .desktop, side: 12)
                 .foregroundStyle(p.fog)
         case .sshConfig:
             Text(" ")
                 .font(.system(size: 9))
                 .frame(width: 12)
-            AnchorIcon(kind: .thunderbolt, side: 12)
+            SquallIcon(kind: .thunderbolt, side: 12)
                 .foregroundStyle(p.wave)
         }
     }

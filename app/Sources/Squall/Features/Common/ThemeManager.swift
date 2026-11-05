@@ -16,7 +16,7 @@ final class ThemeManager: ObservableObject {
 
     static let storageKey = "uiTheme"
 
-    /// 当前主题（首启默认亮色，与 ANCHOR 一致；之后记住上次选择）
+    /// 当前主题（首启默认亮色，与参考实现 一致；之后记住上次选择）
     @Published var kind: ThemeKind {
         didSet {
             guard oldValue != kind else { return }

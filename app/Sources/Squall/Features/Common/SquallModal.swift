@@ -5,7 +5,7 @@ import SwiftUI
 // 遮罩 rgba(5,8,13,0.45)；居中弹窗 ink2 边框 line 圆角 8 大阴影，宽 420（内容定）；
 // 结构：标题 15px 600 snow + 内容 + 按钮行；出现 0.18s scale 0.98；Esc/点遮罩关闭。
 
-struct AnchorModal<Content: View>: View {
+struct SquallModal<Content: View>: View {
     @Environment(\.palette) private var p
     let title: String
     var width: CGFloat = 420
@@ -63,15 +63,15 @@ struct ModalButtonRow: View {
     var body: some View {
         HStack(spacing: 10) {
             if !extraTitle.isEmpty {
-                AnchorButton(title: extraTitle) { onExtra?() }
+                SquallButton(title: extraTitle) { onExtra?() }
             }
             Spacer()
-            AnchorButton(title: cancelTitle) { onCancel() }
+            SquallButton(title: cancelTitle) { onCancel() }
             if !confirmTitle.isEmpty, onConfirm != nil {
                 if confirmDanger {
                     DangerButton(title: confirmTitle) { onConfirm?() }
                 } else {
-                    AnchorPrimaryButton(title: confirmTitle) { onConfirm?() }
+                    SquallPrimaryButton(title: confirmTitle) { onConfirm?() }
                 }
             }
         }

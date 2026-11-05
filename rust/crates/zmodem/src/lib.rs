@@ -1,4 +1,4 @@
-//! squall-zmodem：ZMODEM 协议状态机（移植自 ANCHOR 内嵌 npm zmodem2，逐逻辑对齐）。
+//! squall-zmodem：ZMODEM 协议状态机（移植自参考实现内嵌 npm zmodem2，逐逻辑对齐）。
 //!
 //! 提供 Sender（sz 角色：向远端 rz 发文件）与 Receiver（rz 角色：接收远端 sz 文件），
 //! 帧编解码（ZHEX/ZBIN/ZBIN32）、CRC16/CRC32、ZDLE 转义与子包状态机。

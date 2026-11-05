@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - 自绘右键菜单（5.8 anchor-ctx）
+// MARK: - 自绘右键菜单（5.8 ctx）
 //
 // ink2 边框 line 圆角 7 padding 5 最小宽 150；条目 12.5px hover 底 ink1 文字 amber，
 // 危险条目 hover alert；副文字（快捷键）fog 10；分隔线 line；cap 栏目标注字距 1。
@@ -12,7 +12,7 @@ enum ContextMenuEntry {
     case separator
 }
 
-struct AnchorContextMenuView: View {
+struct SquallContextMenuView: View {
     @Environment(\.palette) private var p
     let entries: [ContextMenuEntry]
     let onDismiss: () -> Void

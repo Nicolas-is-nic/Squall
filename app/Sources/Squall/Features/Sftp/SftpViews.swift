@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 // MARK: - SFTP 双栏面板（M2：列表/导航/隐藏开关/增删改/重命名/权限/拖拽互传）
 
-/// 双栏文件管理器：左本地右远程（对齐 ANCHOR 双栏；视觉走 DesignTokens）
+/// 双栏文件管理器：左本地右远程（对齐参考实现 双栏；视觉走 DesignTokens）
 struct SftpPanelView: View {
     @Environment(\.palette) private var p
     @ObservedObject var store: SftpStore
@@ -539,7 +539,7 @@ final class LocalPaneModel: ObservableObject {
     }
 }
 
-// MARK: - 重命名 / 新建文件夹输入弹层（复用 AnchorModal）
+// MARK: - 重命名 / 新建文件夹输入弹层（复用 SquallModal）
 
 struct RenameSheet: View {
     let target: SftpPanelView.RenameTarget
@@ -556,9 +556,9 @@ struct RenameSheet: View {
     }
 
     var body: some View {
-        AnchorModal(title: L10n.t("sftp.rename"), width: 360, onDismiss: onCancel) {
+        SquallModal(title: L10n.t("sftp.rename"), width: 360, onDismiss: onCancel) {
             VStack(spacing: 12) {
-                AnchorTextField(placeholder: L10n.t("sftp.renamePlaceholder"), text: $name)
+                SquallTextField(placeholder: L10n.t("sftp.renamePlaceholder"), text: $name)
                 ModalButtonRow(
                     cancelTitle: L10n.t("common.cancel"),
                     onCancel: onCancel,
@@ -576,9 +576,9 @@ struct NewFolderSheet: View {
     @State private var name = ""
 
     var body: some View {
-        AnchorModal(title: L10n.t("sftp.newFolder"), width: 360, onDismiss: onCancel) {
+        SquallModal(title: L10n.t("sftp.newFolder"), width: 360, onDismiss: onCancel) {
             VStack(spacing: 12) {
-                AnchorTextField(placeholder: L10n.t("sftp.folderName"), text: $name)
+                SquallTextField(placeholder: L10n.t("sftp.folderName"), text: $name)
                 ModalButtonRow(
                     cancelTitle: L10n.t("common.cancel"),
                     onCancel: onCancel,

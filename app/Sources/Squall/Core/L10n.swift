@@ -30,6 +30,11 @@ enum L10n {
         String(format: t(key), arg)
     }
 
+    /// 测试辅助：指定语言的全部键（生产代码勿调用）
+    static func allKeys(language: String) -> [String] {
+        Array(table[language]?.keys ?? Dictionary<String, String>().keys)
+    }
+
     private static let zh: [String: String] = [
         "app.title": "Squall",
         "terminal.newLocal": "新建本地会话",
@@ -86,8 +91,8 @@ enum L10n {
         "common.save": "保存",
         "common.delete": "删除",
         "quickconnect.title": "快速连接",
-        "anchor.brand": "ANCHOR",
-        "anchor.brandSub": "锚点终端",
+        "app.brand": "Squall",
+        "app.brandSub": "疾风终端",
         "mgr.open": "连接管理器",
         "theme.toLight": "黑夜",
         "theme.toDark": "白天",
@@ -346,8 +351,8 @@ enum L10n {
         "common.save": "Save",
         "common.delete": "Delete",
         "quickconnect.title": "Quick Connect",
-        "anchor.brand": "ANCHOR",
-        "anchor.brandSub": "Anchor Terminal",
+        "app.brand": "Squall",
+        "app.brandSub": "Squall Terminal",
         "mgr.open": "Connection Manager",
         "theme.toLight": "Night",
         "theme.toDark": "Day",

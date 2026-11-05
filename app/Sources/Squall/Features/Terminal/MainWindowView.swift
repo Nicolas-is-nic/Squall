@@ -37,7 +37,7 @@ struct MainWindowView: View {
                         onOpenManager: { showManager = true },
                         onNewTab: {
                             // 新建钮：回 home 页（5.3）；清空全部会话才无 tab，
-                            // ANCHOR 行为是聚焦 home 语义，这里关闭选中会话的入口在 tab 上
+                            // 参考实现行为是聚焦 home 语义，这里关闭选中会话的入口在 tab 上
                             store.selectedTabID = nil
                         },
                         sftpAvailable: currentSshSession != nil,
@@ -296,7 +296,7 @@ struct MainWindowView: View {
             }
         } label: {
             HStack(spacing: 4) {
-                AnchorIcon(kind: .folderOpen, side: 10)
+                SquallIcon(kind: .folderOpen, side: 10)
                 Text(L10n.t("split.toggle"))
                     .font(.system(size: 11))
             }
@@ -447,7 +447,7 @@ struct ManagerOverlay: View {
         .overlay {
             // 删除二次确认（全窗口遮罩；书签 / 含连接的文件夹）
             if let req = confirmDelete {
-                AnchorModal(title: L10n.t("mgr.delete.confirm"), width: 420, onDismiss: { confirmDelete = nil }) {
+                SquallModal(title: L10n.t("mgr.delete.confirm"), width: 420, onDismiss: { confirmDelete = nil }) {
                     VStack(alignment: .leading, spacing: 12) {
                         switch req {
                         case .bookmark(let b):

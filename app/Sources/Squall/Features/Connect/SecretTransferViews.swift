@@ -17,16 +17,16 @@ struct ExportSheet: View {
     @State private var mismatch = false
 
     var body: some View {
-        AnchorModal(title: L10n.t("secret.export.title"), width: 380, onDismiss: onDone) {
+        SquallModal(title: L10n.t("secret.export.title"), width: 380, onDismiss: onDone) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(L10n.t("secret.export.hint"))
                     .font(.system(size: 12))
                     .foregroundStyle(p.fog)
                 FormFieldRow(label: L10n.t("secret.passphrase")) {
-                    AnchorTextField(placeholder: "", text: $pass1, secure: true)
+                    SquallTextField(placeholder: "", text: $pass1, secure: true)
                 }
                 FormFieldRow(label: L10n.t("secret.passphrase2")) {
-                    AnchorTextField(placeholder: "", text: $pass2, secure: true)
+                    SquallTextField(placeholder: "", text: $pass2, secure: true)
                 }
                 if mismatch {
                     Text(L10n.t("secret.passMismatch"))
@@ -113,7 +113,7 @@ struct ImportSheet: View {
     @State private var errorText: String?
 
     var body: some View {
-        AnchorModal(title: L10n.t("secret.import.title"), width: 380, onDismiss: onDone) {
+        SquallModal(title: L10n.t("secret.import.title"), width: 380, onDismiss: onDone) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(L10n.t("secret.import.hint"))
                     .font(.system(size: 12))
@@ -145,7 +145,7 @@ struct ImportSheet: View {
                 }
                 // 第二步：口令（选完文件才可用）
                 FormFieldRow(label: L10n.t("secret.passphrase")) {
-                    AnchorTextField(placeholder: "", text: $pass, secure: true)
+                    SquallTextField(placeholder: "", text: $pass, secure: true)
                         .disabled(fileURL == nil)
                         .onSubmit { runImport() }
                 }

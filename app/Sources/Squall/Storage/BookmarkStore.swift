@@ -18,7 +18,7 @@ struct Bookmark: Codable, Identifiable, Equatable, FetchableRecord, MutablePersi
     var hops: String?
     /// 连接代理（"socks5://host:port" / "http://host:port"；空=直连）
     var proxy: String?
-    /// 书签级保活秒数（nil/0=跟随全局设置；对齐 ANCHOR keepaliveInterval）
+    /// 书签级保活秒数（nil/0=跟随全局设置；对齐参考实现 keepaliveInterval）
     var keepaliveInterval: Int?
     var createdAt: Date = Date()
 
