@@ -18,6 +18,9 @@ struct TerminalTabView: View {
     /// M5b 工具入口（命令面板 / 批量输入由主窗口承载浮层）
     var onOpenQuickCommands: (() -> Void)?
     var onOpenBroadcast: (() -> Void)?
+    /// 主窗口浮层（设置抽屉/管理器/隧道/快速命令/广播）是否打开：
+    /// 打开时终端 NSView 让出 AppKit 命中，浮层区域点击不再被终端吃掉
+    var floatingLayerActive = false
 
     @State private var showSearch = false
     @State private var searchTerm = ""
@@ -55,7 +58,11 @@ struct TerminalTabView: View {
                     session: session,
                     onRightClick: { screenPoint in
                         showContextMenu(at: screenPoint, in: geo)
-                    }
+                    },
+                    // 终端内的模态/搜索/右键菜单与主窗口浮层一样需要终端让出命中
+                    overlayHitTestGate: floatingLayerActive
+                                 || hostKeyPrompt != nil || authPrompt != nil
+                                 || showSearch || contextMenu != nil
                 )
                 .id(session.id)
 

@@ -51,24 +51,28 @@ struct SftpPanelView: View {
                     onDelete: { entry in local.remove(entry) },
                     onPerms: { entry in permTarget = PermTarget(side: .local, entry: entry) },
                     onTransfer: { entry in
-                        Task { await store.upload(local: entry, from: local.path) }
+                        Task {
+                            // 批作用域开始/结束：清「全部应用」决策残留（曾全 app 永久残留致冲突弹窗静默）
+                            store.transfers.endBatch()
+                            await store.upload(local: entry, from: local.path)
+                            store.transfers.endBatch()
+                        }
                     },
                     dragSide: .local,
                     onDropEntries: { payloads in
-                        // 拖到本地面板 = 从远端下载
-                        for payload in payloads where payload.side == .remote {
-                            let remotePath = payload.panePath == "/"
-                                ? "/" + payload.name
-                                : payload.panePath + "/" + payload.name
-                            let entry = FileEntry(name: payload.name, isDir: payload.isDir,
-                                                  isSymlink: false, size: 0, permissions: 0, mtime: 0)
-                            Task {
+                        // 拖到本地面板 = 从远端下载（单 Task 串行派发：多文件共享同一批作用域，逐个冲突确认）
+                        Task {
+                            store.transfers.endBatch()
+                            for payload in payloads where payload.side == .remote {
+                                let remotePath = payload.panePath == "/"
+                                    ? "/" + payload.name
+                                    : payload.panePath + "/" + payload.name
                                 await store.downloadByPath(remotePath: remotePath, isDir: payload.isDir,
                                                            name: payload.name, to: local.path) {
                                     local.reload()
                                 }
                             }
-                            _ = entry
+                            store.transfers.endBatch()
                         }
                     },
                     showSizeColumn: SettingsStore.shared.fileProps.contains("size"),
@@ -95,17 +99,21 @@ struct SftpPanelView: View {
                     onPerms: { entry in permTarget = PermTarget(side: .remote, entry: entry) },
                     onTransfer: { entry in
                         Task {
+                            // 批作用域开始/结束：清「全部应用」决策残留（曾全 app 永久残留致冲突弹窗静默）
+                            store.transfers.endBatch()
                             await store.download(remote: entry, to: local.path) {
                                 local.reload()
                             }
+                            store.transfers.endBatch()
                         }
                     },
                     dragSide: .remote,
                     onDropEntries: { payloads in
-                        // 拖到远程面板 = 上传（本地面板条目或 Finder 文件）
-                        for payload in payloads where payload.side == .local {
-                            let localFull = (payload.panePath as NSString).appendingPathComponent(payload.name)
-                            Task {
+                        // 拖到远程面板 = 上传（本地面板条目或 Finder 文件；单 Task 串行派发共享批作用域）
+                        Task {
+                            store.transfers.endBatch()
+                            for payload in payloads where payload.side == .local {
+                                let localFull = (payload.panePath as NSString).appendingPathComponent(payload.name)
                                 if payload.isDir {
                                     await store.uploadDirByPath(localPath: localFull,
                                                                 remotePath: SftpPath.join(store.path, payload.name))
@@ -113,8 +121,9 @@ struct SftpPanelView: View {
                                     await store.uploadFileByPath(localPath: localFull,
                                                                  remotePath: SftpPath.join(store.path, payload.name))
                                 }
-                                await store.reload()
                             }
+                            await store.reload()
+                            store.transfers.endBatch()
                         }
                     },
                     showSizeColumn: SettingsStore.shared.fileProps.contains("size"),
@@ -268,13 +277,17 @@ struct FilePaneView: View {
                                                           typeIdentifier: DragPayload.typeId)
                                 }
                                 .onTapGesture { selected = entry }
-                                .onTapGesture(count: 2) {
-                                    if entry.isDir {
-                                        onOpen(entry.fullPath(under: path))
-                                    } else {
-                                        onTransfer(entry)
+                                .simultaneousGesture(
+                                    // 双击：开目录/传输文件（对齐 TreeRowView 已验收模式，
+                                    // onTapGesture(count:2) 挂外层会被单击手势吞掉）
+                                    TapGesture(count: 2).onEnded {
+                                        if entry.isDir {
+                                            onOpen(entry.fullPath(under: path))
+                                        } else {
+                                            onTransfer(entry)
+                                        }
                                     }
-                                }
+                                )
                                 .contextMenu {
                                     contextItems(entry)
                                 }

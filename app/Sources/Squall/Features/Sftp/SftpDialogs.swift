@@ -30,13 +30,14 @@ struct ConflictDialog: View {
                                value: FileFormat.size(request.destSize))
                 }
 
-                Toggle(isOn: $applyAll) {
+                HStack(spacing: 8) {
+                    // 自绘开关（原生 .switch 与 App 风格不符）
+                    SquallToggle(isOn: $applyAll)
                     Text(L10n.t("sftp.conflict.applyAll"))
                         .font(.system(size: 12))
                         .foregroundStyle(p.fog)
+                    Spacer()
                 }
-                .toggleStyle(.switch)
-                .tint(p.amber)
 
                 let renamed = renameCandidate(request.name)
 
@@ -47,7 +48,8 @@ struct ConflictDialog: View {
                     SquallButton(title: L10n.t("sftp.conflict.merge")) {
                         queue.resolveCurrent(.merge, applyAll: applyAll)
                     }
-                    SquallButton(title: L10n.t("sftp.conflict.rename") + " (\(renamed))") {
+                    // 按钮只留短标题（候选名过长会把按钮撑成两行），新名提示放按钮行下方
+                    SquallButton(title: L10n.t("sftp.conflict.rename")) {
                         queue.resolveCurrent(.renameTo(renamedBase(request.name)), applyAll: applyAll)
                     }
                     Spacer()
@@ -55,6 +57,9 @@ struct ConflictDialog: View {
                         queue.resolveCurrent(.overwrite, applyAll: applyAll)
                     }
                 }
+                Text(L10n.t("sftp.conflict.renameHint", renamed))
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.fog)
             }
         }
     }

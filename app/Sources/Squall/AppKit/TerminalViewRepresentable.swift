@@ -4,12 +4,21 @@ import SwiftTerm
 
 // MARK: - Squall 终端视图（右键捕获子类）
 
-/// 拦截右键弹自绘菜单（5.8）；不调 super 避免系统菜单
 final class SquallTerminalView: TerminalView {
     var onRightClick: ((NSPoint) -> Void)?
+    /// 浮层命中门：设置抽屉/管理器/模态等 SwiftUI 浮层打开时置 true，
+    /// hitTest 让出（NSView 子视图在 AppKit hitTest 中先于 overlay 命中，
+    /// 渲染 z 序与命中序不一致——曾致连接态下抽屉按钮悬停变色但点击无反应，
+    /// 按住拖动还会拖移窗口 + 终端文字被拖选）
+    var overlayHitTestGate = false
 
     override func rightMouseDown(with event: NSEvent) {
         onRightClick?(NSEvent.mouseLocation)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if overlayHitTestGate { return nil }
+        return super.hitTest(point)
     }
 }
 
@@ -20,6 +29,8 @@ final class SquallTerminalView: TerminalView {
 struct TerminalViewRepresentable: NSViewRepresentable {
     let session: TerminalSession
     var onRightClick: ((NSPoint) -> Void)?
+    /// 浮层命中门（见 SquallTerminalView.overlayHitTestGate 注释）
+    var overlayHitTestGate = false
 
     func makeNSView(context: Context) -> SquallTerminalView {
         let view = SquallTerminalView(frame: .zero)
@@ -28,7 +39,7 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         // 终端配色：按当前 UI 主题应用（3.2；UI 暗 → 琥珀暗，UI 亮 → 纸白）
         Self.applyTerminalTheme(to: view)
         view.onRightClick = onRightClick
-
+        view.overlayHitTestGate = overlayHitTestGate
         // 输出流：Rust → actor → SwiftTerm 喂入（订阅即冲积压）
         let session = self.session
         let streamTask = Task { @MainActor [weak view] in
@@ -49,15 +60,14 @@ struct TerminalViewRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: SquallTerminalView, context: Context) {
-        // 主题/字号变化经父视图重建抵达（幂等重配；方案 8 章联动）
         Self.applyTerminalTheme(to: nsView)
         let size = SettingsStore.shared.fontSize
         if abs(nsView.font.pointSize - size) > 0.5 {
             nsView.font = Self.terminalFont(size: size)
         }
         nsView.onRightClick = onRightClick
+        nsView.overlayHitTestGate = overlayHitTestGate
     }
-
     /// 终端字体：Maple Mono（3.4，默认 16，设置可调 12~24）；缺失回退系统等宽
     static func terminalFont(size: CGFloat) -> NSFont {
         NSFont(name: "Maple Mono", size: size)

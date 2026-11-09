@@ -186,18 +186,29 @@ struct ConnectionManagerView: View {
     // MARK: 树区 mg-tree：ink0 底 边框 line 圆角 6 margin 10 padding 8
 
     private var treeColumn: some View {
-        ScrollView {
-            VStack(spacing: 1) {
-                ForEach(topLevelNodes) { node in
-                    nodeRow(node, depth: 0)
-                }
-                // SSH Config 只读分组（5.6：独立分组 点击即连）
-                if !sshConfigEntries.isEmpty {
-                    sshConfigSection
+        Group {
+            if bookmarks.bookmarks.isEmpty && sshConfigEntries.isEmpty {
+                // 真空态：无书签也无 ssh config，给引导（空描边盒意义不明）
+                emptyState(text: L10n.t("mgr.empty"))
+            } else if topLevelNodes.isEmpty {
+                // 搜索无匹配：与真空态区分，别误导用户新建
+                emptyState(text: L10n.t("mgr.search.noMatch"))
+            } else {
+                ScrollView {
+                    VStack(spacing: 1) {
+                        ForEach(topLevelNodes) { node in
+                            nodeRow(node, depth: 0)
+                        }
+                        // SSH Config 只读分组（5.6：独立分组 点击即连）
+                        if !sshConfigEntries.isEmpty {
+                            sshConfigSection
+                        }
+                    }
+                    .padding(8)
                 }
             }
-            .padding(8)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 6)
                 .fill(p.ink0)
@@ -210,14 +221,28 @@ struct ConnectionManagerView: View {
         .padding(.vertical, 10)
     }
 
+    /// 树区空态：图标 + 引导文案（复用树盒描边样式，居中呈现）
+    private func emptyState(text: String) -> some View {
+        VStack(spacing: 10) {
+            SquallIcon(kind: .folderOpen, side: 28)
+                .foregroundStyle(p.fog)
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundStyle(p.fog)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     // MARK: 底栏 mg-foot：上边框 line；右侧「双击连接」提示
 
     private var footer: some View {
         HStack {
-            Spacer()
-            Text(L10n.t("mgr.foot.tip"))
-                .font(.system(size: 12))
-                .foregroundStyle(p.fog)
+            // 空态下「双击连接」提示无意义，隐藏（行高由 padding 保持不变）
+            if !(bookmarks.bookmarks.isEmpty && sshConfigEntries.isEmpty) {
+                Text(L10n.t("mgr.foot.tip"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.fog)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

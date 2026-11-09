@@ -14,6 +14,7 @@ struct SquallButton: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12))
+                .lineLimit(1)
                 .foregroundStyle(p.snow)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 6)
@@ -42,6 +43,7 @@ struct SquallPrimaryButton: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
                 .foregroundStyle(p.priText)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 6)
@@ -94,13 +96,22 @@ struct SquallTextField: View {
     @FocusState private var keyFocused: Bool
 
     var body: some View {
-        Group {
-            if secure {
-                SecureField(placeholder, text: $text)
-                    .textFieldStyle(.plain)
-            } else {
-                TextField(placeholder, text: $text)
-                    .textFieldStyle(.plain)
+        ZStack(alignment: .leading) {
+            // 自绘占位符：系统默认灰色在深浅主题下都过暗（「点了没反应」同类的可见性问题）
+            if text.isEmpty {
+                Text(placeholder)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(p.fog)
+                    .allowsHitTesting(false)
+            }
+            Group {
+                if secure {
+                    SecureField("", text: $text)
+                        .textFieldStyle(.plain)
+                } else {
+                    TextField("", text: $text)
+                        .textFieldStyle(.plain)
+                }
             }
         }
         .font(.system(size: 12.5))
@@ -124,6 +135,10 @@ struct SquallTextField: View {
 struct FormFieldRow<Content: View>: View {
     @Environment(\.palette) private var p
     let label: String
+    /// 标签列宽（默认 58；设置抽屉等长标签场景传更宽值）
+    var labelWidth: CGFloat = 58
+    /// 标签对齐（默认右对齐；设置抽屉左对齐更自然）
+    var labelAlignment: HorizontalAlignment = .trailing
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -131,7 +146,8 @@ struct FormFieldRow<Content: View>: View {
             Text(label)
                 .font(.system(size: 12))
                 .foregroundStyle(p.fog)
-                .frame(width: 58, alignment: .trailing)
+                .frame(width: labelWidth,
+                       alignment: Alignment(horizontal: labelAlignment, vertical: .center))
             content()
         }
     }

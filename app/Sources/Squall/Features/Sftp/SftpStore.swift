@@ -220,6 +220,39 @@ final class SftpStore: ObservableObject {
         }
     }
 
+
+    // MARK: - 冲突重命名候选
+
+    /// 远端空闲候选名：preferred（形如 name-1.ext）被占则递增 -2、-3 直至空闲
+    private func uniqueRemoteName(preferred: String, dir: String) async -> String {
+        var candidate = preferred
+        var n = 1
+        while await stat(path: SftpPath.join(dir, candidate)) != nil {
+            n += 1
+            candidate = bumpedName(preferred, n)
+        }
+        return candidate
+    }
+
+    /// 本地空闲候选名（同上规则）
+    private func uniqueLocalName(preferred: String, dir: String) -> String {
+        var candidate = preferred
+        var n = 1
+        while LocalFileStore.exists((dir as NSString).appendingPathComponent(candidate)) {
+            n += 1
+            candidate = bumpedName(preferred, n)
+        }
+        return candidate
+    }
+
+    /// 把「-1」尾缀换成「-n」（无尾缀则直接接序号）
+    private func bumpedName(_ preferred: String, _ n: Int) -> String {
+        let ns = preferred as NSString
+        let ext = ns.pathExtension
+        var stem = ns.deletingPathExtension
+        if stem.hasSuffix("-1") { stem = String(stem.dropLast(2)) }
+        return ext.isEmpty ? "\(stem)-\(n)" : "\(stem)-\(n).\(ext)"
+    }
     // MARK: - 传输派发
 
     /// 拖拽路径版：按本地绝对路径上传
@@ -238,7 +271,10 @@ final class SftpStore: ObservableObject {
                 return
             case .overwrite: break
             case .renameTo(let alt):
-                await transfers.enqueue(.upload, localPath: localPath, remotePath: alt,
+                // alt 是裸文件名：拼回远端原目录，且候选名被占时递增 -2、-3 直至空闲
+                let dir = (remotePath as NSString).deletingLastPathComponent
+                let unique = await uniqueRemoteName(preferred: alt, dir: dir)
+                await transfers.enqueue(.upload, localPath: localPath, remotePath: SftpPath.join(dir, unique),
                                         total: size, offset: 0, session: session)
                 return
             }
@@ -296,7 +332,10 @@ final class SftpStore: ObservableObject {
             case .overwrite:
                 break
             case .renameTo(let alt):
-                await transfers.enqueue(.upload, localPath: localPath, remotePath: alt,
+                // alt 是裸文件名：拼回远端原目录，且候选名被占时递增 -2、-3 直至空闲
+                let dir = (remotePath as NSString).deletingLastPathComponent
+                let unique = await uniqueRemoteName(preferred: alt, dir: dir)
+                await transfers.enqueue(.upload, localPath: localPath, remotePath: SftpPath.join(dir, unique),
                                         total: size, offset: 0, session: session)
                 return
             }
@@ -350,8 +389,11 @@ final class SftpStore: ObservableObject {
             case .overwrite:
                 break
             case .renameTo(let alt):
-                await transfers.enqueue(.download, localPath: alt, remotePath: remotePath,
-                                        total: size, offset: 0, session: session)
+                // alt 是裸文件名：拼回本地原目录，且候选名被占时递增 -2、-3 直至空闲
+                let dir = (localPath as NSString).deletingLastPathComponent
+                let unique = uniqueLocalName(preferred: alt, dir: dir)
+                await transfers.enqueue(.download, localPath: (dir as NSString).appendingPathComponent(unique),
+                                        remotePath: remotePath, total: size, offset: 0, session: session)
                 return
             }
         }

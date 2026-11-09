@@ -293,7 +293,9 @@ struct MainWindowView: View {
                             reconnectConfig: item.reconnectConfig,
                             focused: paneIdx == item.focusedPane,
                             onOpenQuickCommands: { showQuickCommands = true },
-                            onOpenBroadcast: { showBroadcast = true }
+                            onOpenBroadcast: { showBroadcast = true },
+                            floatingLayerActive: showSettings || showManager || showTunnels
+                                || showQuickCommands || showBroadcast
                         )
                         .id(session.id)
                     }

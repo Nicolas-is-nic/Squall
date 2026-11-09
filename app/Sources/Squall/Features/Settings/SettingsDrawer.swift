@@ -51,15 +51,20 @@ struct SettingsDrawer: View {
 
     // MARK: SFTP 与传输字段（M2b：附录 A P1 键收口）
 
+
+    /// 抽屉字段行：标签列 120（58 装不下「Keepalive 间隔」「本地面板起始目录」等中英长标签，会折行 2~3 行）
+    private func drawerField(_ label: String, @ViewBuilder content: @escaping () -> some View) -> some View {
+        FormFieldRow(label: label, labelWidth: 120, labelAlignment: .leading, content: content)
+    }
     @State private var editorText = ""
     @State private var startDirText = ""
 
     private var sftpFields: some View {
-        VStack(spacing: 8) {
-            FormFieldRow(label: L10n.t("settings.showHidden")) {
+        VStack(alignment: .leading, spacing: 8) {
+            drawerField(L10n.t("settings.showHidden")) {
                 SquallToggle(isOn: $settings.sftpShowHidden)
             }
-            FormFieldRow(label: L10n.t("settings.dragDrop")) {
+            drawerField(L10n.t("settings.dragDrop")) {
                 SquallDropdown(
                     options: [L10n.t("settings.dragDrop.ask"), L10n.t("settings.dragDrop.overwrite"), L10n.t("settings.dragDrop.skip")],
                     selection: Binding(
@@ -78,16 +83,16 @@ struct SettingsDrawer: View {
                     )
                 )
             }
-            FormFieldRow(label: L10n.t("settings.externalEditor")) {
+            drawerField(L10n.t("settings.externalEditor")) {
                 SquallTextField(placeholder: "/usr/local/bin/vim", text: $editorText)
             }
-            FormFieldRow(label: L10n.t("settings.startDir")) {
+            drawerField(L10n.t("settings.startDir")) {
                 SquallTextField(placeholder: L10n.t("settings.startDirHint"), text: $startDirText)
             }
-            FormFieldRow(label: L10n.t("settings.autoRefresh")) {
+            drawerField(L10n.t("settings.autoRefresh")) {
                 SquallToggle(isOn: $settings.autoRefreshSftp)
             }
-            FormFieldRow(label: L10n.t("settings.colSize")) {
+            drawerField(L10n.t("settings.colSize")) {
                 SquallToggle(isOn: Binding(
                     get: { settings.fileProps.contains("size") },
                     set: { on in
@@ -97,7 +102,7 @@ struct SettingsDrawer: View {
                     }
                 ))
             }
-            FormFieldRow(label: L10n.t("settings.colDate")) {
+            drawerField(L10n.t("settings.colDate")) {
                 SquallToggle(isOn: Binding(
                     get: { settings.fileProps.contains("modifyTime") },
                     set: { on in
@@ -121,14 +126,14 @@ struct SettingsDrawer: View {
     @State private var proxyText = ""
 
     private var proxyFields: some View {
-        VStack(spacing: 8) {
-            FormFieldRow(label: L10n.t("settings.globalProxy")) {
+        VStack(alignment: .leading, spacing: 8) {
+            drawerField(L10n.t("settings.globalProxy")) {
                 SquallToggle(isOn: $settings.enableGlobalProxy)
             }
-            FormFieldRow(label: L10n.t("settings.defaultProxy")) {
+            drawerField(L10n.t("settings.defaultProxy")) {
                 SquallTextField(placeholder: "socks5://127.0.0.1:1080", text: $proxyText)
             }
-            FormFieldRow(label: L10n.t("settings.autoReconnect")) {
+            drawerField(L10n.t("settings.autoReconnect")) {
                 SquallToggle(isOn: $settings.autoReconnect)
             }
         }
@@ -178,17 +183,17 @@ struct SettingsDrawer: View {
     @ViewBuilder
     private var terminalFields: some View {
         // 字号：fld 行 + 数值输入（12~24 约束，应用即改终端字体）
-        FormFieldRow(label: L10n.t("settings.fontSize")) {
+        drawerField(L10n.t("settings.fontSize")) {
             NumberFieldRow(value: Int(settings.fontSize), range: 12...24) {
                 settings.fontSize = Double($0)
             }
         }
-        FormFieldRow(label: L10n.t("settings.scrollback")) {
+        drawerField(L10n.t("settings.scrollback")) {
             NumberFieldRow(value: settings.scrollback, range: 100...100_000, step: 100) {
                 settings.scrollback = $0
             }
         }
-        FormFieldRow(label: L10n.t("settings.cursorStyle")) {
+        drawerField(L10n.t("settings.cursorStyle")) {
             SquallDropdown(
                 options: [L10n.t("settings.cursor.block"), L10n.t("settings.cursor.bar"), L10n.t("settings.cursor.underline")],
                 selection: Binding(
@@ -196,13 +201,13 @@ struct SettingsDrawer: View {
                     set: { settings.cursorStyle = cursorStyleKey($0) }
                 ))
         }
-        FormFieldRow(label: L10n.t("settings.cursorBlink")) {
+        drawerField(L10n.t("settings.cursorBlink")) {
             HStack {
                 SquallToggle(isOn: $settings.cursorBlink)
                 Spacer()
             }
         }
-        FormFieldRow(label: L10n.t("settings.terminalType")) {
+        drawerField(L10n.t("settings.terminalType")) {
             SquallTextField(placeholder: "xterm-256color", text: $settings.terminalType)
         }
     }
@@ -211,17 +216,17 @@ struct SettingsDrawer: View {
 
     @ViewBuilder
     private var connectionFields: some View {
-        FormFieldRow(label: L10n.t("settings.readyTimeout")) {
+        drawerField(L10n.t("settings.readyTimeout")) {
             NumberFieldRow(value: Int(settings.sshReadyTimeout), range: 1000...600_000, step: 1000, suffix: "ms") {
                 settings.sshReadyTimeout = Double($0)
             }
         }
-        FormFieldRow(label: L10n.t("settings.keepaliveInterval")) {
+        drawerField(L10n.t("settings.keepaliveInterval")) {
             NumberFieldRow(value: Int(settings.keepaliveInterval), range: 0...600_000, step: 1000, suffix: "ms") {
                 settings.keepaliveInterval = Double($0)
             }
         }
-        FormFieldRow(label: L10n.t("settings.keepaliveCount")) {
+        drawerField(L10n.t("settings.keepaliveCount")) {
             NumberFieldRow(value: settings.keepaliveCountMax, range: 1...60) {
                 settings.keepaliveCountMax = $0
             }
@@ -232,10 +237,10 @@ struct SettingsDrawer: View {
 
     @ViewBuilder
     private var generalFields: some View {
-        FormFieldRow(label: L10n.t("settings.execMac")) {
+        drawerField(L10n.t("settings.execMac")) {
             SquallTextField(placeholder: "/bin/zsh", text: $settings.execMac)
         }
-        FormFieldRow(label: L10n.t("settings.language")) {
+        drawerField(L10n.t("settings.language")) {
             VStack(alignment: .leading, spacing: 4) {
                 SquallDropdown(
                     options: [L10n.t("settings.language.system"), "简体中文", "English"],

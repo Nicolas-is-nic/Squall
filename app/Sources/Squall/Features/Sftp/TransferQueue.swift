@@ -173,6 +173,9 @@ final class TransferQueue: ObservableObject {
             item.state = .failed
             item.message = message
             appendHistory(item, ok: false, message: message)
+            // 失败可见性：此前失败只写 history 文件，UI 无任何提示（「点了没反应」的体验放大器）
+            ToastManager.shared.show(.error, L10n.t("toast.transferFailed",
+                                                    message.isEmpty ? item.name : "\(item.name) · \(message)"))
         }
         items[idx] = item
         if items[idx].state != .paused {
@@ -213,7 +216,7 @@ final class TransferQueue: ObservableObject {
     /// 冲突决策入口：设置为非 ask 或有批量决策时直接返回；否则挂起等 UI
     func resolveConflict(name: String, kind: TransferItem.Kind, size: UInt64, destSize: UInt64) async -> ConflictDecision {
         if let batch = batchDecision {
-            return adjusted(batch, name: name, kind: kind)
+            return batch
         }
         if dragDropBehavior == "overwrite" { return .overwrite }
         if dragDropBehavior == "skip" { return .skip }
@@ -228,19 +231,18 @@ final class TransferQueue: ObservableObject {
     }
 
     /// UI 提交决策（含全部应用）
+    /// 重命名本质逐名（候选名随源文件名变化），批量复用同一字面名会让后续冲突文件
+    /// 全部写到同一个「-1」名互相覆盖：applyAll 对 renameTo 不生效，后续冲突重新弹窗逐个确认
     func resolveCurrent(_ decision: ConflictDecision, applyAll: Bool) {
         guard var req = currentConflict else { return }
         currentConflict = nil
-        if applyAll { batchDecision = decision }
-        req.continuation?.resume(returning: adjusted(decision, name: req.name, kind: req.isUpload ? .upload : .download))
+        if applyAll, case .renameTo = decision {} else if applyAll {
+            batchDecision = decision
+        }
+        req.continuation?.resume(returning: decision)
         req.continuation = nil
     }
 
-    /// 重命名决策需要即时生成不冲突名（名称-1 形式，UI 层生成的 alt 优先）
-    private func adjusted(_ decision: ConflictDecision, name: String, kind: TransferItem.Kind) -> ConflictDecision {
-        if case .renameTo = decision { return decision }
-        return decision
-    }
 
     /// 批量决策作用域结束（传输派发完成）
     func endBatch() {
