@@ -68,8 +68,15 @@ fn default_term() -> String {
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RT.get_or_init(|| {
+        // worker 数跟随 CPU（至少 4）：此前固定 2 线程，同主机开第二条 SSH 连接时
+        // 握手/驱动任务会与会话 A 的 SFTP 事件泵争抢 worker，饥饿超过请求超时
+        // 即触发 russh-sftp 报 Timeout，表现为进行中的大文件下载被"打断"
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .max(4);
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(workers)
             .enable_all()
             .build()
             .expect("tokio 运行时初始化失败")

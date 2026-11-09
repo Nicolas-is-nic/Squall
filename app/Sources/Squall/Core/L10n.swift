@@ -175,7 +175,7 @@ enum L10n {
         "form.advanced": "高级",
         "common.edit": "编辑",
         // SFTP（M2）
-        "sftp.toggle": "文件",
+        "sftp.toggle": "SFTP",
         "sftp.local": "本地",
         "sftp.remote": "远程",
         "sftp.open": "打开",
@@ -435,7 +435,7 @@ enum L10n {
         "form.advanced": "Advanced",
         "common.edit": "Edit",
         // SFTP (M2)
-        "sftp.toggle": "Files",
+        "sftp.toggle": "SFTP",
         "sftp.local": "Local",
         "sftp.remote": "Remote",
         "sftp.open": "Open",

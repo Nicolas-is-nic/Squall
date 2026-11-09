@@ -51,12 +51,12 @@ final class SftpStore: ObservableObject {
             finishList(waiter: waiter, event: event, ok: ok)
             return
         }
-        if earlyDone[taskId] == nil, event.payload["path"] != nil {
-            // list 结果早于等待者注册：缓存
+        if earlyDone[taskId] == nil, event.payload["data"] != nil {
+            // list 结果早于等待者注册：缓存（注意 path 在 data 内层，顶层无此字段）
             earlyDone[taskId] = listResult(from: event, ok: ok)
         }
         // 传输任务完成 → 队列收尾
-        transfers.finish(taskId: taskId, ok: ok,
+        transfers.finish(taskId: taskId, sessionId: session.id, ok: ok,
                          code: (event.payload["code"] as? NSNumber)?.int32Value ?? 0,
                          message: event.payload["message"] as? String ?? "")
     }
@@ -103,14 +103,13 @@ final class SftpStore: ObservableObject {
         let transferred = (event.payload["transferred"] as? NSNumber)?.uint64Value ?? 0
         let total = (event.payload["total"] as? NSNumber)?.uint64Value ?? 0
         let speed = (event.payload["speed_bps"] as? NSNumber)?.uint64Value ?? 0
-        transfers.update(taskId: taskId, transferred: transferred, total: total, speed: speed)
+        transfers.update(taskId: taskId, sessionId: session.id, transferred: transferred, total: total, speed: speed)
     }
 
     // MARK: - 远程操作（全部经后台线程调 C ABI）
 
     /// 列目录（异步任务经事件往返）
     func list(path: String) async throws -> [FileEntry] {
-        if let early = earlyDone.removeValue(forKey: -1) { _ = early } // 占位避免编译器误报
         let session = self.session
         let taskId = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Int64, Error>) in
             Task.detached {

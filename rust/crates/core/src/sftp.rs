@@ -127,7 +127,15 @@ pub(crate) fn ensure_client(session: &Session) -> Result<Arc<SftpSession>, ScErr
                 .request_subsystem(true, "sftp")
                 .await
                 .map_err(|e| ScError::new(codes::SFTP_INIT_FAILED, format!("请求 sftp 子系统失败: {e}")))?;
-            SftpSession::new(channel.into_stream()).await.map_err(sftp_err)
+            // 大文件传输的每请求默认超时仅 10s：网络抖动或并发会话抢占事件泵时易误判阵亡
+            // （实测同主机开第二条连接触发下载 SFTP 读取失败 Timeout），放宽到 60s
+            let cfg = russh_sftp::client::Config {
+                request_timeout_secs: 60,
+                ..Default::default()
+            };
+            SftpSession::new_with_config(channel.into_stream(), cfg)
+                .await
+                .map_err(sftp_err)
         })
         .map_err(|e: ScError| {
             // 初始化失败细化到 4002（通道/协议握手层）

@@ -11,6 +11,9 @@ struct TransferItem: Identifiable {
     }
 
     let id = UUID()
+    /// 所属会话（task_id 仅会话内唯一，多会话并存时必须带会话维度匹配，
+    /// 否则 B 会话列目录的 task 完成事件会误杀 A 会话进行中的同名号传输）
+    let sessionId: UUID
     /// Rust 任务号（running 期间有效）
     var taskId: Int64?
     let kind: Kind
@@ -102,7 +105,7 @@ final class TransferQueue: ObservableObject {
                  total: UInt64, offset: UInt64, session: TerminalSession) async {
         self.session = session
         let item = TransferItem(
-            taskId: nil, kind: kind, localPath: localPath, remotePath: remotePath,
+            sessionId: session.id, taskId: nil, kind: kind, localPath: localPath, remotePath: remotePath,
             total: total + offset, offset: offset,
             transferred: offset,
             state: offset > 0 && offset >= total + offset ? .done : .queued
@@ -146,15 +149,15 @@ final class TransferQueue: ObservableObject {
 
     // MARK: - 事件驱动（SftpStore 泵转发）
 
-    func update(taskId: Int64, transferred: UInt64, total: UInt64, speed: UInt64) {
-        guard let idx = items.firstIndex(where: { $0.taskId == taskId }) else { return }
+    func update(taskId: Int64, sessionId: UUID, transferred: UInt64, total: UInt64, speed: UInt64) {
+        guard let idx = items.firstIndex(where: { $0.taskId == taskId && $0.sessionId == sessionId }) else { return }
         items[idx].transferred = transferred
         items[idx].total = max(total, items[idx].total)
         items[idx].speed = speed
     }
 
-    func finish(taskId: Int64, ok: Bool, code: Int32, message: String) {
-        guard let idx = items.firstIndex(where: { $0.taskId == taskId }) else { return }
+    func finish(taskId: Int64, sessionId: UUID, ok: Bool, code: Int32, message: String) {
+        guard let idx = items.firstIndex(where: { $0.taskId == taskId && $0.sessionId == sessionId }) else { return }
         var item = items[idx]
         item.taskId = nil
         item.speed = 0
@@ -247,7 +250,7 @@ final class TransferQueue: ObservableObject {
     /// 跳过项记历史（同尺寸合并视为完成）
     func recordSkipped(localPath: String, remotePath: String) async {
         appendHistory(TransferItem(
-            taskId: nil, kind: .upload, localPath: localPath, remotePath: remotePath,
+            sessionId: UUID(), taskId: nil, kind: .upload, localPath: localPath, remotePath: remotePath,
             total: 0, offset: 0, transferred: 0, state: .done
         ), ok: true, message: L10n.t("sftp.skippedSameSize"))
     }

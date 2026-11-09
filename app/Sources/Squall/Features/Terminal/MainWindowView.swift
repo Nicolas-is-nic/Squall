@@ -15,7 +15,6 @@ struct MainWindowView: View {
     // SFTP（M2）：传输队列 + 各会话的远程浏览器 + 面板开关
     @StateObject private var transfers = TransferQueue()
     @State private var sftpStores: [UUID: SftpStore] = [:]
-    @State private var showSftp = false
     // 隧道（M3）
     @StateObject private var tunnelStore = TunnelStore()
     @State private var showTunnels = false
@@ -41,8 +40,20 @@ struct MainWindowView: View {
                             store.selectedTabID = nil
                         },
                         sftpAvailable: currentSshSession != nil,
-                        sftpActive: showSftp && currentSshSession != nil,
-                        onToggleSftp: { showSftp.toggle() },
+                        sftpActive: currentTabShowsSftp && currentSshSession != nil,
+                        onToggleSftp: {
+                            // SFTP 页为每 tab 独立状态（新会话默认终端页，互不影响传输）
+                            if let id = store.selectedTabID {
+                                store.toggleSftp(tabID: id)
+                                // SftpStore 必须在事件上下文创建：body 内写 @State 缓存会被
+                                // SwiftUI 丢弃，导致每次求值重建新实例（面板跳回初始路径 /、
+                                // 事件订阅被顶掉、列表等待者孤儿化挂死——传输后跳根目录的根因）
+                                if let item = store.tabItems.first(where: { $0.id == id }),
+                                   item.kind == "ssh", item.showsSftp {
+                                    _ = sftpStore(for: item.session)
+                                }
+                            }
+                        },
                         tunnelAvailable: currentSshSession != nil,
                         onToggleTunnels: { showTunnels.toggle() },
                         onSelect: { store.selectedTabID = $0 },
@@ -179,9 +190,14 @@ struct MainWindowView: View {
         return item.session
     }
 
-    /// 选中 SSH 会话的 SFTP 浏览器（懒创建缓存）
-    private var currentSftpStore: SftpStore? {
-        guard let session = currentSshSession else { return nil }
+    /// 当前选中 tab 的 SFTP 页开关状态（每 tab 独立）
+    private var currentTabShowsSftp: Bool {
+        guard let id = store.selectedTabID else { return false }
+        return store.tabItems.first { $0.id == id }?.showsSftp ?? false
+    }
+
+    /// 指定会话的 SFTP 浏览器（懒创建缓存；面板随 tab 保活，切 tab/新连接不销毁）
+    private func sftpStore(for session: TerminalSession) -> SftpStore {
         if let cached = sftpStores[session.id] { return cached }
         let store = SftpStore(session: session, transfers: transfers)
         sftpStores[session.id] = store
@@ -226,18 +242,27 @@ struct MainWindowView: View {
             homePage
         } else {
             ZStack {
-                if showSftp, let sftp = currentSftpStore {
-                    // SFTP 双栏（M2）：与终端同一内容区切换；终端保活隐藏
-                    SftpPanelView(store: sftp, transfers: transfers)
-                        .id(sftp.session.id)
-                }
-                // 全部会话保活：非选中仅隐藏（opacity 0 + 禁交互），切回不重建、缓冲不丢
+                // 全部会话保活：非选中仅隐藏（opacity 0 + 禁交互），切回不重建、缓冲不丢；
+                // SFTP 页同为每 tab 独立面板：打开过即随 tab 保活，切 tab/新连接不销毁
+                // （此前全局单面板 + .id(session) 在切换选中 tab 时整体销毁重建，会中断进行中的传输）
                 ForEach(store.tabItems) { item in
-                    splitPane(item)
-                        .opacity(item.id == store.selectedTabID && !showSftp ? 1 : 0)
-                        .offset(y: item.id == store.selectedTabID ? 0 : 4)
-                        .allowsHitTesting(item.id == store.selectedTabID)
-                        .accessibilityHidden(item.id != store.selectedTabID)
+                    ZStack {
+                        splitPane(item)
+                            .opacity(item.id == store.selectedTabID && !item.showsSftp ? 1 : 0)
+                            .allowsHitTesting(item.id == store.selectedTabID && !item.showsSftp)
+                            .accessibilityHidden(!(item.id == store.selectedTabID && !item.showsSftp))
+                        // 面板只读缓存里的 store（创建只发生在切换按钮的事件上下文）；
+                        // 打开过即随 tab 保活，切回终端页不销毁（传输不中断）
+                        if item.kind == "ssh", let sftp = sftpStores[item.session.id] {
+                            SftpPanelView(store: sftp, transfers: transfers)
+                                .opacity(item.id == store.selectedTabID && item.showsSftp ? 1 : 0)
+                                .allowsHitTesting(item.id == store.selectedTabID && item.showsSftp)
+                                .accessibilityHidden(!(item.id == store.selectedTabID && item.showsSftp))
+                        }
+                    }
+                    .offset(y: item.id == store.selectedTabID ? 0 : 4)
+                    .allowsHitTesting(item.id == store.selectedTabID)
+                    .accessibilityHidden(item.id != store.selectedTabID)
                 }
                 // 有存活会话时点 + 回首页：HomeView 叠加呈现（面板不销毁，缓冲不丢）；
                 // 此前 nil 选中会让全部面板 opacity 0，只剩 termBg 空屏
@@ -279,7 +304,7 @@ struct MainWindowView: View {
         })
         .id(item.id)
         .overlay(alignment: .topTrailing) {
-            if !showSftp && store.selectedTabID == item.id {
+            if !item.showsSftp && store.selectedTabID == item.id {
                 splitPresetMenu(item)
                     .padding(12)
             }

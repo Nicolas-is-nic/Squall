@@ -13,6 +13,8 @@ final class SessionStore: ObservableObject {
         /// 当前布局树（preset.build() 产物，比例可被拖动改写）
         var layout: SplitNode
         var focusedPane: Int = 0
+        /// SFTP 页开关（每 tab 独立；新会话默认终端页，切换不影响其他 tab 的传输）
+        var showsSftp = false
         /// M5b：断线重连用的原始配置
         var reconnectConfig: SessionConfigSwift?
 
@@ -34,6 +36,12 @@ final class SessionStore: ObservableObject {
     @Published var lastError: String?
 
     var sessions: [TerminalSession] { tabItems.flatMap(\.panes) }
+
+    /// 切换指定 tab 的 SFTP 页
+    func toggleSftp(tabID: UUID) {
+        guard let idx = tabItems.firstIndex(where: { $0.id == tabID }) else { return }
+        tabItems[idx].showsSftp.toggle()
+    }
 
     /// 新建本地会话
     func newLocalSession() {
