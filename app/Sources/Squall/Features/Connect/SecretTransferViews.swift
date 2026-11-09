@@ -44,12 +44,16 @@ struct ExportSheet: View {
                 ModalButtonRow(cancelTitle: L10n.t("common.cancel"),
                                onCancel: onDone,
                                confirmTitle: L10n.t("secret.export.confirm"),
+                               // 幂等：加密进行中确认钮置灰 + guard 兜底，连点不再重复跑
+                               confirmDisabled: working,
                                onConfirm: runExport)
             }
         }
     }
 
     private func runExport() {
+        // 幂等：加密进行中忽略重复确认（曾致后台跑两遍加密、保存面板串弹两次）
+        guard !working else { return }
         mismatch = false
         guard !pass1.isEmpty, pass1 == pass2 else {
             mismatch = true
@@ -110,6 +114,8 @@ struct ImportSheet: View {
     /// 已选导入文件（第一步；未选前口令输入不可用）
     @State private var fileURL: URL?
     @State private var working = false
+    /// 选文件面板幂等门（面板打开期间忽略重复点击）
+    @State private var picking = false
     @State private var errorText: String?
 
     var body: some View {
@@ -142,6 +148,9 @@ struct ImportSheet: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // 幂等：面板打开/导入进行中置灰禁点
+                    .disabled(picking || working)
+                    .opacity(picking || working ? 0.5 : 1)
                 }
                 // 第二步：口令（选完文件才可用）
                 FormFieldRow(label: L10n.t("secret.passphrase")) {
@@ -166,18 +175,33 @@ struct ImportSheet: View {
                 ModalButtonRow(cancelTitle: L10n.t("common.cancel"),
                                onCancel: onDone,
                                confirmTitle: L10n.t("secret.import.confirm"),
+                               confirmDisabled: working,
                                onConfirm: runImport)
             }
         }
     }
 
+    /// 选文件（幂等：picking 门 + 窗口 sheet 挂载。曾用 runModal，
+    /// 快速连点的事件在面板关闭后重放，会串着弹出多个面板）
     private func pickFile() {
-        guard let url = openPanel() else { return }
-        fileURL = url
-        errorText = nil
+        guard !picking, !working else { return }
+        guard let win = NSApp.keyWindow else { return }
+        picking = true
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = []
+        panel.allowsMultipleSelection = false
+        panel.message = L10n.t("secret.import.panelHint")
+        panel.beginSheetModal(for: win) { response in
+            picking = false
+            guard response == .OK, let url = panel.url else { return }
+            fileURL = url
+            errorText = nil
+        }
     }
 
     private func runImport() {
+        // 幂等：解密+合并进行中忽略重复确认（连点曾致 importMerge 跑两遍）
+        guard !working else { return }
         guard let url = fileURL else {
             errorText = L10n.t("secret.import.noFile")
             return
@@ -224,13 +248,4 @@ struct ImportSheet: View {
         }
     }
 
-    @MainActor
-    private func openPanel() -> URL? {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = []
-        panel.allowsMultipleSelection = false
-        panel.message = L10n.t("secret.import.panelHint")
-        guard panel.runModal() == .OK else { return nil }
-        return panel.url
-    }
 }

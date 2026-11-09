@@ -1,6 +1,6 @@
 # PROJECT KNOWLEDGE BASE
 
-**Generated:** 2026-10-29（2026-11-09 更新：品牌定名、SFTP 并发修复、git 远程与历史清洗、窗口/管理器交互重做）
+**Generated:** 2026-10-29（2026-11-09 更新：品牌定名、SFTP 并发修复、git 远程与历史清洗、窗口/管理器交互重做；同日二更：终端命中劫持修复、导入保真、弹窗幂等防连点）
 
 ## OVERVIEW
 
@@ -63,6 +63,8 @@ ssh-client/
 - **Rust**：edition 2024（导出符号用 `#[unsafe(no_mangle)]`）；workspace 级 clippy 全开；测试名可用中文描述
 - **Swift**：Swift 5 语言模式（SwiftPM 默认，Swift 6 告警暂容忍）；`TerminalSession` 为 actor，C 回调入口必须 `nonisolated static`
 - **提交格式**：`[FEAT]:中文一句话` / `[FIX]:…` / `[REFACTOR]:…`，无正文无 emoji
+- **幂等范式**：易连点入口（文件面板、长任务确认钮）统一「disabled 置灰 + guard 兜底」双保险；`SquallButton`/`SquallPrimaryButton` 自带 `disabled`，`ModalButtonRow` 传 `confirmDisabled`；`NSOpenPanel`/`NSSavePanel` 一律窗口 sheet 挂载（`runModal` 嵌套事件循环会重放连点事件，串弹多个面板）
+- **FormFieldRow 参数**：`labelWidth`（默认 58）+ `labelAlignment`（默认 .trailing）向后兼容旧页面；设置抽屉走 `drawerField` 助手（120/.leading），新长标签页面照此
 
 ## 关键契约（改动前必读）
 
@@ -72,11 +74,13 @@ ssh-client/
 4. **SSH 建连是异步的**：`sc_session_new` 立即返回句柄，连接/认证/交互（host key、2FA）经事件往返（`PendingConfirm` oneshot）。勿改回同步阻塞（曾死锁）
 5. **凭据零化**：密码/私钥材料用后 `zeroize`，不落盘不写日志；书签密码只存 Keychain（方案一）
 6. **内存回收**：`sc_result/sc_value` 用毕必须 `_free`；`sc_session_close` 幂等，close 后 Session 入墓园保活（句柄悬空保护）
-7. **task_id 仅会话内唯一**：Rust `SftpState::next_id` 每会话从 1 起。Swift 侧 `TransferQueue` 匹配必须 `(sessionId, taskId)` 双键（曾因单键撞号：B 会话列目录事件误杀 A 会话下载）
+7. **task_id 仅会话内唯一**：Rust `SftpState::next_id` 每会话从 1 起。Swift 侧 `TransferQueue` 匹配必须 `(sessionId, taskId)` 双键（曾因单键撞号：B 会话列目录事件误杀 A 会话下载）。传输冲突「全部应用」批量决策作用域 = 单次派发交互（`SftpViews` 派发入口 `endBatch()` 前后配对；曾永久残留致冲突弹窗全 app 静默跳过）；applyAll+renameTo 不入批量（重命名逐名生成，批量复用同一字面名会同目录互相覆盖）
 8. **会话级资源严禁在 body 求值期创建**：`SftpStore` 等含事件订阅的资源只能在按钮/事件回调上下文创建缓存；body 内写 `@State` 缓存会被 SwiftUI 丢弃 → 每次求值重建实例 → 面板漂移回初始路径、事件订阅被顶掉、等待者孤儿化挂死（传输后跳根目录的根因，2026-11-09 修复）
 9. **SFTP 请求超时 60s + runtime worker 随 CPU**：russh-sftp 每请求默认 10s 超时，并发建连/事件泵争抢 worker 饥饿超时即传输出错；`ssh.rs` runtime worker=max(CPU,4)，`sftp.rs` `request_timeout_secs=60`。勿改回默认值
 10. **SwiftUI 交互三禁**：a) 行内按钮不得嵌套在行 Button 内（内外 action 双触发，编辑按钮曾失效）；b) `onTapGesture(count:2)` 挂 Button 外层会被吞（用 `simultaneousGesture`）；c) 视图插入事务内写 @State 会丢失效通知（草稿装载用 `.task(id:)`，展示值必要时从模型直读兜底）
 
+11. **终端 NSView 命中劫持**：NSViewRepresentable（SwiftTerm）是真实 AppKit 子视图，hitTest 中**先于** SwiftUI overlay 命中（渲染 z 序与命中序不一致）→ 浮层打开时终端必须让出命中：`SquallTerminalView.overlayHitTestGate`，由 `TerminalTabView.floatingLayerActive` 聚合主窗口浮层（设置/管理器/隧道/快速命令/广播）与终端内模态（host key/2FA/搜索/右键菜单）。**新增浮层必须把状态并进 gate**，否则浮层按钮悬停变色但点击无反应、按住拖动还会拖移窗口+终端文字被拖选（2026-11-09 修复）
+12. **导入导出保真**：`exportPayload` 全量装配、`importMerge` 不校验不丢弃（空 host 条目也如实导入；用户口径：导出是啥样导入就应是啥样）。曾因空 host 静默跳过致「文件夹整体消失」。判重键 `host:port:user|authKind` 不含 category（2026-11-09 修复）
 ## WHERE TO LOOK
 
 - **设计真相源**：`agent_docs/2026-10-29-Squall原生macOS-SSH客户端设计方案.md`（v3，含 C ABI 函数表/附录 ABC 功能对照表/决策记录；本地文件，不入库）
@@ -94,5 +98,7 @@ ssh-client/
 - 大改文件优先整文件重写（write）而非多次锚点替换；小改后立即 build 验证（本项目曾多次锚点替换致结构破损）；python 批量改写后必须 grep 复验 + 编译
 - **GUI 调试**：本机 System Events/AX 对 Squall 窗口枚举失灵（环境问题，勿再浪费时间）；自动化鼠标（CGEvent swift 脚本）可用但会扰动焦点。UI 类疑难用「NSLog 诊断 + `log show --process Squall` + 用户复现」闭环，**定位后必须删诊断日志**
 - 删除文件用 `trash`（禁 rm）；临时文件放 `agent_scripts/tmp/`（禁 /tmp）
+- **解密核对导出文件**：`agent_scripts/tmp/decrypt_export.py <文件> <口令>`（python cryptography，输出条数+分类摘要）。注意 swift 下 CommonCrypto `CCKeyDerivationPBKDF` 结果与标准 PBKDF2 不符（与 RFC 向量/openssl 对拍不一致），勿再用它做密钥推导
 - **2026-11-05~09 交互重做**（均已真机验收）：窗口默认 1280×800+一次性抬升；绿钮=原生全屏；管理器单击选中/双击连接/行内编辑；跳板链显示双保险（.task 装载 + displaySlots 草稿直读）；分类下拉+新建分类弹窗；导入三段式（选文件→输口令→校验）；SFTP 每 tab 独立状态 + 面板随 tab 保活 + 并发传输三连环修复（worker 饥饿/撞号/store 重建）
+- **2026-11-09 晚 UI 修复轮**（已真机验收）：连接态浮层点击被终端 NSView 吃掉（契约 11）；SFTP 双击手势（simultaneousGesture）；冲突弹窗重命名裸文件名拼回目录+候选名查重+批量决策作用域；设置页两区块 leading 对齐+drawerField（120/.leading）+自绘 placeholder；管理器空态引导+搜索无匹配区分；导入保真（契约 12）；导入导出弹窗幂等防连点（disabled+guard+sheet 挂载）
 - 待办（人工验收）：M1 云主机走查、M3 隧道/跳板真机、M4 lrzsz/trzsz 实收发、M5 走查项、M0-11 快捷键提取、UI 并排比对；review 遗留 P2（L10n 重复键防护、ioreg 换 IOKit、导出弱口令警示）

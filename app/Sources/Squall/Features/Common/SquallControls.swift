@@ -7,6 +7,8 @@ struct SquallButton: View {
     @Environment(\.palette) private var p
     let title: String
     var action: () -> Void
+    /// 置灰禁点（幂等兜底的可见形态）
+    var disabled = false
 
     @State private var hover = false
 
@@ -15,17 +17,18 @@ struct SquallButton: View {
             Text(title)
                 .font(.system(size: 12))
                 .lineLimit(1)
-                .foregroundStyle(p.snow)
+                .foregroundStyle(disabled ? p.fog.opacity(0.5) : p.snow)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 6)
                 .overlay(
                     RoundedRectangle(cornerRadius: Radii.button)
-                        .stroke(hover ? p.fog : p.line, lineWidth: 1)
+                        .stroke(hover && !disabled ? p.fog : p.line, lineWidth: 1)
                 )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .disabled(disabled)
+        .onHover { if !disabled { hover = $0 } }
         .animation(p.hoverAnimation, value: hover)
         .accessibilityLabel(Text(title))
     }
@@ -36,6 +39,8 @@ struct SquallPrimaryButton: View {
     @Environment(\.palette) private var p
     let title: String
     var action: () -> Void
+    /// 置灰禁点（幂等兜底的可见形态）
+    var disabled = false
 
     @State private var hover = false
 
@@ -44,17 +49,18 @@ struct SquallPrimaryButton: View {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
-                .foregroundStyle(p.priText)
+                .foregroundStyle(disabled ? p.fog.opacity(0.7) : p.priText)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 6)
                 .background(
                     RoundedRectangle(cornerRadius: Radii.button)
-                        .fill(hover ? p.priHoverBg : p.amber)
+                        .fill(disabled ? p.dot : (hover && !disabled ? p.priHoverBg : p.amber))
                 )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .disabled(disabled)
+        .onHover { if !disabled { hover = $0 } }
         .animation(p.hoverAnimation, value: hover)
         .accessibilityLabel(Text(title))
     }

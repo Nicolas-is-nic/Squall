@@ -414,8 +414,9 @@ final class BookmarkStore: ObservableObject {
         var secrets: [UUID: String] = [:]
         var idRemap: [UUID: UUID] = [:]
         for item in items {
+            // 保真导入：空 host 条目也如实还原（曾静默跳过导致「文件夹整体消失」，
+            // 用户口径：导出是啥样导入就应是啥样，不校验不丢弃）
             let host = (item["host"] as? String) ?? ""
-            guard !host.isEmpty else { continue }
             let port = (item["port"] as? Int) ?? 22
             let user = (item["username"] as? String) ?? NSUserName()
             let authKind = (item["authKind"] as? String) ?? "password"

@@ -57,6 +57,8 @@ struct ModalButtonRow: View {
     var extraTitle: String = ""
     var onExtra: (() -> Void)?
     var confirmTitle: String = ""
+    /// 确认钮置灰禁点（幂等：任务进行中防重复提交）
+    var confirmDisabled = false
     var confirmDanger = false
     var onConfirm: (() -> Void)?
 
@@ -71,7 +73,7 @@ struct ModalButtonRow: View {
                 if confirmDanger {
                     DangerButton(title: confirmTitle) { onConfirm?() }
                 } else {
-                    SquallPrimaryButton(title: confirmTitle) { onConfirm?() }
+                    SquallPrimaryButton(title: confirmTitle, disabled: confirmDisabled) { onConfirm?() }
                 }
             }
         }
