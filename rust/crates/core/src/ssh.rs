@@ -348,9 +348,18 @@ async fn connect_agent() -> Result<
         .await
         {
             Ok(client) => Ok(client.dynamic()),
-            Err(_) => {
+            Err(pipe_err) => {
                 // 管道不可用时退回 PuTTY Pageant；两者都不可用会在枚举身份时报错。
-                let client = russh::keys::agent::client::AgentClient::connect_pageant().await;
+                let client = russh::keys::agent::client::AgentClient::connect_pageant()
+                    .await
+                    .map_err(|e| {
+                        ScError::new(
+                            codes::CONNECT_FAILED,
+                            format!(
+                                "连接 ssh-agent 失败（命名管道与 Pageant 均不可用）: 管道={pipe_err}, Pageant={e}"
+                            ),
+                        )
+                    })?;
                 Ok(client.dynamic())
             }
         }
