@@ -4,10 +4,21 @@ import Observation
 /// 会话仓库：窗口内全部终端会话的创建、寻址与销毁（设计文档 5.1）
 @MainActor
 final class SessionStore: ObservableObject {
+    /// 窗格槽位（M5a）：id 为槽位稳定标识；session 为 nil 时渲染连接引导页
+    struct PaneSlot: Identifiable {
+        let id: UUID
+        var session: TerminalSession?
+
+        init(id: UUID = UUID(), session: TerminalSession? = nil) {
+            self.id = id
+            self.session = session
+        }
+    }
+
     struct TabItem: Identifiable {
         let id: UUID
-        /// 多窗格（M5a 分屏）：首窗格为主会话（tab 标题取主会话）
-        var panes: [TerminalSession]
+        /// 多窗格（M5a 分屏）：槽位数组；首槽位为主会话（tab 标题用存储的 title）
+        var panes: [PaneSlot]
         let title: String
         let kind: String
         /// 当前布局树（preset.build() 产物，比例可被拖动改写）
@@ -18,12 +29,13 @@ final class SessionStore: ObservableObject {
         /// M5b：断线重连用的原始配置
         var reconnectConfig: SessionConfigSwift?
 
-        var session: TerminalSession { panes[0] }
+        /// 主会话（首个槽位；空窗格 tab 为 nil）
+        var session: TerminalSession? { panes.first?.session }
 
         init(id: UUID = UUID(), session: TerminalSession, title: String, kind: String,
              layout: SplitNode = .pane(0), reconnectConfig: SessionConfigSwift? = nil) {
             self.id = id
-            self.panes = [session]
+            self.panes = [PaneSlot(session: session)]
             self.title = title
             self.kind = kind
             self.layout = layout
@@ -80,7 +92,7 @@ final class SessionStore: ObservableObject {
         sessionStates.removeValue(forKey: session.id)
         sessionMetas.removeValue(forKey: session.id)
     }
-    var sessions: [TerminalSession] { tabItems.flatMap(\.panes) }
+    var sessions: [TerminalSession] { tabItems.flatMap(\.panes).compactMap(\.session) }
 
     /// 切换指定 tab 的 SFTP 页
     func toggleSftp(tabID: UUID) {
@@ -111,7 +123,6 @@ final class SessionStore: ObservableObject {
                                        reconnectConfig: config)
                     self.tabItems.append(item)
                     self.selectedTabID = item.id
-                    self.markConnected(session)
                 }
             } catch {
                 let failed = created
@@ -126,18 +137,28 @@ final class SessionStore: ObservableObject {
     }
 
     /// 关闭并移除会话（所在 tab 全部窗格）
+    /// 关闭并移除会话（所在 tab 全部窗格）
     func close(_ session: TerminalSession) {
-        let item = tabItems.first { item in item.panes.contains { $0.id == session.id } }
-        guard let item else { return }
+        guard let item = tabItems.first(where: { tab in
+            tab.panes.contains { $0.session?.id == session.id }
+        }) else { return }
+        closeTab(item)
+    }
+
+    /// 关闭整个 tab（按 id；tab 条关闭钮用）
+    func closeTab(id: UUID) {
+        guard let item = tabItems.first(where: { $0.id == id }) else { return }
         closeTab(item)
     }
 
     /// 关闭整个 tab
     func closeTab(_ item: TabItem) {
         Task {
-            for pane in item.panes {
-                unregisterPane(pane)
-                await pane.close()
+            for slot in item.panes {
+                if let session = slot.session {
+                    unregisterPane(session)
+                    await session.close()
+                }
             }
         }
         tabItems.removeAll { $0.id == item.id }
@@ -146,10 +167,15 @@ final class SessionStore: ObservableObject {
         }
     }
 
-    /// 分屏：往当前 tab 加窗格（M5a；kind 由布局槽位决定）
-    func addPane(to item: TabItem, config: SessionConfigSwift) {
-        let kind = config.kind
-        let title = kind == "ssh" ? (config.ssh?.host ?? "ssh") : L10n.t("tab.local")
+    /// 分屏：往当前 tab 加空窗格槽位（M5a；先显示引导页，选完再建会话）
+    func addPane(to item: TabItem) {
+        guard let idx = tabItems.firstIndex(where: { $0.id == item.id }) else { return }
+        tabItems[idx].panes.append(PaneSlot())
+        tabItems[idx].focusedPane = tabItems[idx].panes.count - 1
+    }
+
+    /// 空窗格连接（引导页选择后调用）：建连流程与 newSession 相同，结果写回指定槽位
+    func connectPane(tabID: UUID, slotID: UUID, config: SessionConfigSwift) {
         Task.detached(priority: .userInitiated) {
             var created: TerminalSession?
             do {
@@ -158,22 +184,24 @@ final class SessionStore: ObservableObject {
                 await MainActor.run { self.registerPane(session, config: config) }
                 await session.start()
                 await MainActor.run {
-                    if let idx = self.tabItems.firstIndex(where: { $0.id == item.id }) {
-                        self.tabItems[idx].panes.append(session)
-                        self.tabItems[idx].focusedPane = self.tabItems[idx].panes.count - 1
+                    guard let idx = self.tabItems.firstIndex(where: { $0.id == tabID }),
+                          let k = self.tabItems[idx].panes.firstIndex(where: { $0.id == slotID }) else {
+                        // 槽位已消失（tab/窗格关闭）：回收刚建的会话
+                        self.unregisterPane(session)
+                        Task { await session.close() }
+                        return
                     }
-                    self.markConnected(session)
+                    self.tabItems[idx].panes[k].session = session
+                    self.tabItems[idx].focusedPane = k
                 }
             } catch {
                 let failed = created
                 await MainActor.run {
-                    // 同 newSession：失败窗格反注册状态链
                     if let failed { self.unregisterPane(failed) }
                     self.lastError = "\(error)"
                 }
             }
         }
-        _ = title
     }
 
     /// 应用布局预设（补足/收敛窗格由调用方驱动）
@@ -181,13 +209,40 @@ final class SessionStore: ObservableObject {
         guard let idx = tabItems.firstIndex(where: { $0.id == item.id }) else { return }
         let need = preset.paneCount
         let have = tabItems[idx].panes.count
+        // 收敛：多余窗格关闭（调用方已弹确认；对应会话随之结束）
+        if have > need {
+            for slot in tabItems[idx].panes.suffix(have - need) {
+                if let session = slot.session {
+                    unregisterPane(session)
+                    Task { await session.close() }
+                }
+            }
+            tabItems[idx].panes.removeLast(have - need)
+            tabItems[idx].focusedPane = min(tabItems[idx].focusedPane, need - 1)
+        }
         tabItems[idx].layout = preset.build()
         if have < need {
-            // 补本地窗格（分屏新开默认本地终端；SSH 经显式入口）
+            // 补空窗格：显示连接引导页（本地终端 / 连接主机）
             for _ in have..<need {
-                addPane(to: tabItems[idx], config: SessionConfigSwift.local())
+                addPane(to: tabItems[idx])
             }
         }
+    }
+
+    /// 点击窗格切换焦点（焦点环 / TARGET / 遥测 / 快捷命令发送目标跟随）
+    func focusPane(_ session: TerminalSession) {
+        guard let idx = tabItems.firstIndex(where: { $0.panes.contains { $0.session?.id == session.id } }),
+              let k = tabItems[idx].panes.firstIndex(where: { $0.session?.id == session.id }),
+              tabItems[idx].focusedPane != k else { return }
+        tabItems[idx].focusedPane = k
+    }
+
+    /// 焦点切到指定槽位（空窗格引导页点击时用）
+    func focusSlot(tabID: UUID, slotID: UUID) {
+        guard let idx = tabItems.firstIndex(where: { $0.id == tabID }),
+              let k = tabItems[idx].panes.firstIndex(where: { $0.id == slotID }),
+              tabItems[idx].focusedPane != k else { return }
+        tabItems[idx].focusedPane = k
     }
 
     /// 比例拖动回调（写回布局树）
@@ -197,34 +252,39 @@ final class SessionStore: ObservableObject {
     }
 
     private func applyRatio(_ node: SplitNode, path: String, ratio: Double) -> SplitNode {
-        guard !path.isEmpty else { return node }
         switch node {
         case .pane:
             return node
         case .split(let axis, let old, let top, let bottom):
+            // path 标识分隔条所属的分屏节点本身（""=根，"l"=上/左子树，"r"=下/右子树）；
+            // 旧实现把子节点路径的比例写到父节点上，嵌套分屏拖动会改错层
+            if path.isEmpty {
+                return .split(axis: axis, ratio: ratio, top: top, bottom: bottom)
+            }
             let head = path.first!
             let rest = String(path.dropFirst())
             if head == "l" {
-                let newTop = rest.isEmpty ? top : applyRatio(top, path: rest, ratio: ratio)
-                let r = rest.isEmpty ? ratio : old
-                return .split(axis: axis, ratio: r, top: newTop, bottom: bottom)
+                return .split(axis: axis, ratio: old,
+                              top: applyRatio(top, path: rest, ratio: ratio), bottom: bottom)
             } else {
-                let newBottom = rest.isEmpty ? bottom : applyRatio(bottom, path: rest, ratio: ratio)
-                let r = rest.isEmpty ? ratio : old
-                return .split(axis: axis, ratio: r, top: top, bottom: newBottom)
+                return .split(axis: axis, ratio: old,
+                              top: top, bottom: applyRatio(bottom, path: rest, ratio: ratio))
             }
         }
     }
     /// 关闭单个窗格（M5a）：末窗格退化为关 tab；多窗格时移除该窗格并重排布局树索引
-    func closePane(session: TerminalSession) {
-        guard let idx = tabItems.firstIndex(where: { $0.panes.contains { $0.id == session.id } }) else { return }
+    /// 关闭窗格槽位（显式 ×）：结束其会话并移除槽位；末位退化为关 tab
+    func closeSlot(tabID: UUID, slotID: UUID) {
+        guard let idx = tabItems.firstIndex(where: { $0.id == tabID }),
+              let k = tabItems[idx].panes.firstIndex(where: { $0.id == slotID }) else { return }
         guard tabItems[idx].panes.count > 1 else {
             closeTab(tabItems[idx])
             return
         }
-        guard let k = tabItems[idx].panes.firstIndex(where: { $0.id == session.id }) else { return }
-        Task { await session.close() }
-        unregisterPane(session)
+        if let session = tabItems[idx].panes[k].session {
+            Task { await session.close() }
+            unregisterPane(session)
+        }
         tabItems[idx].panes.remove(at: k)
         // 布局树窗格索引重排：>k 的索引减一，k 本身剔除；单侧为空时提升另一侧
         tabItems[idx].layout = Self.removingPane(k, from: tabItems[idx].layout) ?? .pane(0)
@@ -233,6 +293,22 @@ final class SessionStore: ObservableObject {
         } else if tabItems[idx].focusedPane > k {
             tabItems[idx].focusedPane -= 1
         }
+    }
+
+    /// 会话结束（logout/SSH 断开）：槽位保留并回到空窗格引导页；显式 × 才彻底关窗格
+    func endPaneSession(_ session: TerminalSession) {
+        unregisterPane(session)
+        guard let idx = tabItems.firstIndex(where: { $0.panes.contains { $0.session?.id == session.id } }),
+              let k = tabItems[idx].panes.firstIndex(where: { $0.session?.id == session.id }) else { return }
+        tabItems[idx].panes[k].session = nil
+        tabItems[idx].focusedPane = k
+    }
+
+    /// 关闭单个窗格（M5a）：末窗格退化为关 tab；多窗格时移除该窗格并重排布局树索引
+    func closePane(session: TerminalSession) {
+        guard let idx = tabItems.firstIndex(where: { $0.panes.contains { $0.session?.id == session.id } }),
+              let slot = tabItems[idx].panes.first(where: { $0.session?.id == session.id }) else { return }
+        closeSlot(tabID: tabItems[idx].id, slotID: slot.id)
     }
 
     /// 布局树剔除窗格 k 并重排索引；被剔除侧为唯一子树时返回另一侧（可选链语义）

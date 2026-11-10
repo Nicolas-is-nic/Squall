@@ -2,8 +2,8 @@ import SwiftUI
 
 // MARK: - 标题栏（5.1 titlebar）
 
-/// 高 40，ink1 底，左 padding 84（红黄绿区），整条可拖拽（isMovableByWindowBackground）。
-/// 全屏时系统自动隐藏标题栏。
+/// 高 40，ink1 底，左 padding 84（红黄绿区）；整条可拖拽（WindowDragArea 接管，
+/// 窗口背景拖拽已关闭以免抢走终端拖选与分隔条拖动）。全屏时系统自动隐藏标题栏。
 struct TitlebarView: View {
     @Environment(\.palette) private var p
 
@@ -24,6 +24,22 @@ struct TitlebarView: View {
         .frame(maxWidth: .infinity)
         .frame(height: LayoutMetrics.titlebarHeight)
         .background(p.ink1)
+        .background(WindowDragArea())
         .accessibilityElement(children: .combine)
     }
+}
+
+// MARK: - 标题栏拖拽区（窗口背景拖拽关闭后接管整条标题栏拖动）
+
+/// 透明 NSView：mouseDown 直接驱动窗口拖动；按钮（红黄绿/无）在其上时优先命中。
+struct WindowDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }

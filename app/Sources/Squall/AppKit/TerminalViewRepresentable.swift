@@ -6,13 +6,24 @@ import SwiftTerm
 
 final class SquallTerminalView: TerminalView {
     var onRightClick: ((NSPoint) -> Void)?
+    /// 左键点击回调（分屏焦点跟随；先于 SwiftTerm 自身处理）
+    var onFocusPick: (() -> Void)?
     /// 浮层命中门：设置抽屉/管理器/模态等 SwiftUI 浮层打开时置 true，
     /// hitTest 让出（NSView 子视图在 AppKit hitTest 中先于 overlay 命中，
     /// 渲染 z 序与命中序不一致——曾致连接态下抽屉按钮悬停变色但点击无反应，
     /// 按住拖动还会拖移窗口 + 终端文字被拖选）
     var overlayHitTestGate = false
 
+    override func mouseDown(with event: NSEvent) {
+        onFocusPick?()
+        super.mouseDown(with: event)
+    }
+
+
     override func rightMouseDown(with event: NSEvent) {
+        onFocusPick?()
+        // 右键即聚焦：保证 Esc 能被本视图拦截（键盘事件走第一响应者）
+        window?.makeFirstResponder(self)
         onRightClick?(NSEvent.mouseLocation)
     }
 
@@ -29,6 +40,7 @@ final class SquallTerminalView: TerminalView {
 struct TerminalViewRepresentable: NSViewRepresentable {
     let session: TerminalSession
     var onRightClick: ((NSPoint) -> Void)?
+    var onFocusPick: (() -> Void)?
     /// 浮层命中门（见 SquallTerminalView.overlayHitTestGate 注释）
     var overlayHitTestGate = false
 
@@ -39,6 +51,7 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         // 终端配色：按当前 UI 主题应用（3.2；UI 暗 → 琥珀暗，UI 亮 → 纸白）
         Self.applyTerminalTheme(to: view)
         view.onRightClick = onRightClick
+        view.onFocusPick = onFocusPick
         view.overlayHitTestGate = overlayHitTestGate
         // 输出流：Rust → actor → SwiftTerm 喂入（订阅即冲积压）
         let session = self.session
@@ -66,6 +79,7 @@ struct TerminalViewRepresentable: NSViewRepresentable {
             nsView.font = Self.terminalFont(size: size)
         }
         nsView.onRightClick = onRightClick
+        nsView.onFocusPick = onFocusPick
         nsView.overlayHitTestGate = overlayHitTestGate
     }
     /// 终端字体：Maple Mono（3.4，默认 16，设置可调 12~24）；缺失回退系统等宽

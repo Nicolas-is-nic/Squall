@@ -14,6 +14,8 @@ struct TerminalTabView: View {
     var reconnectConfig: SessionConfigSwift? = nil
     /// 分屏焦点环（M5a；nil = 单窗格不画）
     var focused: Bool? = nil
+    /// 点击窗格回调（分屏焦点跟随；单窗格无影响）
+    var onFocus: (() -> Void)? = nil
 
     /// M5b 工具入口（命令面板 / 批量输入由主窗口承载浮层）
     var onOpenQuickCommands: (() -> Void)?
@@ -29,6 +31,8 @@ struct TerminalTabView: View {
     @State private var authPrompt: AuthPromptData?
     @State private var answers: [String] = []
     @State private var contextMenu: ContextMenuState?
+    /// Esc 本地监听句柄（右键菜单期间生效；SwiftTerm 的 keyDown 不可跨模块覆写）
+    @State private var escMonitor: Any?
 
     struct ContextMenuState {
         let point: CGPoint
@@ -59,6 +63,7 @@ struct TerminalTabView: View {
                     onRightClick: { screenPoint in
                         showContextMenu(at: screenPoint, in: geo)
                     },
+                    onFocusPick: onFocus,
                     // 终端内的模态/搜索/右键菜单与主窗口浮层一样需要终端让出命中
                     overlayHitTestGate: floatingLayerActive
                                  || hostKeyPrompt != nil || authPrompt != nil
@@ -74,7 +79,11 @@ struct TerminalTabView: View {
                 }
 
                 // 右键菜单（5.8）：跟随点击位置
+                // 右键菜单（5.8）：跟随点击位置；空白处左键或 Esc 关闭
                 if let menu = contextMenu {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { contextMenu = nil }
                     SquallContextMenuView(entries: menu.entries, onDismiss: { contextMenu = nil })
                         .position(menu.point)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
@@ -100,6 +109,24 @@ struct TerminalTabView: View {
         .animation(p.menuAnimation, value: contextMenu?.point)
         .ignoresSafeArea(.container, edges: .bottom)
         .task { await listenEvents() }
+        .onChange(of: contextMenu != nil) { open in
+            if let monitor = escMonitor {
+                NSEvent.removeMonitor(monitor)
+                escMonitor = nil
+            }
+            guard open else { return }
+            escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                guard event.keyCode == 53 else { return event }
+                contextMenu = nil
+                return nil
+            }
+        }
+        .onDisappear {
+            if let monitor = escMonitor {
+                NSEvent.removeMonitor(monitor)
+                escMonitor = nil
+            }
+        }
 
         // MARK: host key 确认模态（5.10）
         .overlay {
@@ -290,6 +317,11 @@ struct TerminalTabView: View {
                 let ok = event.payload["ok"] as? Bool ?? false
                 ToastManager.shared.show(ok ? .success : .error,
                                          ok ? L10n.t("xfer.trzsz.done") : L10n.t("xfer.trzsz.failed"))
+            case "session_opened":
+                // 真实连接就绪（Rust 在 attach_ssh 之后发）：相位改由事件驱动。
+                // 遥测启动须等 SSH 传输挂接完成，否则会误判「本地会话无遥测通道」
+                // （2026-11-10 阿里云冷连接整场无数据根因）
+                store?.markConnected(session)
             case "session_closed":
                 // 断线提示 → toast（方案 6 章）；关闭 tab。
                 // 先置 closed 相位（圆点即刻消失，spec §5.2）再走 tab 关闭

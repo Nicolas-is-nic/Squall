@@ -18,8 +18,13 @@ struct TabbarView: View {
     /// 隧道面板开关（M3；选中 SSH 会话可用）
     var tunnelAvailable = false
     var onToggleTunnels: () -> Void = {}
+    /// 分屏预设（M5a；有选中 tab 时可用）
+    var splitAvailable = false
+    /// 预设下拉是否展开（按钮高亮用；下拉本体由主窗口承载）
+    var splitMenuOpen = false
+    var onToggleSplitMenu: () -> Void = {}
     let onSelect: (UUID) -> Void
-    let onClose: (TerminalSession) -> Void
+    let onClose: (UUID) -> Void
 
     var body: some View {
         HStack(spacing: 6) {
@@ -29,6 +34,7 @@ struct TabbarView: View {
             Spacer(minLength: 0)
             sftpButton
             tunnelButton
+            splitButton
             themeButton
         }
         .padding(.horizontal, 10)
@@ -77,7 +83,7 @@ struct TabbarView: View {
                         title: item.title,
                         selected: item.id == selectedID,
                         onSelect: { onSelect(item.id) },
-                        onClose: { onClose(item.session) }
+                        onClose: { onClose(item.id) }
                     )
                 }
             }
@@ -161,6 +167,31 @@ struct TabbarView: View {
         .onHover { tunnelHover = $0 }
         .animation(p.hoverAnimation, value: tunnelHover)
         .accessibilityLabel(Text(L10n.t("tunnel.toggle")))
+    }
+
+    // MARK: 分屏预设菜单（M5a：药丸钮 + 布局预设下拉）
+
+    @State private var splitHover = false
+
+    private var splitButton: some View {
+        Button(action: onToggleSplitMenu) {
+            Text(L10n.t("split.toggle"))
+                .font(.system(size: 12))
+                .fixedSize()
+                .foregroundStyle(!splitAvailable ? p.dot
+                                 : (splitMenuOpen || splitHover ? p.amber : p.fog))
+                .padding(.horizontal, 12)
+                .frame(height: LayoutMetrics.themeBtnHeight)
+                .overlay(Capsule().stroke(!splitAvailable ? p.line
+                                           : (splitMenuOpen || splitHover ? p.amber : p.line),
+                                           lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!splitAvailable)
+        .onHover { splitHover = $0 }
+        .animation(p.hoverAnimation, value: splitHover)
+        .accessibilityLabel(Text(L10n.t("split.toggle")))
     }
 
     // MARK: 昼夜切换（5.3 theme-btn：高 26 药丸；亮色显「黑夜」+月亮，暗色显「白天」+太阳）

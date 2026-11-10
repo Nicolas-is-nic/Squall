@@ -106,110 +106,117 @@ enum SplitPreset: String, CaseIterable, Identifiable {
     }
 }
 
-/// 布局树渲染：递归 HSplit/VSplit + 可拖分隔条（拖动改比例）
+/// 布局树渲染：按布局树计算各窗格矩形，窗格以稳定键常驻（关闭窗格/拖动分隔条不重建终端）。
+/// 旧实现用递归 HSplit/VSplit 承载窗格：布局树形状一变（如关掉一个窗格）整棵子树重建，
+/// SwiftTerm 视图被销毁 → 另一端终端内容被清空（2026-11-10 真机定位）。
 struct SplitLayoutView<Pane: View>: View {
-    @Environment(\.palette) private var p
     let node: Box
-    /// 比例回调（路径索引用 "l/r" 序列定位）
+    /// 窗格稳定键（传会话 id）：增删窗格时其余窗格视图身份不变
+    var paneKey: (Int) -> String
     var onRatio: ((String, Double) -> Void)?
     @ViewBuilder let pane: (Int) -> Pane
 
-    var body: some View {
-        render(node, path: "")
+    /// 拖动中的分隔条路径与累计位移：拖动期间只移动指示线，松手才提交比例。
+    /// 旧实现每帧写布局树 → 终端 NSView 连续 resize/重排，肉眼可见抖动（2026-11-10）
+    @State private var dragPath: String?
+    @State private var dragDelta: CGFloat = 0
+
+    private struct PaneItem: Identifiable {
+        let index: Int
+        let key: String
+        let rect: CGRect
+        var id: String { key }
     }
 
-    /// 递归渲染（AnyView 断开不透明类型自引用）
-    private func render(_ node: Box, path: String) -> AnyView {
+    private struct DividerItem: Identifiable {
+        let path: String
+        let axis: SplitAxis
+        let ratio: Double
+        let container: CGRect
+        let rect: CGRect
+        var id: String { path }
+    }
+
+    private struct LayoutModel {
+        var panes: [PaneItem] = []
+        var dividers: [DividerItem] = []
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let model = layout(in: CGRect(origin: .zero, size: geo.size))
+            ZStack(alignment: .topLeading) {
+                ForEach(model.panes) { item in
+                    pane(item.index)
+                        .frame(width: item.rect.width, height: item.rect.height)
+                        .offset(x: item.rect.minX, y: item.rect.minY)
+                }
+                ForEach(model.dividers) { divider in
+                    let active = dragPath == divider.path
+                    let extent = divider.axis == .horizontal
+                        ? divider.container.width : divider.container.height
+                    DividerHandle(axis: divider.axis, active: active, onDrag: { delta in
+                        if dragPath != divider.path {
+                            dragPath = divider.path
+                            dragDelta = 0
+                        }
+                        // 预览位移限制在 10%~90% 比例区间内
+                        let minDelta = (0.1 - divider.ratio) * extent
+                        let maxDelta = (0.9 - divider.ratio) * extent
+                        dragDelta = min(maxDelta, max(minDelta, dragDelta + delta))
+                    }, onEnd: {
+                        guard dragPath == divider.path, extent > 0 else { return }
+                        let ratio = min(0.9, max(0.1, divider.ratio + dragDelta / extent))
+                        onRatio?(divider.path, ratio)
+                        dragPath = nil
+                        dragDelta = 0
+                    })
+                    .frame(width: divider.axis == .horizontal ? 6 : divider.container.width,
+                           height: divider.axis == .vertical ? 6 : divider.container.height)
+                    .offset(x: divider.rect.minX + (divider.axis == .horizontal && active ? dragDelta : 0),
+                            y: divider.rect.minY + (divider.axis == .vertical && active ? dragDelta : 0))
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+        }
+    }
+
+    private func layout(in rect: CGRect) -> LayoutModel {
+        var model = LayoutModel()
+        collect(node, rect: rect, path: "", into: &model)
+        return model
+    }
+
+    private func collect(_ node: Box, rect: CGRect, path: String, into model: inout LayoutModel) {
         switch node {
         case .pane(let idx):
-            AnyView(pane(idx))
+            model.panes.append(PaneItem(index: idx, key: paneKey(idx), rect: rect))
         case .split(let axis, let ratio, let top, let bottom):
+            let thickness: CGFloat = 6
             if axis == .horizontal {
-                AnyView(HSplit(path: path, ratio: ratio, onRatio: onRatio) {
-                    render(top, path: path + "l")
-                } bottom: {
-                    render(bottom, path: path + "r")
-                })
+                let avail = max(0, rect.width - thickness)
+                let topW = avail * ratio
+                let topRect = CGRect(x: rect.minX, y: rect.minY, width: topW, height: rect.height)
+                let divRect = CGRect(x: rect.minX + topW, y: rect.minY,
+                                     width: thickness, height: rect.height)
+                let botRect = CGRect(x: divRect.maxX, y: rect.minY,
+                                     width: max(0, rect.width - topW - thickness), height: rect.height)
+                model.dividers.append(DividerItem(path: path, axis: .horizontal, ratio: ratio,
+                                                  container: rect, rect: divRect))
+                collect(top, rect: topRect, path: path + "l", into: &model)
+                collect(bottom, rect: botRect, path: path + "r", into: &model)
             } else {
-                AnyView(VSplit(path: path, ratio: ratio, onRatio: onRatio) {
-                    render(top, path: path + "l")
-                } bottom: {
-                    render(bottom, path: path + "r")
-                })
-            }
-        }
-    }
-}
-
-/// 左右分隔容器（拖动分隔条调比例）
-struct HSplit<Top: View, Bottom: View>: View {
-    @Environment(\.palette) private var p
-    let path: String
-    @State var ratio: Double
-    var onRatio: ((String, Double) -> Void)?
-    @ViewBuilder let top: () -> Top
-    @ViewBuilder let bottom: () -> Bottom
-
-    init(path: String, ratio: Double, onRatio: ((String, Double) -> Void)?,
-         @ViewBuilder top: @escaping () -> Top,
-         @ViewBuilder bottom: @escaping () -> Bottom) {
-        self.path = path
-        _ratio = State(initialValue: ratio)
-        self.onRatio = onRatio
-        self.top = top
-        self.bottom = bottom
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            HStack(spacing: 0) {
-                top()
-                    .frame(width: max(80, geo.size.width * ratio - 2))
-                DividerHandle(axis: .horizontal) { delta in
-                    let newRatio = min(0.9, max(0.1, ratio + delta / geo.size.width))
-                    ratio = newRatio
-                    onRatio?(path, newRatio)
-                }
-                .frame(width: 4)
-                bottom()
-                    .frame(maxWidth: .infinity)
-            }
-        }
-    }
-}
-
-/// 上下分隔容器
-struct VSplit<Top: View, Bottom: View>: View {
-    @Environment(\.palette) private var p
-    let path: String
-    @State var ratio: Double
-    var onRatio: ((String, Double) -> Void)?
-    @ViewBuilder let top: () -> Top
-    @ViewBuilder let bottom: () -> Bottom
-
-    init(path: String, ratio: Double, onRatio: ((String, Double) -> Void)?,
-         @ViewBuilder top: @escaping () -> Top,
-         @ViewBuilder bottom: @escaping () -> Bottom) {
-        self.path = path
-        _ratio = State(initialValue: ratio)
-        self.onRatio = onRatio
-        self.top = top
-        self.bottom = bottom
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            VStack(spacing: 0) {
-                top()
-                    .frame(height: max(60, geo.size.height * ratio - 2))
-                DividerHandle(axis: .vertical) { delta in
-                    let newRatio = min(0.9, max(0.1, ratio + delta / geo.size.height))
-                    ratio = newRatio
-                    onRatio?(path, newRatio)
-                }
-                .frame(height: 4)
-                bottom()
-                    .frame(maxHeight: .infinity)
+                let avail = max(0, rect.height - thickness)
+                let topH = avail * ratio
+                let topRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: topH)
+                let divRect = CGRect(x: rect.minX, y: rect.minY + topH,
+                                     width: rect.width, height: thickness)
+                let botRect = CGRect(x: rect.minX, y: divRect.maxY, width: rect.width,
+                                     height: max(0, rect.height - topH - thickness))
+                model.dividers.append(DividerItem(path: path, axis: .vertical, ratio: ratio,
+                                                  container: rect, rect: divRect))
+                collect(top, rect: topRect, path: path + "l", into: &model)
+                collect(bottom, rect: botRect, path: path + "r", into: &model)
             }
         }
     }
@@ -219,24 +226,40 @@ struct VSplit<Top: View, Bottom: View>: View {
 struct DividerHandle: View {
     @Environment(\.palette) private var p
     let axis: SplitAxis
+    /// 拖动中：指示线高亮（比例由父视图在松手时提交）
+    let active: Bool
     let onDrag: (CGFloat) -> Void
+    let onEnd: () -> Void
 
     @State private var dragging = false
+    /// 上一事件累计位移：只取增量叠加（累计值直接叠加会让比例一帧打到上下限）
+    @State private var lastTranslation: CGFloat = 0
 
     var body: some View {
         ZStack {
+            // 可见线 1px（拖动中 2px amber）；6px 热区由外层容器 frame 决定
             Rectangle()
-                .fill(p.line)
+                .fill(active ? p.amber : p.line)
+                .frame(width: axis == .horizontal ? (active ? 2 : 1) : nil,
+                       height: axis == .vertical ? (active ? 2 : 1) : nil)
             Rectangle()
-                .fill(dragging ? p.amber.opacity(0.6) : .clear)
+                .fill(dragging ? p.amber.opacity(0.25) : Color.clear)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 1)
                         .onChanged { value in
                             dragging = true
-                            onDrag(axis == .horizontal ? value.translation.width : value.translation.height)
+                            let current = axis == .horizontal
+                                ? value.translation.width : value.translation.height
+                            let delta = current - lastTranslation
+                            lastTranslation = current
+                            onDrag(delta)
                         }
-                        .onEnded { _ in dragging = false }
+                        .onEnded { _ in
+                            dragging = false
+                            lastTranslation = 0
+                            onEnd()
+                        }
                 )
         }
         .onHover { hover in

@@ -30,6 +30,9 @@ final class TelemetryStore: ObservableObject {
     static let capacity = 60
     /// 软看门狗阈值（秒）：2 个间隔无事件 → 降级（兜住 Rust 侧静默死亡）；随间隔联动
     static var watchdogSecs: Double { Double(intervalSecs) * 2 }
+    /// 启动重试上限与间隔（2026-11-10 加固：瞬时失败不得让整场遥测失联）
+    private static let maxStartAttempts = 3
+    private static let startRetryDelaySecs: UInt64 = 1
 
     @Published private(set) var phase: TelemetryPhase = .idle
     @Published private(set) var latest: TelemetrySample?
@@ -41,6 +44,8 @@ final class TelemetryStore: ObservableObject {
     private var watchdogTask: Task<Void, Never>?
     private var lastSampleAt = Date.distantPast
     private var started = false
+    /// 启动重试任务（失败退避重试；stop 时取消）
+    private var retryTask: Task<Void, Never>?
 
     init(session: TerminalSession) {
         self.session = session
@@ -49,6 +54,7 @@ final class TelemetryStore: ObservableObject {
     deinit {
         pumpTask?.cancel()
         watchdogTask?.cancel()
+        retryTask?.cancel()
     }
 
     /// 首次启动：bridge start + 起泵 + 起看门狗（幂等；重复调用忽略）
@@ -59,26 +65,7 @@ final class TelemetryStore: ObservableObject {
         // 看门狗基准重置（review P2）：复活首样本要 bridge+首个间隔才到，
         // 不重置会在首样本前误判「超时」闪一帧不可用
         lastSampleAt = Date()
-        let session = session
-        let interval = Self.intervalSecs
-        Task.detached(priority: .utility) {
-            do {
-                try await session.telemetryStartBridge(intervalSecs: interval)
-            } catch {
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    // 可重试失败（会话未就绪/瞬时）：回滚启动态并撤销本轮已起的泵/看门狗
-                    // （曾不取消——每次失败启动泄漏一对任务，review P2），
-                    // 等下次相位变化再试，不置降级（曾致 connecting 阶段误判后永久「遥测不可用」）
-                    self.pumpTask?.cancel()
-                    self.watchdogTask?.cancel()
-                    self.pumpTask = nil
-                    self.watchdogTask = nil
-                    self.started = false
-                    self.phase = .idle
-                }
-            }
-        }
+        beginBridge(attempt: 1)
         pumpTask = Task { [weak self] in
             let stream = await session.subscribeTelemetryEvents()
             for await event in stream {
@@ -98,10 +85,43 @@ final class TelemetryStore: ObservableObject {
         }
     }
 
+    /// bridge 启动（失败退避重试；耗尽后回滚启动态，等下次相位变化再试）
+    private func beginBridge(attempt: Int) {
+        let session = session
+        Task.detached(priority: .utility) { [weak self] in
+            do {
+                try await session.telemetryStartBridge(intervalSecs: Self.intervalSecs)
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.started else { return }
+                    if attempt < Self.maxStartAttempts {
+                        self.retryTask = Task { [weak self] in
+                            try? await Task.sleep(nanoseconds: Self.startRetryDelaySecs * 1_000_000_000)
+                            guard let self, !Task.isCancelled, self.started else { return }
+                            self.beginBridge(attempt: attempt + 1)
+                        }
+                        return
+                    }
+                    // 重试耗尽：撤销本轮已起的泵/看门狗（曾不取消——每次失败启动泄漏一对任务，review P2），
+                    // 回滚启动态，等下次相位变化再试（曾致 connecting 阶段误判后永久「遥测不可用」）
+                    self.pumpTask?.cancel()
+                    self.watchdogTask?.cancel()
+                    self.pumpTask = nil
+                    self.watchdogTask = nil
+                    self.retryTask = nil
+                    self.started = false
+                    self.phase = .idle
+                }
+            }
+        }
+    }
+
     /// 停止：bridge stop + 泵/看门狗取消（切 tab/断开时由 MainWindowView 调度）
     func stop() {
         guard started else { return }
         started = false
+        retryTask?.cancel()
+        retryTask = nil
         pumpTask?.cancel()
         watchdogTask?.cancel()
         pumpTask = nil

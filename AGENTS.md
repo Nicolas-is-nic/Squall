@@ -104,3 +104,4 @@ ssh-client/
 - **2026-11-09 晚 UI 修复轮**（已真机验收）：连接态浮层点击被终端 NSView 吃掉（契约 11）；SFTP 双击手势（simultaneousGesture）；冲突弹窗重命名裸文件名拼回目录+候选名查重+批量决策作用域；设置页两区块 leading 对齐+drawerField（120/.leading）+自绘 placeholder；管理器空态引导+搜索无匹配区分；导入保真（契约 12）；导入导出弹窗幂等防连点（disabled+guard+sheet 挂载）
 - **2026-11-10 遥测侧栏**（已真机验收，阿里云+mac-mini 双 Debian）：TARGET 身份 kv+相位圆点+SessionStore 状态链；TREND 内存/CPU 双 tab+sparkline 固定量程；Rust exec 采样通道（契约 13 四律）；三真机 bug 教训：reactor panic/connecting 时序/channel 泄漏；review P0×1（代际复活）+P1×4+P2×8 全吸收；Rust 11 测+Swift 51 测全绿
 - 待办（人工验收）：M1 云主机走查、M3 隧道/跳板真机、M4 lrzsz/trzsz 实收发、M5 走查项、M0-11 快捷键提取、UI 并排比对；review 遗留 P2（L10n 重复键防护、ioreg 换 IOKit、导出弱口令警示）
+- 待办（下一轮开发）：标签页支持拖动排序（前后移动位置）、右键标签页重命名

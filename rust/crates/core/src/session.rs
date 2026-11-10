@@ -193,6 +193,11 @@ impl Session {
         for (k, v) in &cfg.env {
             cmd.env(k, v);
         }
+        // 本地会话补默认 TERM：GUI 启动的 app 环境没有 TERM，zsh 取不到 terminfo
+        // 就发不出光标左移序列，Backspace 只回显一个空格（删字成功但视觉像插入空格，2026-11-10）
+        if !cfg.env.iter().any(|(k, _)| k == "TERM") {
+            cmd.env("TERM", "xterm-256color");
+        }
         if let Some(dir) = &cfg.cwd {
             cmd.cwd(dir);
         }

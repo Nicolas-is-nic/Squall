@@ -26,6 +26,16 @@ struct MainWindowView: View {
     @State private var showBroadcast = false
     /// 「新建主机」入口打开管理器时直接进新建表单
     @State private var managerStartsNew = false
+    /// 收缩分屏前的确认（M5a：多余窗格关闭会结束会话）
+    @State private var pendingSplitPreset: SplitPreset?
+    /// 分屏预设下拉展开态（自绘面板：系统 Menu 会把自定义 label 渲染成模板白字）
+    @State private var showSplitMenu = false
+    /// 引导页「连接主机」的目标窗格（管理器选完书签后写回该槽位）
+    private struct PaneTarget: Equatable {
+        let tabID: UUID
+        let slotID: UUID
+    }
+    @State private var pendingPaneTarget: PaneTarget?
     var body: some View {
         VStack(spacing: 0) {
             TitlebarView()
@@ -51,15 +61,19 @@ struct MainWindowView: View {
                                 // SwiftUI 丢弃，导致每次求值重建新实例（面板跳回初始路径 /、
                                 // 事件订阅被顶掉、列表等待者孤儿化挂死——传输后跳根目录的根因）
                                 if let item = store.tabItems.first(where: { $0.id == id }),
-                                   item.kind == "ssh", item.showsSftp {
-                                    _ = sftpStore(for: item.session)
+                                   item.kind == "ssh", item.showsSftp,
+                                   let session = item.session {
+                                    _ = sftpStore(for: session)
                                 }
                             }
                         },
                         tunnelAvailable: currentSshSession != nil,
                         onToggleTunnels: { showTunnels.toggle() },
+                        splitAvailable: store.selectedTabID != nil,
+                        splitMenuOpen: showSplitMenu,
+                        onToggleSplitMenu: { showSplitMenu.toggle() },
                         onSelect: { store.selectedTabID = $0 },
-                        onClose: { store.close($0) }
+                        onClose: { store.closeTab(id: $0) }
                     )
                     content
                 }
@@ -84,10 +98,18 @@ struct MainWindowView: View {
                 ManagerOverlay(
                     bookmarks: bookmarksStore,
                     startsNew: managerStartsNew,
-                    onConnect: { store.newSession($0) },
+                    onConnect: { cfg in
+                        if let target = pendingPaneTarget {
+                            store.connectPane(tabID: target.tabID, slotID: target.slotID, config: cfg)
+                            pendingPaneTarget = nil
+                        } else {
+                            store.newSession(cfg)
+                        }
+                    },
                     onClose: {
                         showManager = false
                         managerStartsNew = false
+                        pendingPaneTarget = nil
                     }
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.98)))
@@ -130,10 +152,59 @@ struct MainWindowView: View {
         }
         .animation(p.menuAnimation, value: showQuickCommands)
         .animation(p.menuAnimation, value: showBroadcast)
+
+        // 分屏预设收缩确认（M5a：多余窗格关闭前确认）
+        .overlay {
+            if let preset = pendingSplitPreset {
+                SquallModal(title: L10n.t("split.confirm.title"), width: 400,
+                            onDismiss: { pendingSplitPreset = nil }) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(L10n.t("split.confirm.message", preset.label))
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.fog)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ModalButtonRow(cancelTitle: L10n.t("common.cancel"),
+                                       onCancel: { pendingSplitPreset = nil },
+                                       confirmTitle: L10n.t("split.confirm.ok"),
+                                       confirmDanger: true,
+                                       onConfirm: {
+                                           if let id = store.selectedTabID,
+                                              let item = store.tabItems.first(where: { $0.id == id }) {
+                                               store.applyPreset(preset, to: item)
+                                           }
+                                           pendingSplitPreset = nil
+                                       })
+                    }
+                }
+                .zIndex(180)
+            }
+        }
+        .animation(p.menuAnimation, value: pendingSplitPreset != nil)
+
+        // 分屏预设下拉（M5a）：自绘面板锚在 tabbar 下方
+        .overlay {
+            if showSplitMenu {
+                ZStack(alignment: .topTrailing) {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { showSplitMenu = false }
+                    SquallContextMenuView(entries: splitMenuEntries,
+                                          onDismiss: { showSplitMenu = false })
+                        .padding(.top, LayoutMetrics.titlebarHeight + LayoutMetrics.tabbarHeight + 6)
+                        .padding(.trailing, 16)
+                }
+                .zIndex(170)
+            }
+        }
+        .animation(p.menuAnimation, value: showSplitMenu)
         // 遥测调度（M-T3）：焦点切换 / tab 增删 / 会话相位变化 → 重算 start/stop
-        .onChange(of: store.selectedTabID) { _ in syncTelemetry() }
+        .onChange(of: store.selectedTabID) { _ in
+            showSplitMenu = false
+            syncTelemetry()
+        }
         .onChange(of: store.sessionStates) { _ in syncTelemetry() }
         .onChange(of: store.sessionMetas) { _ in syncTelemetry() }
+        .onChange(of: focusedPaneKey) { _ in syncTelemetry() }
         // 全局 toast 层（5.9）：最高层级
         .overlay {
             ToastOverlay()
@@ -166,15 +237,15 @@ struct MainWindowView: View {
     private var currentTabPanes: Int {
         guard let id = store.selectedTabID,
               let item = store.tabItems.first(where: { $0.id == id }) else { return 0 }
-        return item.panes.count
+        return item.panes.compactMap(\.session).count
     }
 
     /// 命令发送到焦点窗格（M5b 快速命令）
     private func sendToFocused(_ text: String) {
         guard let id = store.selectedTabID,
               let item = store.tabItems.first(where: { $0.id == id }),
-              item.focusedPane < item.panes.count else { return }
-        let session = item.panes[item.focusedPane]
+              item.focusedPane < item.panes.count,
+              let session = item.panes[item.focusedPane].session else { return }
         try? session.write(Data((text + "\n").utf8))
     }
 
@@ -182,7 +253,7 @@ struct MainWindowView: View {
     private func broadcastToPanes(_ text: String) {
         guard let id = store.selectedTabID,
               let item = store.tabItems.first(where: { $0.id == id }) else { return }
-        for session in item.panes {
+        for session in item.panes.compactMap(\.session) {
             try? session.write(Data(text.utf8))
         }
     }
@@ -190,10 +261,17 @@ struct MainWindowView: View {
     /// 当前选中的 SSH 会话（SFTP 面板宿主）
     private var currentSshSession: TerminalSession? {
         guard let id = store.selectedTabID,
-              let item = store.tabItems.first(where: { $0.id == id }),
-              item.kind == "ssh" else { return nil }
-        pumpTunnelEvents(for: item.session)
-        return item.session
+              let item = store.tabItems.first(where: { $0.id == id }) else { return nil }
+        var candidates: [TerminalSession] = []
+        if item.focusedPane < item.panes.count, let s = item.panes[item.focusedPane].session {
+            candidates.append(s)
+        }
+        candidates.append(contentsOf: item.panes.compactMap(\.session))
+        for session in candidates where store.sessionMetas[session.id]?.isLocal == false {
+            pumpTunnelEvents(for: session)
+            return session
+        }
+        return nil
     }
 
     /// 当前选中 tab 的 SFTP 页开关状态（每 tab 独立）
@@ -207,7 +285,7 @@ struct MainWindowView: View {
         guard let id = store.selectedTabID,
               let item = store.tabItems.first(where: { $0.id == id }),
               item.focusedPane < item.panes.count else { return nil }
-        let pane = item.panes[item.focusedPane]
+        guard let pane = item.panes[item.focusedPane].session else { return nil }
         guard let identity = store.sessionMetas[pane.id] else { return nil }
         let phase: RailTarget.Phase
         switch store.sessionStates[pane.id] {
@@ -225,7 +303,7 @@ struct MainWindowView: View {
         guard let id = store.selectedTabID,
               let item = store.tabItems.first(where: { $0.id == id }),
               item.focusedPane < item.panes.count else { return nil }
-        let pane = item.panes[item.focusedPane]
+        guard let pane = item.panes[item.focusedPane].session else { return nil }
         // kind 判定走 sessionMetas.isLocal（TerminalSession 无 kind 成员；身份随注册时落库）
         guard store.sessionMetas[pane.id]?.isLocal == false else { return nil }
         return telemetryStores[pane.id]
@@ -238,17 +316,18 @@ struct MainWindowView: View {
         if let id = store.selectedTabID,
            let item = store.tabItems.first(where: { $0.id == id }),
            item.focusedPane < item.panes.count {
-            let pane = item.panes[item.focusedPane]
-            // 仅 connected 相位启动：connecting 阶段 Rust 侧 ssh 传输尚未挂接，
-            // 会被误判「本地会话」而永久降级（2026-11-10 真机定位）
-            if store.sessionMetas[pane.id]?.isLocal == false,
-               store.sessionStates[pane.id] == .connected {
-                activePaneID = pane.id
+            if let pane = item.panes[item.focusedPane].session {
+                // 仅 connected 相位启动：connecting 阶段 Rust 侧 ssh 传输尚未挂接，
+                // 会被误判「本地会话」而永久降级（2026-11-10 真机定位）
+                if store.sessionMetas[pane.id]?.isLocal == false,
+                   store.sessionStates[pane.id] == .connected {
+                    activePaneID = pane.id
+                }
             }
         }
         // 后台不采 + 已注销窗格清理（spec §6.4；曾只 stop 不删，store 连同
         // TerminalSession 强引用滞留累积，review P1）
-        let livePaneIDs = Set(store.tabItems.flatMap(\.panes).map(\.id))
+        let livePaneIDs = Set(store.tabItems.flatMap(\.panes).compactMap(\.session).map(\.id))
         telemetryStores = telemetryStores.filter { sid, telemetry in
             if sid == activePaneID { return true }
             if !livePaneIDs.contains(sid) { telemetry.stop(); return false }   // 窗格已关：停后移除
@@ -258,7 +337,7 @@ struct MainWindowView: View {
         if let activePaneID {
             let pane = store.tabItems
                 .first(where: { $0.id == store.selectedTabID })?
-                .panes.first(where: { $0.id == activePaneID })
+                .panes.compactMap(\.session).first(where: { $0.id == activePaneID })
             if let pane {
                 let store = telemetryStores[activePaneID] ?? {
                     let t = TelemetryStore(session: pane)
@@ -266,6 +345,34 @@ struct MainWindowView: View {
                     return t
                 }()
                 store.startIfNeeded()
+            }
+        }
+    }
+
+    /// 焦点窗格键（tab + 窗格索引）：变化时重算遥测 start/stop
+    private var focusedPaneKey: String? {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }) else { return nil }
+        return "\(id.uuidString)/\(item.focusedPane)"
+    }
+
+    /// 分屏预设入口：收缩窗格先确认（多余窗格关闭会结束会话）
+    private func requestSplit(_ preset: SplitPreset) {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }) else { return }
+        if preset.paneCount < item.panes.count {
+            pendingSplitPreset = preset
+        } else {
+            store.applyPreset(preset, to: item)
+        }
+    }
+
+    /// 分屏预设菜单条目（自绘面板，复用右键菜单样式）
+    private var splitMenuEntries: [ContextMenuEntry] {
+        [.caption(L10n.t("split.toggle"))] + SplitPreset.allCases.map { preset in
+            .item(label: preset.label) {
+                showSplitMenu = false
+                requestSplit(preset)
             }
         }
     }
@@ -326,7 +433,8 @@ struct MainWindowView: View {
                             .accessibilityHidden(!(item.id == store.selectedTabID && !item.showsSftp))
                         // 面板只读缓存里的 store（创建只发生在切换按钮的事件上下文）；
                         // 打开过即随 tab 保活，切回终端页不销毁（传输不中断）
-                        if item.kind == "ssh", let sftp = sftpStores[item.session.id] {
+                        if item.kind == "ssh", let session = item.session,
+                           let sftp = sftpStores[session.id] {
                             SftpPanelView(store: sftp, transfers: transfers)
                                 .opacity(item.id == store.selectedTabID && item.showsSftp ? 1 : 0)
                                 .allowsHitTesting(item.id == store.selectedTabID && item.showsSftp)
@@ -351,26 +459,49 @@ struct MainWindowView: View {
 
     /// 分屏窗格渲染（M5a：布局树 + 焦点环）
     private func splitPane(_ item: SessionStore.TabItem) -> some View {
-        SplitLayoutView(node: item.layout, onRatio: { path, ratio in
+        SplitLayoutView(node: item.layout, paneKey: { idx in
+            idx < item.panes.count ? item.panes[idx].id.uuidString : "pane-\(idx)"
+        }, onRatio: { path, ratio in
             store.setRatio(path: path, ratio: ratio, in: item)
         }, pane: { paneIdx in
                 if paneIdx < item.panes.count {
-                    let session = item.panes[paneIdx]
-                    PaneCloseChrome(showsClose: item.panes.count > 1, onClose: { store.closePane(session: session) }) {
-                        TerminalTabView(
-                            session: session,
-                            title: paneIdx == 0 ? item.title : "",
-                            // 多窗格时只关该窗格（布局降级）；单窗格退化为关整个 tab
-                            onClose: { store.closePane(session: session) },
-                            store: store,
-                            reconnectConfig: item.reconnectConfig,
-                            focused: paneIdx == item.focusedPane,
-                            onOpenQuickCommands: { showQuickCommands = true },
-                            onOpenBroadcast: { showBroadcast = true },
-                            floatingLayerActive: showSettings || showManager || showTunnels
-                                || showQuickCommands || showBroadcast
-                        )
-                        .id(session.id)
+                    let slot = item.panes[paneIdx]
+                    PaneCloseChrome(showsClose: item.panes.count > 1,
+                                    onClose: { store.closeSlot(tabID: item.id, slotID: slot.id) }) {
+                        if let session = slot.session {
+                            TerminalTabView(
+                                session: session,
+                                title: paneIdx == 0 ? item.title : "",
+                                // 断线/退出回空窗格引导页（槽位保留）；显式 × 才关窗格
+                                onClose: { store.endPaneSession(session) },
+                                store: store,
+                                reconnectConfig: item.reconnectConfig,
+                                focused: paneIdx == item.focusedPane,
+                                onFocus: { store.focusPane(session) },
+                                onOpenQuickCommands: { showQuickCommands = true },
+                                onOpenBroadcast: { showBroadcast = true },
+                                floatingLayerActive: showSettings || showManager || showTunnels
+                                    || showQuickCommands || showBroadcast || showSplitMenu
+                            )
+                            .id(session.id)
+                        } else {
+                            PaneGuideView(
+                                onLocal: {
+                                    store.focusSlot(tabID: item.id, slotID: slot.id)
+                                    store.connectPane(tabID: item.id, slotID: slot.id,
+                                                      config: SessionConfigSwift.local())
+                                },
+                                onConnectHost: {
+                                    store.focusSlot(tabID: item.id, slotID: slot.id)
+                                    pendingPaneTarget = PaneTarget(tabID: item.id, slotID: slot.id)
+                                    managerStartsNew = false
+                                    showManager = true
+                                }
+                            )
+                            .onTapGesture {
+                                store.focusSlot(tabID: item.id, slotID: slot.id)
+                            }
+                        }
                     }
                     .padding(LayoutMetrics.terminalPadding)
                 } else {
@@ -378,47 +509,9 @@ struct MainWindowView: View {
                 }
         })
         .id(item.id)
-        .overlay(alignment: .topTrailing) {
-            if !item.showsSftp && store.selectedTabID == item.id {
-                splitPresetMenu(item)
-                    .padding(12)
-            }
-        }
     }
 
-    /// 布局预设切换菜单（M5a）
-    private func splitPresetMenu(_ item: SessionStore.TabItem) -> some View {
-        Menu {
-            ForEach(SplitPreset.allCases) { preset in
-                Button(preset.label) {
-                    store.applyPreset(preset, to: item)
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                SquallIcon(kind: .folderOpen, side: 10)
-                Text(L10n.t("split.toggle"))
-                    .font(.system(size: 11))
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 20)
-            .background(Capsule().fill(p.ink2))
-            .overlay(Capsule().stroke(p.line, lineWidth: 1))
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-    }
 
-    private func terminalPane(_ item: SessionStore.TabItem) -> some View {
-        TerminalTabView(
-            session: item.session,
-            title: item.title,
-            onClose: { store.close(item.session) }
-        )
-        .id(item.id)
-        .padding(LayoutMetrics.terminalPadding) // 终端四边内边距 10（4 章）
-    }
 }
 /// 分屏窗格关闭钮（M5a：多窗格时右上角常显 ×；仅关该窗格并降级布局）
 struct PaneCloseChrome<Content: View>: View {
@@ -466,7 +559,9 @@ struct WindowConfigurator: NSViewRepresentable {
             window.titlebarAppearsTransparent = true   // 标题栏透明
             window.titleVisibility = .hidden           // 系统标题文字不画
             window.styleMask.insert(.fullSizeContentView) // 内容延伸到标题栏区
-            window.isMovableByWindowBackground = true  // 背景拖拽（titlebar 整条可拖）
+            // 背景拖拽关闭：开启时 AppKit 会把终端内拖选/分隔条拖动抢成整窗拖动
+            // （全屏无窗口可拖所以正常，窗口模式必现）。标题栏拖拽由 WindowDragArea 接管
+            window.isMovableByWindowBackground = false
             window.backgroundColor = .clear
             // 绿钮恢复可用：拦截系统 zoom（透明标题栏 + fullSizeContentView 下会算出空 frame
             // 导致窗口消失），动作改为原生全屏切换，与 Ctrl+Cmd+F 完全等价
