@@ -56,6 +56,13 @@ ssh-client/
 | Swift 测试 | `cd app && swift test`（44 例；Keychain 相关 1 例偶发抖动，重跑即绿） |
 | 性能基准 | `./scripts/benchmark.sh`（每里程碑收尾跑一次，抄录进性能回归表） |
 
+## GIT 规则
+
+- 本项目禁止使用 `git_stage` / `git_commit` 工具。
+- 提交与推送一律使用原生 git 命令：`git add`、`git commit`、`git push`。
+- 提交格式仍为 `[FEAT]:中文一句话` / `[FIX]:…` / `[REFACTOR]:…`，无正文无 emoji。
+- `git push` 仍需用户明示；未明示不得推送。
+
 ## CODING STANDARDS
 
 - **语言纪律**：代码注释与日志一律中文；UI 字符串禁止硬编码，走 `L10n.t(key)`（中英字典在 `Core/L10n.swift`，双语键齐备）
