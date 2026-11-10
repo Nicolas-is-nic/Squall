@@ -74,6 +74,7 @@ fn make_local_session(command: &str, args: &[&str]) -> (*mut c_void, ScResult) {
     (handle, result)
 }
 
+#[cfg(unix)]
 #[test]
 fn 本地pty会话端到端() {
     let cap = Arc::new(Capture::default());
@@ -101,6 +102,7 @@ fn 本地pty会话端到端() {
     release_user(user);
 }
 
+#[cfg(unix)]
 #[test]
 fn write回显与close幂等() {
     let cap = Arc::new(Capture::default());

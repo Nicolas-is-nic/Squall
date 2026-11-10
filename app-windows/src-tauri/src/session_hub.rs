@@ -1,0 +1,257 @@
+//! Windows 前端的最小会话适配层。
+//!
+//! Phase 0 只接本地 PTY：数据批量投递、写入串行化、关闭幂等。
+//! SSH/SFTP/隧道后续接核心 host 适配层，界面命令不变。
+
+use squall_core::error::codes;
+use squall_core::error::ScError;
+use squall_core::session::Session;
+use squall_core::session::SessionConfig;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+use tauri::ipc::Channel;
+use tauri::ipc::InvokeResponseBody;
+use tauri::AppHandle;
+use tauri::Emitter;
+
+const FLUSH_INTERVAL: Duration = Duration::from_millis(8);
+const FLUSH_BYTES: usize = 64 * 1024;
+
+/// 会话注册表：每个会话一条写线程、一条数据泵。
+pub struct SessionHub {
+    inner: Mutex<HashMap<u64, Arc<SessionEntry>>>,
+    next_id: AtomicU64,
+}
+
+struct SessionEntry {
+    session: Arc<Session>,
+    writer: Sender<WriterCmd>,
+    data_ctx: *mut c_void,
+    event_ctx: *mut c_void,
+}
+
+// 上下文指针只在会话存活期使用；回调静默后由 Drop 统一释放。
+unsafe impl Send for SessionEntry {}
+unsafe impl Sync for SessionEntry {}
+
+impl Drop for SessionEntry {
+    fn drop(&mut self) {
+        unsafe {
+            drop(Box::from_raw(self.data_ctx as *mut DataCtx));
+            drop(Box::from_raw(self.event_ctx as *mut EventCtx));
+        }
+    }
+}
+
+enum WriterCmd {
+    Data(Vec<u8>),
+    Resize(u16, u16),
+    Close,
+}
+
+struct DataCtx {
+    tx: Sender<Vec<u8>>,
+}
+
+struct EventCtx {
+    app: AppHandle,
+    session_id: u64,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct EventPayload {
+    session_id: u64,
+    event: String,
+}
+
+impl SessionHub {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+        }
+    }
+
+    /// 创建本地 PTY 会话并把输出流接到前端 Channel。
+    pub fn create_local(
+        self: &Arc<Self>,
+        app: AppHandle,
+        cols: u16,
+        rows: u16,
+        channel: Channel<InvokeResponseBody>,
+    ) -> Result<u64, ScError> {
+        let shell = squall_core::platform::default_shell();
+        #[cfg(windows)]
+        let args = vec!["/K".to_string(), "chcp 65001>nul".to_string()];
+        #[cfg(not(windows))]
+        let args: Vec<String> = Vec::new();
+
+        let cols = if cols == 0 { 80 } else { cols };
+        let rows = if rows == 0 { 24 } else { rows };
+        let cfg: SessionConfig = serde_json::from_value(serde_json::json!({
+            "kind": "local",
+            "command": shell,
+            "args": args,
+            "cols": cols,
+            "rows": rows,
+        }))
+        .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("本地会话配置解析失败: {e}")))?;
+
+        let session = Session::new_local(&cfg)?;
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+
+        let (data_tx, data_rx) = mpsc::channel::<Vec<u8>>();
+        spawn_data_pump(channel, data_rx);
+        let data_ctx = Box::into_raw(Box::new(DataCtx { tx: data_tx })) as *mut c_void;
+        let event_ctx = Box::into_raw(Box::new(EventCtx { app, session_id: id })) as *mut c_void;
+
+        let (writer_tx, writer_rx) = mpsc::channel::<WriterCmd>();
+        let entry = Arc::new(SessionEntry {
+            session: session.clone(),
+            writer: writer_tx,
+            data_ctx,
+            event_ctx,
+        });
+        let writer_entry = entry.clone();
+        thread::Builder::new()
+            .name(format!("squall-writer-{id}"))
+            .spawn(move || writer_loop(writer_entry, writer_rx))
+            .map_err(|e| ScError::new(codes::LOCAL_IO, format!("写线程启动失败: {e}")))?;
+
+        session.set_data_cb(data_trampoline, data_ctx);
+        session.set_event_cb(event_trampoline, event_ctx);
+        self.inner.lock().unwrap().insert(id, entry);
+        Ok(id)
+    }
+
+    pub fn write(&self, id: u64, data: String) -> Result<(), ScError> {
+        let entry = self.get(id)?;
+        entry
+            .writer
+            .send(WriterCmd::Data(data.into_bytes()))
+            .map_err(|_| ScError::new(codes::PEER_CLOSED, "会话写线程已退出"))
+    }
+
+    pub fn resize(&self, id: u64, cols: u16, rows: u16) -> Result<(), ScError> {
+        let entry = self.get(id)?;
+        entry
+            .writer
+            .send(WriterCmd::Resize(cols, rows))
+            .map_err(|_| ScError::new(codes::PEER_CLOSED, "会话写线程已退出"))
+    }
+
+    /// 幂等关闭：先摘除注册表，写线程负责真正 close 并释放上下文。
+    pub fn close(&self, id: u64) {
+        if let Some(entry) = self.inner.lock().unwrap().remove(&id) {
+            let _ = entry.writer.send(WriterCmd::Close);
+        }
+    }
+
+    fn get(&self, id: u64) -> Result<Arc<SessionEntry>, ScError> {
+        self.inner
+            .lock()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| ScError::new(codes::NULL_HANDLE, "会话不存在或已关闭"))
+    }
+}
+
+impl Drop for SessionHub {
+    fn drop(&mut self) {
+        let entries: Vec<Arc<SessionEntry>> =
+            self.inner.lock().unwrap().drain().map(|(_, v)| v).collect();
+        for entry in entries {
+            let _ = entry.writer.send(WriterCmd::Close);
+        }
+    }
+}
+
+fn writer_loop(entry: Arc<SessionEntry>, rx: Receiver<WriterCmd>) {
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            WriterCmd::Data(bytes) => {
+                let _ = entry.session.write(&bytes);
+            }
+            WriterCmd::Resize(cols, rows) => {
+                let _ = entry.session.resize(cols, rows);
+            }
+            WriterCmd::Close => {
+                entry.session.close();
+                break;
+            }
+        }
+    }
+}
+
+fn spawn_data_pump(channel: Channel<InvokeResponseBody>, rx: Receiver<Vec<u8>>) {
+    let _ = thread::Builder::new()
+        .name("squall-data-pump".into())
+        .spawn(move || {
+            let mut buf: Vec<u8> = Vec::with_capacity(FLUSH_BYTES);
+            loop {
+                match rx.recv_timeout(FLUSH_INTERVAL) {
+                    Ok(chunk) => {
+                        buf.extend_from_slice(&chunk);
+                        if buf.len() >= FLUSH_BYTES && !flush(&channel, &mut buf) {
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if !buf.is_empty() && !flush(&channel, &mut buf) {
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        if !buf.is_empty() {
+                            let _ = flush(&channel, &mut buf);
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+}
+
+fn flush(channel: &Channel<InvokeResponseBody>, buf: &mut Vec<u8>) -> bool {
+    if buf.is_empty() {
+        return true;
+    }
+    let chunk = std::mem::replace(buf, Vec::with_capacity(FLUSH_BYTES));
+    channel.send(InvokeResponseBody::Raw(chunk)).is_ok()
+}
+
+extern "C" fn data_trampoline(user: *mut c_void, data: *const u8, len: usize) {
+    if user.is_null() || (data.is_null() && len > 0) {
+        return;
+    }
+    let ctx = unsafe { &*(user as *const DataCtx) };
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    // 无界队列 + 8ms 批量；不在这里阻塞，避免拖住 PTY/SSH 读泵。
+    let _ = ctx.tx.send(bytes.to_vec());
+}
+
+extern "C" fn event_trampoline(user: *mut c_void, json: *const std::ffi::c_char, len: usize) {
+    if user.is_null() || (json.is_null() && len > 0) {
+        return;
+    }
+    let ctx = unsafe { &*(user as *const EventCtx) };
+    let bytes = unsafe { std::slice::from_raw_parts(json as *const u8, len) };
+    let event = String::from_utf8_lossy(bytes).into_owned();
+    let _ = ctx.app.emit(
+        "squall://event",
+        EventPayload {
+            session_id: ctx.session_id,
+            event,
+        },
+    );
+}

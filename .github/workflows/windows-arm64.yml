@@ -1,0 +1,53 @@
+name: windows-arm64
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 安装 Rust ARM64 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - name: 缓存 Rust 构建
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust -> target
+            app-windows/src-tauri -> target
+
+      - name: 核心单元测试
+        shell: pwsh
+        run: cargo test --manifest-path rust/Cargo.toml -p squall-core --lib
+
+      - name: 安装前端依赖
+        working-directory: app-windows
+        shell: pwsh
+        run: npm install
+
+      - name: 构建 Windows ARM64 安装包
+        working-directory: app-windows
+        shell: pwsh
+        run: npm run tauri build -- --target aarch64-pc-windows-msvc --bundles nsis
+
+      - name: 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: squall-windows-arm64
+          path: app-windows/src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error

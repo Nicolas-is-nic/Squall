@@ -178,10 +178,10 @@ impl Session {
 
     /// 创建本地 PTY 会话：spawn 进程、启动读泵、发 session_opened 事件
     pub fn new_local(cfg: &SessionConfig) -> Result<Arc<Session>, ScError> {
-        let program = cfg.command.clone().unwrap_or_else(|| {
-            // 未指定命令时用用户默认 shell
-            std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string())
-        });
+        let program = cfg
+            .command
+            .clone()
+            .unwrap_or_else(crate::platform::default_shell);
 
         let pty_system = NativePtySystem::default();
         let pair = pty_system

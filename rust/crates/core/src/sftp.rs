@@ -840,8 +840,15 @@ mod tests {
         async fn setstat(&mut self, _id: u32, path: String, attrs: FileAttributes) -> Result<Status, Self::Error> {
             let real = self.real(&path);
             if let Some(perms) = attrs.permissions {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&real, std::fs::Permissions::from_mode(perms)).map_err(io_err)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(perms)).map_err(io_err)?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = (perms, &real);
+                }
             }
             if let Some(size) = attrs.size {
                 let file = std::fs::OpenOptions::new().write(true).open(&real).map_err(io_err)?;
@@ -904,10 +911,13 @@ mod tests {
         assert!(root.join("d2").is_dir());
         // setstat 改权限
         std::fs::write(root.join("f0"), b"x").unwrap();
-        call_inner(&client, &serde_json::json!({"op":"setstat","path":"/f0","permissions":420})).await.unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(root.join("f0")).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o644);
+        #[cfg(unix)]
+        {
+            call_inner(&client, &serde_json::json!({"op":"setstat","path":"/f0","permissions":420})).await.unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(root.join("f0")).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o644);
+        }
         // exists / remove
         let out = call_inner(&client, &json_op("exists", "\"path\":\"/f0\"")).await.unwrap();
         assert_eq!(out["exists"], true);

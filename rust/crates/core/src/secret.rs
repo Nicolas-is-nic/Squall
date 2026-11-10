@@ -122,9 +122,37 @@ fn platform_machine_id() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "windows")]
 fn platform_machine_id() -> Option<String> {
-    // Windows 预留 MachineGuid（本期不实现）
+    // MachineGuid 是安装标识，不是硬件标识；重装会变，克隆可能重复。
+    // /reg:64 避免 32 位注册表视图重定向。
+    let out = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKLM\SOFTWARE\Microsoft\Cryptography",
+            "/v",
+            "MachineGuid",
+            "/reg:64",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("MachineGuid")
+            && let Some(value) = rest.split_whitespace().last()
+        {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn platform_machine_id() -> Option<String> {
     None
 }
 

@@ -8,6 +8,7 @@
 pub mod error;
 pub mod ffi;
 pub mod panic_guard;
+pub mod platform;
 pub mod ringbuf;
 pub mod secret;
 pub mod session;

@@ -326,7 +326,38 @@ async fn run_ssh_connect(
 }
 
 
-/// 对已建立的连接执行认证（密码/私钥/agent；密码被拒自动转键盘交互）
+/// 连接本机 ssh-agent：Unix 走 SSH_AUTH_SOCK；Windows 优先 OpenSSH 命名管道，退回 Pageant。
+async fn connect_agent() -> Result<
+    russh::keys::agent::client::AgentClient<
+        Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin + 'static>,
+    >,
+    ScError,
+> {
+    #[cfg(unix)]
+    {
+        let client = russh::keys::agent::client::AgentClient::connect_env()
+            .await
+            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("连接 ssh-agent 失败: {e}")))?;
+        Ok(client.dynamic())
+    }
+    #[cfg(windows)]
+    {
+        match russh::keys::agent::client::AgentClient::connect_named_pipe(
+            r"\\.\pipe\openssh-ssh-agent",
+        )
+        .await
+        {
+            Ok(client) => Ok(client.dynamic()),
+            Err(_) => {
+                // 管道不可用时退回 PuTTY Pageant；两者都不可用会在枚举身份时报错。
+                let client = russh::keys::agent::client::AgentClient::connect_pageant().await;
+                Ok(client.dynamic())
+            }
+        }
+    }
+}
+
+/// 对已建立的连接执行认证（密码/私钥/agent；密码被拒自动转键盘交互）。
 async fn authenticate(
     handle: &mut Handle<SquallHandler>,
     auth: &SshAuth,
@@ -377,9 +408,7 @@ async fn authenticate(
             }
         }
         SshAuth::Agent => {
-            let mut agent = russh::keys::agent::client::AgentClient::connect_env()
-                .await
-                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("连接 ssh-agent 失败: {e}")))?;
+            let mut agent = connect_agent().await?;
             let identities = agent.request_identities().await.map_err(|e| {
                 ScError::new(codes::CONNECT_FAILED, format!("枚举 agent 身份失败: {e}"))
             })?;
@@ -628,6 +657,6 @@ pub(crate) fn known_hosts_append(host: &str, port: u16, path: Option<&str>, key:
 
 fn known_hosts_path(_host: &str, _port: u16, path: Option<&str>) -> PathBuf {
     path.map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".ssh/known_hosts")
+        crate::platform::home_dir().unwrap_or_default().join(".ssh/known_hosts")
     })
 }

@@ -46,8 +46,7 @@ impl XferState {
 
 /// 下载目录（接收文件落盘）
 fn download_dir() -> String {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    format!("{home}/Downloads")
+    crate::platform::downloads_dir().to_string_lossy().into_owned()
 }
 
 /// 触发串检测

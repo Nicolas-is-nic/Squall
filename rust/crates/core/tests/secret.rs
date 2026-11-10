@@ -3,13 +3,22 @@
 use squall_core::error::codes;
 use squall_core::secret;
 
+/// 用序列化构造配置，避免 Windows 路径反斜杠破坏 JSON 转义。
+fn cfg_json(salt: &str, dir: &std::path::Path) -> String {
+    serde_json::json!({
+        "salt_b64": salt,
+        "device_dir": dir.to_string_lossy(),
+    })
+    .to_string()
+}
+
 /// 独立临时目录 + 独立 salt 初始化（每个用例独立密钥，互不串扰）
 fn init_isolated(tag: &str) -> String {
     let dir = std::env::temp_dir().join(format!("squall-secret-test-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let salt = secret::gen_salt().unwrap();
-    let cfg = format!(r#"{{"salt_b64":"{salt}","device_dir":"{}"}}"#, dir.display());
+    let cfg = cfg_json(&salt, &dir);
     secret::init(&cfg).unwrap();
     dir.display().to_string()
 }
@@ -91,7 +100,7 @@ fn 未初始化调用报7001() {
     let dir = std::env::temp_dir().join("squall-secret-test-noinit");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let bad = format!(r#"{{"salt_b64":"!!!非法!!!","device_dir":"{}"}}"#, dir.display());
+    let bad = cfg_json("!!!非法!!!", &dir);
     let err = secret::init(&bad).unwrap_err();
     assert_eq!(err.code, codes::INVALID_ARG, "坏 salt 应报参数错");
 }
@@ -102,11 +111,11 @@ fn init失败后可重试() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // 第一次坏参数失败
-    let bad = format!(r#"{{"salt_b64":"!!!","device_dir":"{}"}}"#, dir.display());
+    let bad = cfg_json("!!!", &dir);
     assert!(secret::init(&bad).is_err());
     // 重试好参数成功（RwLock 语义：失败不留半状态）
     let salt = secret::gen_salt().unwrap();
-    let good = format!(r#"{{"salt_b64":"{salt}","device_dir":"{}"}}"#, dir.display());
+    let good = cfg_json(&salt, &dir);
     secret::init(&good).unwrap();
     let blob = secret::encrypt("retry-ok").unwrap();
     assert_eq!(secret::decrypt(&blob).unwrap().as_str(), "retry-ok");
@@ -135,7 +144,7 @@ fn 同salt重启语义密钥稳定() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let salt = secret::gen_salt().unwrap();
-    let cfg = format!(r#"{{"salt_b64":"{salt}","device_dir":"{}"}}"#, dir.display());
+    let cfg = cfg_json(&salt, &dir);
     secret::init(&cfg).unwrap();
     let blob = secret::encrypt("stable").unwrap();
     // 二次 init（幂等重启路径）
