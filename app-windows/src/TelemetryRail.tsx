@@ -1,0 +1,98 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useRef, useState } from "react";
+
+type Sample = {
+  cpu_pct?: number;
+  mem_used_mb?: number;
+  mem_total_mb?: number;
+  err?: string;
+};
+
+type Props = {
+  sessionId: number;
+  clientKey: string;
+};
+
+const MAX_SAMPLES = 60;
+
+export default function TelemetryRail({ sessionId, clientKey }: Props) {
+  const [samples, setSamples] = useState<Sample[]>([]);
+  const [error, setError] = useState("");
+  const onCloseRef = useRef(() => {});
+
+  useEffect(() => {
+    setSamples([]);
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+
+    void listen<{ session_id: number; client_key: string; event: string }>(
+      "squall://event",
+      (event) => {
+        if (event.payload.client_key !== clientKey) return;
+        try {
+          const envelope = JSON.parse(event.payload.event) as {
+            type?: string;
+            payload?: Record<string, unknown>;
+          };
+          if (envelope.type !== "telemetry_sample") return;
+          const payload = (envelope.payload ?? {}) as Sample;
+          setSamples((prev) => [...prev, payload].slice(-MAX_SAMPLES));
+        } catch {
+          // 忽略异常事件。
+        }
+      },
+    ).then((fn) => {
+      if (disposed) {
+        fn();
+        return;
+      }
+      unlisten = fn;
+      void invoke("telemetry_start", { sessionId, intervalSecs: 2 }).catch((e) =>
+        setError(String(e)),
+      );
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+      void invoke("telemetry_stop", { sessionId }).catch(() => {});
+    };
+  }, [sessionId, clientKey]);
+
+  const latest = samples.length > 0 ? samples[samples.length - 1] : null;
+  const cpu = typeof latest?.cpu_pct === "number" ? latest.cpu_pct : null;
+  const memUsed = typeof latest?.mem_used_mb === "number" ? latest.mem_used_mb : null;
+  const memTotal = typeof latest?.mem_total_mb === "number" ? latest.mem_total_mb : null;
+  const points = samples
+    .filter((item) => typeof item.cpu_pct === "number")
+    .slice(-40)
+    .map((item, index, list) => {
+      const x = list.length <= 1 ? 0 : (index / (list.length - 1)) * 160;
+      const y = 44 - (Math.min(100, Math.max(0, item.cpu_pct ?? 0)) / 100) * 44;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+
+  return (
+    <div className="rail-block">
+      <div className="rail-caption">TREND</div>
+      {error && <div className="rail-error">{error}</div>}
+      <div className="rail-metrics">
+        <span>CPU</span>
+        <b>{cpu === null ? "--" : `${cpu.toFixed(0)}%`}</b>
+        <span>MEM</span>
+        <b>
+          {memUsed === null || memTotal === null
+            ? "--"
+            : `${Math.round(memUsed)}/${Math.round(memTotal)}M`}
+        </b>
+      </div>
+      <svg className="rail-spark" viewBox="0 0 160 44" preserveAspectRatio="none">
+        <line x1="0" y1="44" x2="160" y2="44" stroke="#1f2530" strokeWidth="1" />
+        {points && <polyline points={points} fill="none" stroke="#f5a623" strokeWidth="1.2" />}
+      </svg>
+      {latest?.err && <div className="rail-error">{latest.err}</div>}
+    </div>
+  );
+}

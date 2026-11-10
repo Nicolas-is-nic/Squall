@@ -1,0 +1,63 @@
+import TelemetryRail from "./TelemetryRail";
+
+export type RailTarget = {
+  username: string;
+  host: string;
+  port: number;
+  isLocal: boolean;
+  status: string;
+};
+
+type Props = {
+  target: RailTarget | null;
+  telemetry: { sessionId: number; clientKey: string } | null;
+  onOpenSettings: () => void;
+};
+
+export default function RailView({ target, telemetry, onOpenSettings }: Props) {
+  const phase =
+    target === null
+      ? "closed"
+      : target.status === "已连接"
+        ? "connected"
+        : target.status.startsWith("正在")
+          ? "connecting"
+          : "closed";
+
+  return (
+    <aside className="rail">
+      <div className="rail-block">
+        <div className="rail-caption">
+          TARGET
+          {phase !== "closed" && <span className={`phase-dot ${phase}`} />}
+        </div>
+        {target === null ? (
+          <div className="rail-empty">无活动会话</div>
+        ) : (
+          <div className="rail-kv">
+            <span>USER</span>
+            <b>{target.username || "--"}</b>
+            <span>HOST</span>
+            <b>{target.isLocal ? "本地" : target.host}</b>
+            <span>ADDR</span>
+            <b className="accent">
+              {target.isLocal
+                ? "PTY"
+                : target.port === 22
+                  ? target.host
+                  : `${target.host}:${target.port}`}
+            </b>
+          </div>
+        )}
+      </div>
+
+      {telemetry && <TelemetryRail sessionId={telemetry.sessionId} clientKey={telemetry.clientKey} />}
+
+      <div className="rail-spacer" />
+      <div className="rail-footer">Squall · 疾风终端</div>
+      <button className="rail-settings" onClick={onOpenSettings}>
+        设置
+      </button>
+    </aside>
+  );
+}

@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
-import TerminalPane from "./TerminalPane";
+import RailView, { type RailTarget } from "./RailView";
 import SftpDialog from "./SftpDialog";
-import TelemetryDialog from "./TelemetryDialog";
+import TerminalPane from "./TerminalPane";
 import type { AppSettings, Bookmark, Tab } from "./types";
 import "./styles.css";
 
@@ -25,30 +25,38 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [showManager, setShowManager] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [showSftp, setShowSftp] = useState(false);
-  const [showTelemetry, setShowTelemetry] = useState(false);
   const [managerDraft, setManagerDraft] = useState<Bookmark>(emptyBookmark);
   const [managerError, setManagerError] = useState("");
   const localSeq = useRef(0);
 
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
+  const showHome = activeTab === null;
+  const showSftp = activeTab?.view === "sftp";
+  const railTarget: RailTarget | null = activeTab
+    ? {
+        username: activeTab.connection.kind === "ssh" ? activeTab.connection.username : "local",
+        host: activeTab.connection.kind === "ssh" ? activeTab.connection.host : "本地",
+        port: activeTab.connection.kind === "ssh" ? activeTab.connection.port : 0,
+        isLocal: activeTab.connection.kind === "local",
+        status: activeTab.status,
+      }
+    : null;
+  const telemetry =
+    activeTab?.connection.kind === "ssh" && activeTab.sessionId !== null
+      ? { sessionId: activeTab.sessionId, clientKey: activeTab.clientKey }
+      : null;
 
   useEffect(() => {
     void invoke<Bookmark[]>("list_bookmarks").then(setBookmarks).catch(() => {});
     void invoke<AppSettings>("load_settings").then(setSettings).catch(() => {});
   }, []);
 
-  useEffect(() => {
-    setShowSftp(false);
-    setShowTelemetry(false);
-  }, [activeId]);
-
   function addTab(connection: Tab["connection"], title: string) {
     const id = crypto.randomUUID();
     const clientKey = crypto.randomUUID();
     setTabs((prev) => [
       ...prev,
-      { id, clientKey, title, connection, status: "正在连接...", sessionId: null },
+      { id, clientKey, title, connection, status: "正在连接...", sessionId: null, view: "terminal" },
     ]);
     setActiveId(id);
   }
@@ -87,6 +95,14 @@ export default function App() {
 
   function setSession(tabId: string, sessionId: number | null) {
     setTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, sessionId } : tab)));
+  }
+
+  function toggleSftp(tabId: string) {
+    setTabs((prev) =>
+      prev.map((tab) =>
+        tab.id === tabId ? { ...tab, view: tab.view === "sftp" ? "terminal" : "sftp" } : tab,
+      ),
+    );
   }
 
   async function saveBookmark() {
@@ -152,107 +168,108 @@ export default function App() {
     <div className="app">
       <div className="titlebar">
         <span className="brand">SQUALL</span>
-        <span className="sub">疾风终端 / Windows Phase 0</span>
+        <span className="sub">疾风终端</span>
         <span className="spacer" />
-        <span className="status">{activeTab?.status ?? "等待连接"}</span>
-        <button
-          onClick={() => {
-            setManagerError("");
-            setShowManager(true);
-          }}
-        >
-          管理器
-        </button>
-        <button
-          onClick={() => {
-            setModalError("");
-            setShowSettings(true);
-          }}
-        >
-          设置
-        </button>
-        <button onClick={createLocal}>本地</button>
-        <button
-          onClick={() => {
-            setModalError("");
-            setShowSsh(true);
-          }}
-        >
-          SSH
-        </button>
-        <button
-          disabled={activeTab?.connection.kind !== "ssh" || activeTab?.sessionId == null}
-          onClick={() => setShowSftp(true)}
-        >
-          SFTP
-        </button>
-        <button
-          disabled={activeTab?.connection.kind !== "ssh" || activeTab?.sessionId == null}
-          onClick={() => setShowTelemetry(true)}
-        >
-          遥测
-        </button>
-        <button className="ghost" disabled={!activeTab} onClick={() => activeTab && closeTab(activeTab.id)}>
-          关闭
-        </button>
+        <span className="status">{activeTab?.status ?? ""}</span>
       </div>
 
-      {tabs.length > 0 && (
-        <div className="tabbar">
-          {tabs.map((tab) => (
-            <div
-              key={tab.id}
-              className={`tab ${tab.id === activeId ? "active" : ""}`}
-              onClick={() => setActiveId(tab.id)}
+      <div className="body">
+        <RailView target={railTarget} telemetry={telemetry} onOpenSettings={() => setShowSettings(true)} />
+
+        <div className="main">
+          <div className="tabbar">
+            <button
+              className="tabbar-btn"
+              onClick={() => {
+                setManagerError("");
+                setShowManager(true);
+              }}
             >
-              <span className="tab-title">{tab.title}</span>
-              <span
-                className="tab-close"
-                role="button"
-                aria-label="关闭标签"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  closeTab(tab.id);
-                }}
-              >
-                ×
-              </span>
+              管理器
+            </button>
+            <div className="tabs-strip">
+              {tabs.map((tab) => (
+                <div
+                  key={tab.id}
+                  className={`tab ${tab.id === activeId ? "active" : ""}`}
+                  onClick={() => setActiveId(tab.id)}
+                >
+                  <span className="tab-title">{tab.title}</span>
+                  <span
+                    className="tab-close"
+                    role="button"
+                    aria-label="关闭标签"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      closeTab(tab.id);
+                    }}
+                  >
+                    ×
+                  </span>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      )}
+            <button className="tabbar-btn" onClick={() => setActiveId(null)} title="新建会话">
+              +
+            </button>
+            <span className="spacer" />
+            <button
+              className={`tabbar-btn ${showSftp ? "active" : ""}`}
+              disabled={activeTab?.connection.kind !== "ssh" || activeTab?.sessionId == null}
+              onClick={() => activeTab && toggleSftp(activeTab.id)}
+            >
+              SFTP
+            </button>
+          </div>
 
-      <div className="panes">
-        {tabs.map((tab) => (
-          <div key={tab.id} className={`pane ${tab.id === activeId ? "active" : ""}`}>
-            <div className="pane-inner">
-              <TerminalPane
-                tabId={tab.id}
-                connection={tab.connection}
-                active={tab.id === activeId}
-                fontSize={settings.fontSize}
-                scrollback={settings.scrollback}
-                clientKey={tab.clientKey}
-                onSession={setSession}
-                onStatus={setStatus}
+          <div className="content">
+            <div className={`panes ${showHome || showSftp ? "hidden" : ""}`}>
+              {tabs.map((tab) => (
+                <div
+                  key={tab.id}
+                  className={`pane ${tab.id === activeId && tab.view === "terminal" ? "active" : ""}`}
+                >
+                  <div className="pane-inner">
+                    <TerminalPane
+                      tabId={tab.id}
+                      connection={tab.connection}
+                      active={tab.id === activeId && tab.view === "terminal"}
+                      fontSize={settings.fontSize}
+                      scrollback={settings.scrollback}
+                      clientKey={tab.clientKey}
+                      onStatus={setStatus}
+                      onSession={setSession}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {showHome && (
+              <div className="home">
+                <div className="empty-brand">SQUALL</div>
+                <div className="empty-title">疾风终端</div>
+                <div className="empty-hint">新建本地终端，或连接一台 SSH 主机。</div>
+                <div className="empty-actions">
+                  <button className="primary" onClick={createLocal}>
+                    本地终端
+                  </button>
+                  <button onClick={() => setShowSsh(true)}>SSH 连接</button>
+                </div>
+              </div>
+            )}
+
+            {!showHome && showSftp && activeTab && activeTab.connection.kind === "ssh" && activeTab.sessionId !== null && (
+              <SftpDialog
+                embedded
+                sessionId={activeTab.sessionId}
+                clientKey={activeTab.clientKey}
+                title={activeTab.title}
+                onClose={() => toggleSftp(activeTab.id)}
               />
-            </div>
+            )}
           </div>
-        ))}
-
-        {tabs.length === 0 && (
-          <div className="empty">
-            <div className="empty-brand">SQUALL</div>
-            <div className="empty-title">疾风终端</div>
-            <div className="empty-hint">新建本地终端，或连接一台 SSH 主机。</div>
-            <div className="empty-actions">
-              <button className="primary" onClick={createLocal}>
-                本地终端
-              </button>
-              <button onClick={() => setShowSsh(true)}>SSH 连接</button>
-            </div>
-          </div>
-        )}
+        </div>
       </div>
 
       {showSsh && (
@@ -277,19 +294,11 @@ export default function App() {
             <div className="split">
               <label>
                 端口
-                <input
-                  value={sshPort}
-                  onChange={(event) => setSshPort(event.target.value)}
-                  inputMode="numeric"
-                />
+                <input value={sshPort} onChange={(event) => setSshPort(event.target.value)} inputMode="numeric" />
               </label>
               <label>
                 用户名
-                <input
-                  value={sshUser}
-                  onChange={(event) => setSshUser(event.target.value)}
-                  placeholder="root"
-                />
+                <input value={sshUser} onChange={(event) => setSshUser(event.target.value)} placeholder="root" />
               </label>
             </div>
             <label>
@@ -314,7 +323,7 @@ export default function App() {
       )}
 
       {showManager && (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop manager-backdrop">
           <div className="modal manager">
             <h2>连接管理器</h2>
             <div className="manager-list">
@@ -400,9 +409,12 @@ export default function App() {
       )}
 
       {showSettings && (
-        <div className="modal-backdrop">
-          <div className="modal">
-            <h2>设置</h2>
+        <div className="drawer-backdrop">
+          <div className="drawer">
+            <div className="drawer-head">
+              <h2>设置</h2>
+              <button onClick={() => setShowSettings(false)}>关闭</button>
+            </div>
             <label>
               字体大小
               <input
@@ -432,22 +444,6 @@ export default function App() {
             </div>
           </div>
         </div>
-      )}
-      {showSftp && activeTab?.connection.kind === "ssh" && activeTab.sessionId !== null && (
-        <SftpDialog
-          sessionId={activeTab.sessionId}
-          clientKey={activeTab.clientKey}
-          title={activeTab.title}
-          onClose={() => setShowSftp(false)}
-        />
-      )}
-      {showTelemetry && activeTab?.connection.kind === "ssh" && activeTab.sessionId !== null && (
-        <TelemetryDialog
-          sessionId={activeTab.sessionId}
-          clientKey={activeTab.clientKey}
-          title={activeTab.title}
-          onClose={() => setShowTelemetry(false)}
-        />
       )}
     </div>
   );

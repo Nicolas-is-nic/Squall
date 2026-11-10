@@ -28,9 +28,16 @@ type Props = {
   clientKey: string;
   title: string;
   onClose: () => void;
+  embedded?: boolean;
 };
 
-export default function SftpDialog({ sessionId, clientKey, title, onClose }: Props) {
+export default function SftpDialog({
+  sessionId,
+  clientKey,
+  title,
+  onClose,
+  embedded = false,
+}: Props) {
   const [path, setPath] = useState("");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -212,7 +219,7 @@ export default function SftpDialog({ sessionId, clientKey, title, onClose }: Pro
   }
 
   return (
-    <div className="modal-backdrop">
+    <div className={embedded ? "sftp-embedded" : "modal-backdrop"}>
       <div className="modal sftp">
         <div className="sftp-head">
           <h2>SFTP · {title}</h2>

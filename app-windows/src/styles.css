@@ -566,3 +566,269 @@ button.danger {
   height: 100%;
   background: #f5a623;
 }
+
+/* macOS 结构对齐：brand 条 + rail 212 + tabbar 40 + 内容区 */
+.body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.content {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.rail {
+  display: flex;
+  box-sizing: border-box;
+  width: 212px;
+  flex: 0 0 212px;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px;
+  border-right: 1px solid #1f2530;
+  background: #11151d;
+}
+
+.rail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rail-caption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #5c6370;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 1.5px;
+}
+
+.phase-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.phase-dot.connected {
+  background: #98c379;
+  box-shadow: 0 0 6px #98c379;
+}
+
+.phase-dot.connecting {
+  background: #e5c07b;
+}
+
+.rail-kv,
+.rail-metrics {
+  display: grid;
+  grid-template-columns: 42px 1fr;
+  gap: 4px 8px;
+  color: #8b93a3;
+  font-size: 11px;
+}
+
+.rail-kv b,
+.rail-metrics b {
+  overflow: hidden;
+  color: #d7dae0;
+  font-family: "Maple Mono", monospace;
+  font-size: 11.5px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-kv .accent {
+  color: #f5a623;
+}
+
+.rail-empty,
+.rail-footer {
+  color: #5c6370;
+  font-size: 10px;
+}
+
+.rail-spacer {
+  flex: 1;
+}
+
+.rail-spark {
+  width: 100%;
+  height: 44px;
+  border: 1px solid #1f2530;
+  border-radius: 4px;
+  background: #0b0e14;
+}
+
+.rail-error {
+  color: #e06c75;
+  font-size: 10px;
+}
+
+.rail-settings {
+  width: 100%;
+  height: 30px;
+  border: 1px solid #2a3140;
+  border-radius: 6px;
+  background: transparent;
+  color: #8b93a3;
+  font-size: 12px;
+}
+
+.rail-settings:hover {
+  border-color: #f5a623;
+  color: #f5a623;
+}
+
+.tabbar {
+  flex: 0 0 40px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  overflow: hidden;
+}
+
+.tabs-strip {
+  display: flex;
+  min-width: 0;
+  gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.tabbar-btn {
+  height: 26px;
+  padding: 0 10px;
+  flex: 0 0 auto;
+  border: 1px solid #2a3140;
+  border-radius: 6px;
+  background: transparent;
+  color: #8b93a3;
+  font-size: 12px;
+}
+
+.tabbar-btn:hover:not(:disabled) {
+  border-color: #f5a623;
+  color: #f5a623;
+}
+
+.tabbar-btn.active {
+  border-color: #f5a623;
+  color: #f5a623;
+}
+
+.tabbar-btn:disabled {
+  opacity: 0.45;
+}
+
+.tabbar .tab {
+  height: 28px;
+  max-width: 220px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  flex: 0 0 auto;
+}
+
+.tabbar .tab.active {
+  border-color: #2a3140;
+  background: #0b0e14;
+  box-shadow: inset 0 -2px 0 #f5a623;
+}
+
+.panes {
+  position: absolute;
+  inset: 0;
+}
+
+.panes.hidden {
+  display: none;
+}
+
+.pane {
+  position: absolute;
+  inset: 0;
+  display: none;
+}
+
+.pane.active {
+  display: block;
+}
+
+.home {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.drawer {
+  display: flex;
+  width: min(380px, 92vw);
+  height: 100%;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+  padding: 18px;
+  border-left: 1px solid #2a3140;
+  background: #11151d;
+}
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.drawer-head h2 {
+  margin: 0;
+  color: #f5a623;
+  font-size: 15px;
+}
+
+.sftp-embedded {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  box-sizing: border-box;
+  padding: 8px 10px 10px;
+}
+
+.sftp-embedded .modal.sftp {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+}
+
+.manager-backdrop {
+  z-index: 110;
+}
+
+.modal.manager {
+  width: min(1040px, 96vw);
+  height: 86vh;
+}

@@ -15,6 +15,7 @@ export type Tab = {
   connection: Connection;
   status: string;
   sessionId: number | null;
+  view: "terminal" | "sftp";
 };
 
 export type HostKeyPrompt = {
