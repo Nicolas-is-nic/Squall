@@ -17,9 +17,10 @@ fn create_local_session(
     app: AppHandle,
     cols: u16,
     rows: u16,
+    client_key: String,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<u64, String> {
-    hub.create_local(app, cols, rows, on_data).map_err(err_text)
+    hub.create_local(app, cols, rows, client_key, on_data).map_err(err_text)
 }
 
 #[tauri::command]
@@ -48,9 +49,10 @@ fn create_ssh_session(
     cols: u16,
     rows: u16,
     cfg_json: String,
+    client_key: String,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<u64, String> {
-    hub.create_ssh(app, cols, rows, cfg_json, on_data)
+    hub.create_ssh(app, cols, rows, cfg_json, client_key, on_data)
         .map_err(err_text)
 }
 

@@ -1,0 +1,329 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { Terminal } from "@xterm/xterm";
+import { useEffect, useRef, useState } from "react";
+import type { AuthPrompt, Connection, Envelope, HostKeyPrompt } from "./types";
+import "@xterm/xterm/css/xterm.css";
+
+const TERMINAL_THEME = {
+  background: "#0b0e14",
+  foreground: "#d7dae0",
+  cursor: "#f5a623",
+  cursorAccent: "#0b0e14",
+  selectionBackground: "#2a3140",
+  black: "#11151d",
+  red: "#e06c75",
+  green: "#98c379",
+  yellow: "#e5c07b",
+  blue: "#61afef",
+  magenta: "#c678dd",
+  cyan: "#56b6c2",
+  white: "#d7dae0",
+  brightBlack: "#5c6370",
+  brightRed: "#ef7b85",
+  brightGreen: "#a9d48a",
+  brightYellow: "#f0cf8c",
+  brightBlue: "#7cc2f5",
+  brightMagenta: "#d79ae6",
+  brightCyan: "#6fc7d2",
+  brightWhite: "#ffffff",
+};
+
+type Props = {
+  tabId: string;
+  connection: Connection;
+  active: boolean;
+  onStatus: (tabId: string, status: string) => void;
+};
+
+export default function TerminalPane({ tabId, connection, active, onStatus }: Props) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const sessionRef = useRef<number | null>(null);
+  const dataDisposableRef = useRef<{ dispose: () => void } | null>(null);
+  const activeRef = useRef(active);
+  const onStatusRef = useRef(onStatus);
+  const clientKeyRef = useRef(crypto.randomUUID());
+  const connectionRef = useRef(connection);
+  const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyPrompt | null>(null);
+  const [authPrompt, setAuthPrompt] = useState<AuthPrompt | null>(null);
+  const [authAnswers, setAuthAnswers] = useState<string[]>([]);
+
+  activeRef.current = active;
+  onStatusRef.current = onStatus;
+
+  function report(status: string) {
+    onStatusRef.current(tabId, status);
+  }
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    let disposed = false;
+
+    const term = new Terminal({
+      fontFamily: '"Maple Mono", "Cascadia Mono", monospace',
+      fontSize: 14,
+      lineHeight: 1.18,
+      cursorBlink: true,
+      scrollback: 3000,
+      theme: TERMINAL_THEME,
+      allowProposedApi: true,
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.loadAddon(new WebLinksAddon());
+    term.open(host);
+    try {
+      term.loadAddon(new WebglAddon());
+    } catch {
+      // WebGL 不可用时退回 xterm 默认渲染。
+    }
+    fit.fit();
+    termRef.current = term;
+    fitRef.current = fit;
+
+    const connection = connectionRef.current;
+    const label =
+      connection.kind === "local"
+        ? "本地终端"
+        : `${connection.username}@${connection.host}:${connection.port}`;
+    term.writeln(`Squall 疾风终端 / ${label}`);
+    term.writeln("");
+
+    const channel = new Channel<ArrayBuffer>();
+    channel.onmessage = (data) => term.write(new Uint8Array(data));
+
+    const dataDisposable = term.onData((data) => {
+      const id = sessionRef.current;
+      if (id !== null) {
+        void invoke("write_session", { sessionId: id, data }).catch((error) => {
+          report(`写入失败：${String(error)}`);
+        });
+      }
+    });
+    dataDisposableRef.current = dataDisposable;
+
+    const resizeDisposable = term.onResize(({ cols, rows }) => {
+      const id = sessionRef.current;
+      if (id !== null) {
+        void invoke("resize_session", { sessionId: id, cols, rows }).catch(() => {});
+      }
+    });
+
+    const observer = new ResizeObserver(() => {
+      if (!activeRef.current) return;
+      try {
+        fit.fit();
+      } catch {
+        // 容器尚未布局时忽略。
+      }
+    });
+    observer.observe(host);
+
+    const clientKey = clientKeyRef.current;
+    let unlisten: (() => void) | undefined;
+
+    const start = () => {
+      const create =
+        connection.kind === "local"
+          ? invoke<number>("create_local_session", {
+              cols: term.cols,
+              rows: term.rows,
+              clientKey,
+              onData: channel,
+            })
+          : invoke<number>("create_ssh_session", {
+              cols: term.cols,
+              rows: term.rows,
+              clientKey,
+              cfgJson: JSON.stringify({
+                kind: "ssh",
+                cols: term.cols,
+                rows: term.rows,
+                ssh: {
+                  host: connection.host,
+                  port: connection.port,
+                  username: connection.username,
+                  auth: { Password: { password: connection.password } },
+                },
+              }),
+              onData: channel,
+            });
+
+      report(connection.kind === "local" ? "正在启动本地终端..." : "正在连接...");
+      void create
+        .then((id) => {
+          if (disposed) {
+            void invoke("close_session", { sessionId: id }).catch(() => {});
+            return;
+          }
+          sessionRef.current = id;
+        })
+        .catch((error) => {
+          term.writeln(`连接失败：${String(error)}`);
+          report(`连接失败：${String(error)}`);
+        });
+    };
+
+    void listen<{ session_id: number; client_key: string; event: string }>(
+      "squall://event",
+      (event) => {
+        if (event.payload.client_key !== clientKey) return;
+        try {
+          const envelope = JSON.parse(event.payload.event) as Envelope;
+          const payload = envelope.payload ?? {};
+          const sessionId = event.payload.session_id;
+          if (envelope.type === "session_opened") {
+            report("已连接");
+          } else if (envelope.type === "session_closed") {
+            setHostKeyPrompt(null);
+            setAuthPrompt(null);
+            const message = envelope.message ? `：${envelope.message}` : "";
+            report(`已断开${envelope.reason ? `（${envelope.reason}）` : ""}${message}`);
+            sessionRef.current = null;
+          } else if (envelope.type === "host_key_prompt") {
+            setHostKeyPrompt({
+              ...(payload as unknown as Omit<HostKeyPrompt, "session_id">),
+              session_id: sessionId,
+            });
+          } else if (envelope.type === "auth_prompt") {
+            const prompt = payload as unknown as Omit<AuthPrompt, "session_id">;
+            setAuthPrompt({ ...prompt, session_id: sessionId });
+            setAuthAnswers(new Array(prompt.prompts?.length ?? 0).fill(""));
+          }
+        } catch {
+          // 事件格式异常时忽略。
+        }
+      },
+    )
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+          start();
+        }
+      })
+      .catch((error) => report(`事件订阅失败：${String(error)}`));
+
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      resizeDisposable.dispose();
+      dataDisposable.dispose();
+      dataDisposableRef.current = null;
+      unlisten?.();
+      const id = sessionRef.current;
+      sessionRef.current = null;
+      if (id !== null) {
+        void invoke("close_session", { sessionId: id }).catch(() => {});
+      }
+      term.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    requestAnimationFrame(() => {
+      try {
+        fitRef.current?.fit();
+      } catch {
+        // 忽略未布局。
+      }
+      termRef.current?.focus();
+    });
+  }, [active]);
+
+  function respondHostKey(accept: boolean, writeKnownHosts: boolean) {
+    const prompt = hostKeyPrompt;
+    if (!prompt) return;
+    setHostKeyPrompt(null);
+    void invoke("confirm_host_key", {
+      sessionId: prompt.session_id,
+      accept,
+      writeKnownHosts,
+    }).catch((error) => report(`host key 应答失败：${String(error)}`));
+  }
+
+  function respondAuth() {
+    const prompt = authPrompt;
+    if (!prompt) return;
+    setAuthPrompt(null);
+    void invoke("answer_auth_prompt", {
+      sessionId: prompt.session_id,
+      answers: authAnswers,
+    }).catch((error) => report(`认证应答失败：${String(error)}`));
+  }
+
+  return (
+    <>
+      <div className="terminal-host" ref={hostRef} />
+
+      {hostKeyPrompt && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <h2>主机密钥确认</h2>
+            <p className="hint">
+              {hostKeyPrompt.known_kind === "unknown"
+                ? "首次连接此主机"
+                : hostKeyPrompt.known_kind === "changed"
+                  ? "主机密钥与已知记录不一致"
+                  : "与其他记录冲突"}
+            </p>
+            <pre className="fingerprint">
+              {hostKeyPrompt.host}:{hostKeyPrompt.port}
+              {"\n"}
+              {hostKeyPrompt.key_type}
+              {"\n"}
+              {hostKeyPrompt.fingerprint}
+            </pre>
+            <div className="modal-actions">
+              <button onClick={() => respondHostKey(false, false)}>拒绝</button>
+              <button onClick={() => respondHostKey(true, false)}>仅本次接受</button>
+              <button className="primary" onClick={() => respondHostKey(true, true)}>
+                接受并写入
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {authPrompt && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <h2>{authPrompt.name || "身份验证"}</h2>
+            {authPrompt.instruction && <p className="hint">{authPrompt.instruction}</p>}
+            {authPrompt.prompts.map((item, index) => (
+              <label key={index}>
+                {item.prompt}
+                <input
+                  autoFocus={index === 0}
+                  type={item.echo ? "text" : "password"}
+                  value={authAnswers[index] ?? ""}
+                  onChange={(event) => {
+                    const next = [...authAnswers];
+                    next[index] = event.target.value;
+                    setAuthAnswers(next);
+                  }}
+                />
+              </label>
+            ))}
+            <div className="modal-actions">
+              <button onClick={() => setAuthPrompt(null)}>取消</button>
+              <button className="primary" onClick={respondAuth}>
+                提交
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

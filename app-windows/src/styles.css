@@ -221,3 +221,117 @@ button.ghost {
   word-break: break-all;
   user-select: text;
 }
+
+.tabbar {
+  display: flex;
+  flex: 0 0 36px;
+  align-items: stretch;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: #0d1118;
+  border-bottom: 1px solid #1f2530;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 220px;
+  padding: 0 12px;
+  border-right: 1px solid #1f2530;
+  color: #8b93a3;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.tab.active {
+  background: #0b0e14;
+  color: #d7dae0;
+  box-shadow: inset 0 -2px 0 #f5a623;
+}
+
+.tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-close {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: #5c6370;
+  line-height: 16px;
+  text-align: center;
+}
+
+.tab-close:hover {
+  background: #2a3140;
+  color: #e06c75;
+}
+
+.panes {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.pane {
+  position: absolute;
+  inset: 0;
+  display: none;
+}
+
+.pane.active {
+  display: block;
+}
+
+.pane-inner {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 8px 10px 10px;
+}
+
+.empty {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #8b93a3;
+}
+
+.empty-brand {
+  color: #f5a623;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 28px;
+  letter-spacing: 6px;
+}
+
+.empty-title {
+  color: #d7dae0;
+  font-size: 18px;
+}
+
+.empty-hint {
+  font-size: 12px;
+}
+
+.empty-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+button.primary {
+  border-color: #f5a623;
+  background: #f5a623;
+  color: #0b0e14;
+}
+
+button.primary:hover:not(:disabled) {
+  background: #ffb84d;
+  color: #0b0e14;
+}

@@ -65,11 +65,13 @@ struct DataCtx {
 struct EventCtx {
     app: AppHandle,
     session_id: u64,
+    client_key: String,
 }
 
 #[derive(Clone, serde::Serialize)]
 struct EventPayload {
     session_id: u64,
+    client_key: String,
     event: String,
 }
 
@@ -87,6 +89,7 @@ impl SessionHub {
         app: AppHandle,
         cols: u16,
         rows: u16,
+        client_key: String,
         channel: Channel<InvokeResponseBody>,
     ) -> Result<u64, ScError> {
         let shell = squall_core::platform::default_shell();
@@ -107,7 +110,7 @@ impl SessionHub {
         .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("本地会话配置解析失败: {e}")))?;
 
         let session = Session::new_local(&cfg)?;
-        self.register(app, session, channel)
+        self.register(app, session, client_key, channel)
     }
 
     /// 创建 SSH 会话：cfg_json 与 Swift 侧同形，认证与 host key 经事件往返。
@@ -117,6 +120,7 @@ impl SessionHub {
         cols: u16,
         rows: u16,
         cfg_json: String,
+        client_key: String,
         channel: Channel<InvokeResponseBody>,
     ) -> Result<u64, ScError> {
         let mut cfg: SessionConfig = serde_json::from_str(&cfg_json)
@@ -131,13 +135,14 @@ impl SessionHub {
             .clone()
             .ok_or_else(|| ScError::new(codes::INVALID_CONFIG, "SSH 配置缺少 ssh 字段"))?;
         let session = Session::new_ssh(&cfg, ssh_cfg);
-        self.register(app, session, channel)
+        self.register(app, session, client_key, channel)
     }
 
     fn register(
         self: &Arc<Self>,
         app: AppHandle,
         session: Arc<Session>,
+        client_key: String,
         channel: Channel<InvokeResponseBody>,
     ) -> Result<u64, ScError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -145,7 +150,7 @@ impl SessionHub {
         let (data_tx, data_rx) = mpsc::channel::<Vec<u8>>();
         spawn_data_pump(channel, data_rx);
         let data_ctx = Box::into_raw(Box::new(DataCtx { tx: data_tx })) as *mut c_void;
-        let event_ctx = Box::into_raw(Box::new(EventCtx { app, session_id: id })) as *mut c_void;
+        let event_ctx = Box::into_raw(Box::new(EventCtx { app, session_id: id, client_key })) as *mut c_void;
 
         let (writer_tx, writer_rx) = mpsc::channel::<WriterCmd>();
         let entry = Arc::new(SessionEntry {
@@ -297,6 +302,7 @@ extern "C" fn event_trampoline(user: *mut c_void, json: *const std::ffi::c_char,
         "squall://event",
         EventPayload {
             session_id: ctx.session_id,
+            client_key: ctx.client_key.clone(),
             event,
         },
     );
