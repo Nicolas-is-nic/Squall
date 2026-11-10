@@ -35,6 +35,51 @@ final class SessionStore: ObservableObject {
     @Published var selectedTabID: UUID?
     @Published var lastError: String?
 
+    /// 遥测侧栏 TARGET 数据链（2026-11-09）：会话身份 + 在线相位，按窗格 id 索引
+    enum SessionPhase: Equatable { case connecting, connected, closed }
+    struct SessionIdentity: Equatable {
+        let username: String
+        let host: String
+        let port: UInt16
+        let isLocal: Bool
+        let hopCount: Int
+    }
+    @Published private(set) var sessionStates: [UUID: SessionPhase] = [:]
+    @Published private(set) var sessionMetas: [UUID: SessionIdentity] = [:]
+
+    /// 记录窗格身份与初始相位（Task 开始、start() 之前调；session.id 为 nonisolated let 可跨域访问）
+    func registerPane(_ session: TerminalSession, config: SessionConfigSwift) {
+        if let ssh = config.ssh {
+            sessionMetas[session.id] = SessionIdentity(
+                username: ssh.username,
+                host: ssh.host,
+                port: ssh.port ?? 22,
+                isLocal: false,
+                hopCount: ssh.hops?.count ?? 0)
+        } else {
+            sessionMetas[session.id] = SessionIdentity(
+                username: NSUserName(), host: "local", port: 0,
+                isLocal: true, hopCount: 0)
+        }
+        sessionStates[session.id] = .connecting
+    }
+
+    /// start() 完成（shell 就绪）后置 connected
+    func markConnected(_ session: TerminalSession) {
+        sessionStates[session.id] = .connected
+    }
+
+    /// 收到 session_closed 后置 closed（spec §5.2；曾全仓无人写该相位成死码——
+    /// 断开圆点靠 tab 关闭兜底存在短暂绿点窗口，review P2）
+    func markClosed(_ session: TerminalSession) {
+        sessionStates[session.id] = .closed
+    }
+
+    /// 窗格移除时清理状态链（tab/窗格消失 → 侧栏回占位态）
+    private func unregisterPane(_ session: TerminalSession) {
+        sessionStates.removeValue(forKey: session.id)
+        sessionMetas.removeValue(forKey: session.id)
+    }
     var sessions: [TerminalSession] { tabItems.flatMap(\.panes) }
 
     /// 切换指定 tab 的 SFTP 页
@@ -55,17 +100,25 @@ final class SessionStore: ObservableObject {
             ? "\(config.ssh?.host ?? "ssh")"
             : L10n.t("tab.local")
         Task.detached(priority: .userInitiated) {
+            var created: TerminalSession?
             do {
                 let session = try TerminalSession(config: config)
+                created = session
+                await MainActor.run { self.registerPane(session, config: config) }
                 await session.start()
                 await MainActor.run {
                     let item = TabItem(id: session.id, session: session, title: title, kind: kind,
                                        reconnectConfig: config)
                     self.tabItems.append(item)
                     self.selectedTabID = item.id
+                    self.markConnected(session)
                 }
             } catch {
+                let failed = created
                 await MainActor.run {
+                    // 连接失败：pane 从未入 tabItems，须手动反注册状态链
+                    // （曾残留 connecting 死条目累积，review P2）
+                    if let failed { self.unregisterPane(failed) }
                     self.lastError = "\(error)"
                 }
             }
@@ -83,6 +136,7 @@ final class SessionStore: ObservableObject {
     func closeTab(_ item: TabItem) {
         Task {
             for pane in item.panes {
+                unregisterPane(pane)
                 await pane.close()
             }
         }
@@ -97,17 +151,24 @@ final class SessionStore: ObservableObject {
         let kind = config.kind
         let title = kind == "ssh" ? (config.ssh?.host ?? "ssh") : L10n.t("tab.local")
         Task.detached(priority: .userInitiated) {
+            var created: TerminalSession?
             do {
                 let session = try TerminalSession(config: config)
+                created = session
+                await MainActor.run { self.registerPane(session, config: config) }
                 await session.start()
                 await MainActor.run {
                     if let idx = self.tabItems.firstIndex(where: { $0.id == item.id }) {
                         self.tabItems[idx].panes.append(session)
                         self.tabItems[idx].focusedPane = self.tabItems[idx].panes.count - 1
                     }
+                    self.markConnected(session)
                 }
             } catch {
+                let failed = created
                 await MainActor.run {
+                    // 同 newSession：失败窗格反注册状态链
+                    if let failed { self.unregisterPane(failed) }
                     self.lastError = "\(error)"
                 }
             }
@@ -163,6 +224,7 @@ final class SessionStore: ObservableObject {
         }
         guard let k = tabItems[idx].panes.firstIndex(where: { $0.id == session.id }) else { return }
         Task { await session.close() }
+        unregisterPane(session)
         tabItems[idx].panes.remove(at: k)
         // 布局树窗格索引重排：>k 的索引减一，k 本身剔除；单侧为空时提升另一侧
         tabItems[idx].layout = Self.removingPane(k, from: tabItems[idx].layout) ?? .pane(0)

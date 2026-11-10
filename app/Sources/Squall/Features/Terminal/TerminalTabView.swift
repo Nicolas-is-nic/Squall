@@ -291,7 +291,9 @@ struct TerminalTabView: View {
                 ToastManager.shared.show(ok ? .success : .error,
                                          ok ? L10n.t("xfer.trzsz.done") : L10n.t("xfer.trzsz.failed"))
             case "session_closed":
-                // 断线提示 → toast（方案 6 章）；关闭 tab
+                // 断线提示 → toast（方案 6 章）；关闭 tab。
+                // 先置 closed 相位（圆点即刻消失，spec §5.2）再走 tab 关闭
+                store?.markClosed(session)
                 let reason = str(event.payload, "reason")
                 if reason == "error" {
                     let detail = str(event.payload, "message")

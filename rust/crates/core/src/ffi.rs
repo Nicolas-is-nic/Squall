@@ -202,6 +202,36 @@ pub extern "C" fn sc_session_resize(handle: ScHandle, cols: u16, rows: u16) -> S
     })
 }
 
+/// 启动遥测采样（M-T2：独立 exec 通道周期读 /proc；幂等；本地会话/墓园句柄报错）
+/// 安全：handle 由 Swift 持有；句柄仅读取，不收回所有权
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_session_telemetry_start(handle: ScHandle, interval_secs: u32) -> ScResult {
+    guard_result(|| {
+        let ptr = session_from(handle)?;
+        // 墓园/已关闭句柄直接报错（对照 sftp 的 is_closed 前置检查模式）
+        if ptr.is_closed() {
+            return Err(ScError::new(codes::PEER_CLOSED, "会话已关闭，无法启动遥测"));
+        }
+        // 计数安全（review P1）：先 increment_strong_count 再 from_raw，arc 正常 drop 恰好
+        // 抵消增量——start 内 panic 被 catch_unwind 展开时不会误释放 Session
+        // （曾 from_raw+forget 组合在 unwind 下计数失衡 → Swift 句柄悬垂 UAF）
+        // 安全：ptr 来自 session_from（非空、Swift 持有的会话指针），仅增减引用计数
+        unsafe { Arc::increment_strong_count(ptr) };
+        let arc = unsafe { Arc::from_raw(ptr) };
+        crate::telemetry::start(&arc, interval_secs)
+    })
+}
+
+/// 停止遥测采样（幂等；stop 后在途轮不再 emit）
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_session_telemetry_stop(handle: ScHandle) -> ScResult {
+    guard_result(|| {
+        let session = session_from(handle)?;
+        crate::telemetry::stop(session);
+        Ok(())
+    })
+}
+
 /// 释放 sc_result 的 message 内存（幂等，空指针安全）
 #[unsafe(no_mangle)]
 pub extern "C" fn sc_result_free(result: *mut ScResult) {

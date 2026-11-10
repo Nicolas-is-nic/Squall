@@ -21,8 +21,10 @@ func scCheck(_ result: inout sc_result) throws {
     throw ScErrorFfi(code: code, message: message)
 }
 
-/// 事件信封（契约：common/events.schema.json ver 1）
+/// 事件信封（契约：common/events.schema.json ver 3；信封 ver 与 schema、Rust emit_event 三层同步）
 struct ScEvent: Sendable {
+    /// 当前契约版本（D6 第三层：不匹配记日志不硬拒，保持前向兼容）
+    static let contractVer = 3
     let ver: Int
     let type: String
     let payload: [String: Any]
@@ -35,6 +37,9 @@ struct ScEvent: Sendable {
               let type = obj["type"] as? String,
               let payload = obj["payload"] as? [String: Any]
         else { return nil }
+        if ver != contractVer {
+            NSLog("[Squall] 事件信封版本不匹配: ver=%d 期望=%d type=%@", ver, contractVer, type)
+        }
         return ScEvent(ver: ver, type: type, payload: payload)
     }
 }

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "squall:events",
-  "title": "Squall 事件契约（ver 2）",
-  "description": "Rust 核心经 on_event_json 回调投递给 Swift 侧的事件信封与负载。两侧共享本文件作为契约；变更需升 ver 字段。Swift 侧对未知 type 一律忽略并记日志。 ver 2 变更：sftp_task_done 新增可选 data 字段（list 任务结果经此送达），其余不变。",
+  "title": "Squall 事件契约（ver 3）",
+  "description": "Rust 核心经 on_event_json 回调投递给 Swift 侧的事件信封与负载。两侧共享本文件作为契约；变更需升 ver 字段。Swift 侧对未知 type 一律忽略并记日志。 ver 3 变更（2026-11-09）：新增 telemetry_sample 类型（遥测采样，独立 exec 通道周期上报 CPU/内存；设计见 agent_docs/2026-11-09-Squall遥测侧栏设计方案.md）；信封 ver 与 Rust 侧 emit_event 三层同步（顺带消除 ver:1 vs ver:2 历史漂移）。 ver 2 变更：sftp_task_done 新增可选 data 字段（list 任务结果经此送达），其余不变。",
   "type": "object",
   "required": [
     "ver",
@@ -12,7 +12,7 @@
   "properties": {
     "ver": {
       "type": "integer",
-      "const": 2
+      "const": 3
     },
     "type": {
       "$ref": "#/$defs/eventType"
@@ -37,8 +37,19 @@
         "zmodem_end",
         "trzsz_start",
         "trzsz_end",
-        "log"
+        "log",
+        "telemetry_sample"
       ]
+    },
+    "telemetry_sample": {
+      "type": "object",
+      "description": "遥测采样（M-T2）：4s 周期，独立 exec 通道读 /proc 后解析。cpu_pct 首帧无基准为 null；err 非空时其余字段缺省（unsupported/timeout/closed/panic）",
+      "properties": {
+        "cpu_pct": { "type": ["number", "null"] },
+        "mem_used_mb": { "type": ["integer", "null"] },
+        "mem_total_mb": { "type": ["integer", "null"] },
+        "err": { "type": ["string", "null"] }
+      }
     },
     "session_closed": {
       "type": "object",

@@ -38,6 +38,10 @@ void sc_set_event_cb(sc_handle handle, sc_event_cb cb, void *user);
 sc_result sc_session_write(sc_handle handle, const uint8_t *buf, size_t len);
 sc_result sc_session_resize(sc_handle handle, uint16_t cols, uint16_t rows);
 
+/* 遥测采样（M-T2：独立 exec 通道周期读 /proc；事件 telemetry_sample 经事件总线送达） */
+sc_result sc_session_telemetry_start(sc_handle handle, uint32_t interval_secs);
+sc_result sc_session_telemetry_stop(sc_handle handle);
+
 /* 交互决策回流（host key 确认 / 2FA 键盘交互应答） */
 sc_result sc_session_confirm_host_key(sc_handle handle, bool accept, bool write_known_hosts);
 sc_result sc_session_answer(sc_handle handle, const char *responses_json);

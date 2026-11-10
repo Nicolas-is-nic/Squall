@@ -15,6 +15,8 @@ struct MainWindowView: View {
     // SFTP（M2）：传输队列 + 各会话的远程浏览器 + 面板开关
     @StateObject private var transfers = TransferQueue()
     @State private var sftpStores: [UUID: SftpStore] = [:]
+    /// 遥测仓库（M-T3，按窗格 id 索引；创建点在事件回调上下文，契约 8）
+    @State private var telemetryStores: [UUID: TelemetryStore] = [:]
     // 隧道（M3）
     @StateObject private var tunnelStore = TunnelStore()
     @State private var showTunnels = false
@@ -28,7 +30,7 @@ struct MainWindowView: View {
         VStack(spacing: 0) {
             TitlebarView()
             HStack(spacing: 0) {
-                RailView { showSettings = true }
+                RailView(target: railTarget, telemetry: railTelemetry) { showSettings = true }
                 VStack(spacing: 0) {
                     TabbarView(
                         tabs: store.tabItems,
@@ -128,6 +130,10 @@ struct MainWindowView: View {
         }
         .animation(p.menuAnimation, value: showQuickCommands)
         .animation(p.menuAnimation, value: showBroadcast)
+        // 遥测调度（M-T3）：焦点切换 / tab 增删 / 会话相位变化 → 重算 start/stop
+        .onChange(of: store.selectedTabID) { _ in syncTelemetry() }
+        .onChange(of: store.sessionStates) { _ in syncTelemetry() }
+        .onChange(of: store.sessionMetas) { _ in syncTelemetry() }
         // 全局 toast 层（5.9）：最高层级
         .overlay {
             ToastOverlay()
@@ -196,6 +202,73 @@ struct MainWindowView: View {
         return store.tabItems.first { $0.id == id }?.showsSftp ?? false
     }
 
+    /// 遥测侧栏 TARGET（M-T1）：跟随激活 tab 焦点窗格；无激活/无会话 → nil（占位态）
+    private var railTarget: RailTarget? {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }),
+              item.focusedPane < item.panes.count else { return nil }
+        let pane = item.panes[item.focusedPane]
+        guard let identity = store.sessionMetas[pane.id] else { return nil }
+        let phase: RailTarget.Phase
+        switch store.sessionStates[pane.id] {
+        case .connecting: phase = .connecting
+        case .closed: phase = .closed
+        default: phase = .connected
+        }
+        return RailTarget(username: identity.username, host: identity.host,
+                          port: identity.port, isLocal: identity.isLocal,
+                          hopCount: identity.hopCount, phase: phase)
+    }
+
+    /// 遥测 TREND（M-T3）：焦点窗格是 SSH 会话 → 对应仓库（懒创建）；否则 nil（区块隐藏）
+    private var railTelemetry: TelemetryStore? {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }),
+              item.focusedPane < item.panes.count else { return nil }
+        let pane = item.panes[item.focusedPane]
+        // kind 判定走 sessionMetas.isLocal（TerminalSession 无 kind 成员；身份随注册时落库）
+        guard store.sessionMetas[pane.id]?.isLocal == false else { return nil }
+        return telemetryStores[pane.id]
+    }
+
+    /// 采样调度（事件回调上下文；契约 8：TelemetryStore 懒创建在这里而非 body）：
+    /// 激活 SSH 窗格 startIfNeeded；其余全部 stop（后台不采）。焦点切换/关 tab 均触发
+    private func syncTelemetry() {
+        var activePaneID: UUID?
+        if let id = store.selectedTabID,
+           let item = store.tabItems.first(where: { $0.id == id }),
+           item.focusedPane < item.panes.count {
+            let pane = item.panes[item.focusedPane]
+            // 仅 connected 相位启动：connecting 阶段 Rust 侧 ssh 传输尚未挂接，
+            // 会被误判「本地会话」而永久降级（2026-11-10 真机定位）
+            if store.sessionMetas[pane.id]?.isLocal == false,
+               store.sessionStates[pane.id] == .connected {
+                activePaneID = pane.id
+            }
+        }
+        // 后台不采 + 已注销窗格清理（spec §6.4；曾只 stop 不删，store 连同
+        // TerminalSession 强引用滞留累积，review P1）
+        let livePaneIDs = Set(store.tabItems.flatMap(\.panes).map(\.id))
+        telemetryStores = telemetryStores.filter { sid, telemetry in
+            if sid == activePaneID { return true }
+            if !livePaneIDs.contains(sid) { telemetry.stop(); return false }   // 窗格已关：停后移除
+            telemetry.stop()
+            return true
+        }
+        if let activePaneID {
+            let pane = store.tabItems
+                .first(where: { $0.id == store.selectedTabID })?
+                .panes.first(where: { $0.id == activePaneID })
+            if let pane {
+                let store = telemetryStores[activePaneID] ?? {
+                    let t = TelemetryStore(session: pane)
+                    telemetryStores[activePaneID] = t
+                    return t
+                }()
+                store.startIfNeeded()
+            }
+        }
+    }
     /// 指定会话的 SFTP 浏览器（懒创建缓存；面板随 tab 保活，切 tab/新连接不销毁）
     private func sftpStore(for session: TerminalSession) -> SftpStore {
         if let cached = sftpStores[session.id] { return cached }

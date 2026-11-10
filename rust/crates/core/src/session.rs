@@ -132,6 +132,8 @@ pub struct Session {
     pub(crate) xfer: Mutex<crate::xfer::XferState>,
     // 发送驱动桥接（协议应答字节：pump 推入，发送线程取走）
     pub(crate) xfer_bridge: Mutex<Vec<u8>>,
+    // 遥测采样状态（M-T2；close 时置停；本地 PTY 会话为 None）
+    pub(crate) telemetry: Mutex<Option<Arc<crate::telemetry::TelemetryState>>>,
 }
 
 
@@ -170,6 +172,7 @@ impl Session {
             tunnels: crate::tunnel::TunnelRegistry::new(),
             xfer: Mutex::new(crate::xfer::XferState::new()),
             xfer_bridge: Mutex::new(Vec::new()),
+            telemetry: Mutex::new(None),
         })
     }
 
@@ -357,6 +360,10 @@ impl Session {
         // SSH 分支：断开连接并等待泵任务退出
         // 隧道：取消全部（与 SFTP 任务同一生命周期语义）
         self.tunnels.cancel_all();
+        // 遥测采样：置停（在途轮经 running 检查自然退出，不留 4s 尾巴）
+        if let Some(state) = self.telemetry.lock().unwrap().as_ref() {
+            state.stop();
+        }
         // SFTP：先取消全部在途任务（任务将经 sftp_task_done 上报取消；
         // close 即取消是 4.2 契约：task_id 与会话生命周期绑定）
         if let Some(state) = self.sftp.lock().unwrap().as_ref() {
@@ -410,6 +417,11 @@ impl Session {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// 测试辅助：待发事件快照（telemetry 单测断言用；生产勿调）
+    #[cfg(test)]
+    pub(crate) fn test_pending_events(&self) -> Vec<String> {
+        self.state.lock().unwrap().pending_events.clone()
+    }
     /// 交互挂起句柄（SSH 会话）
     pub(crate) fn pending_confirm(&self) -> Option<Arc<PendingConfirm>> {
         self.state.lock().unwrap().pending_confirm.clone()
@@ -504,7 +516,9 @@ impl Session {
     /// 投递事件：回调已注册则直发，否则入待发队列
     pub(crate) fn emit_event(&self, type_name: &str, payload: &serde_json::Value) {
         let envelope = serde_json::json!({
-            "ver": 1,
+            // 信封版本（契约 2）：与 common/events.schema.json 同步（2026-11-09 D6 升 3，
+            // 顺带消除既有 ver:1 vs schema ver:2 的历史漂移）
+            "ver": 3,
             "type": type_name,
             "payload": payload,
         });

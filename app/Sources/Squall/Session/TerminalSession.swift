@@ -31,6 +31,10 @@ actor TerminalSession: Identifiable {
     /// 传输事件流（M4）：zmodem_*/trzsz_* 并行分发
     private var xferContinuation: AsyncStream<ScEvent>.Continuation?
     private var pendingXferEvents: [ScEvent] = []
+    /// 遥测事件流（M-T2）：telemetry_* 专用并行分发（通用事件流是单订阅槽，被
+    /// TerminalTabView.listenEvents 占用；遥测若挤上去会顶掉 host key/2FA/断开监听）
+    private var telemetryContinuation: AsyncStream<ScEvent>.Continuation?
+    private var pendingTelemetryEvents: [ScEvent] = []
     /// 订阅前到达的数据/事件缓冲（订阅时冲积压）
     private var pendingData: [Data] = []
     private var pendingEvents: [ScEvent] = []
@@ -108,6 +112,17 @@ actor TerminalSession: Identifiable {
         }
     }
 
+    /// 订阅遥测事件流（telemetry_*）：先冲积压事件
+    func subscribeTelemetryEvents() -> AsyncStream<ScEvent> {
+        AsyncStream { continuation in
+            self.telemetryContinuation = continuation
+            for event in self.pendingTelemetryEvents {
+                continuation.yield(event)
+            }
+            self.pendingTelemetryEvents = []
+        }
+    }
+
     /// 订阅控制事件流：先冲积压事件
     func subscribeEvents() -> AsyncStream<ScEvent> {
         AsyncStream { continuation in
@@ -178,6 +193,14 @@ actor TerminalSession: Identifiable {
                 pendingXferEvents.append(event)
             }
         }
+        // 遥测事件并行分发（M-T2）
+        if event.type.hasPrefix("telemetry_") {
+            if let cont = telemetryContinuation {
+                cont.yield(event)
+            } else {
+                pendingTelemetryEvents.append(event)
+            }
+        }
     }
 
     /// 键盘输入（热路径）
@@ -225,6 +248,7 @@ actor TerminalSession: Identifiable {
         sftpContinuation?.finish()
         tunnelContinuation?.finish()
         xferContinuation?.finish()
+        telemetryContinuation?.finish()
     }
 
     // ---- C 回调入口（Rust 线程执行）：仅拷贝，经队列转发 ----
@@ -291,6 +315,24 @@ extension TerminalSession {
     nonisolated func sftpCancelBridge(taskId: Int64) {
         guard let h = handle else { return }
         var res = sc_transfer_cancel(h, taskId)
+        try? scCheck(&res)
+    }
+
+    // MARK: - 遥测采样桥（M-T2；nonisolated 阻塞 C 调用，仅后台线程执行）
+
+    /// 启动采样（幂等；本地会话/已关句柄会抛）
+    nonisolated func telemetryStartBridge(intervalSecs: UInt32) throws {
+        guard let h = handle else {
+            throw ScErrorFfi(code: 4001, message: L10n.t("rail.telemetry.unavailable"))
+        }
+        var res = sc_session_telemetry_start(h, intervalSecs)
+        try scCheck(&res)
+    }
+
+    /// 停止采样（幂等容忍失败）
+    nonisolated func telemetryStopBridge() {
+        guard let h = handle else { return }
+        var res = sc_session_telemetry_stop(h)
         try? scCheck(&res)
     }
 

@@ -1,6 +1,6 @@
 # PROJECT KNOWLEDGE BASE
 
-**Generated:** 2026-10-29（2026-11-09 更新：品牌定名、SFTP 并发修复、git 远程与历史清洗、窗口/管理器交互重做；同日二更：终端命中劫持修复、导入保真、弹窗幂等防连点）
+**Generated:** 2026-10-29（2026-11-09 更新：品牌定名、SFTP 并发修复、git 远程与历史清洗、窗口/管理器交互重做；同日二更：终端命中劫持修复、导入保真、弹窗幂等防连点；2026-11-10：遥测侧栏 TARGET/TREND 全量交付）
 
 ## OVERVIEW
 
@@ -81,6 +81,7 @@ ssh-client/
 
 11. **终端 NSView 命中劫持**：NSViewRepresentable（SwiftTerm）是真实 AppKit 子视图，hitTest 中**先于** SwiftUI overlay 命中（渲染 z 序与命中序不一致）→ 浮层打开时终端必须让出命中：`SquallTerminalView.overlayHitTestGate`，由 `TerminalTabView.floatingLayerActive` 聚合主窗口浮层（设置/管理器/隧道/快速命令/广播）与终端内模态（host key/2FA/搜索/右键菜单）。**新增浮层必须把状态并进 gate**，否则浮层按钮悬停变色但点击无反应、按住拖动还会拖移窗口+终端文字被拖选（2026-11-09 修复）
 12. **导入导出保真**：`exportPayload` 全量装配、`importMerge` 不校验不丢弃（空 host 条目也如实导入；用户口径：导出是啥样导入就应是啥样）。曾因空 host 静默跳过致「文件夹整体消失」。判重键 `host:port:user|authKind` 不含 category（2026-11-09 修复）
+13. **遥测采样四律**（2026-11-10，设计见 `agent_docs/2026-11-09-Squall遥测侧栏设计方案.md`）：a) Rust 侧任何 spawn 必须走 `ssh::runtime()` 全局 runtime（裸 `tokio::spawn` 在 FFI 线程无 reactor 直接 panic）；b) exec 通道读毕必须显式 `channel.close()`（russh Channel drop 不保证发 CHANNEL_CLOSE，泄漏通道挂起后续 exec——阿里云第二轮起全挂的根因）；c) 采样循环用 `gen_id_counter` 代际机制复活（只翻 running 标志不重挂任务=永久死亡）；d) telemetry 事件走 `TerminalSession` 专用分发槽（`subscribeTelemetryEvents`，通用事件流单槽被 TerminalTabView 占用）。事件信封 ver=3 三层同步（schema/Rust `emit_event`/Swift `ScEvent.parse` 记日志）
 ## WHERE TO LOOK
 
 - **设计真相源**：`agent_docs/2026-10-29-Squall原生macOS-SSH客户端设计方案.md`（v3，含 C ABI 函数表/附录 ABC 功能对照表/决策记录；本地文件，不入库）
@@ -101,4 +102,5 @@ ssh-client/
 - **解密核对导出文件**：`agent_scripts/tmp/decrypt_export.py <文件> <口令>`（python cryptography，输出条数+分类摘要）。注意 swift 下 CommonCrypto `CCKeyDerivationPBKDF` 结果与标准 PBKDF2 不符（与 RFC 向量/openssl 对拍不一致），勿再用它做密钥推导
 - **2026-11-05~09 交互重做**（均已真机验收）：窗口默认 1280×800+一次性抬升；绿钮=原生全屏；管理器单击选中/双击连接/行内编辑；跳板链显示双保险（.task 装载 + displaySlots 草稿直读）；分类下拉+新建分类弹窗；导入三段式（选文件→输口令→校验）；SFTP 每 tab 独立状态 + 面板随 tab 保活 + 并发传输三连环修复（worker 饥饿/撞号/store 重建）
 - **2026-11-09 晚 UI 修复轮**（已真机验收）：连接态浮层点击被终端 NSView 吃掉（契约 11）；SFTP 双击手势（simultaneousGesture）；冲突弹窗重命名裸文件名拼回目录+候选名查重+批量决策作用域；设置页两区块 leading 对齐+drawerField（120/.leading）+自绘 placeholder；管理器空态引导+搜索无匹配区分；导入保真（契约 12）；导入导出弹窗幂等防连点（disabled+guard+sheet 挂载）
+- **2026-11-10 遥测侧栏**（已真机验收，阿里云+mac-mini 双 Debian）：TARGET 身份 kv+相位圆点+SessionStore 状态链；TREND 内存/CPU 双 tab+sparkline 固定量程；Rust exec 采样通道（契约 13 四律）；三真机 bug 教训：reactor panic/connecting 时序/channel 泄漏；review P0×1（代际复活）+P1×4+P2×8 全吸收；Rust 11 测+Swift 51 测全绿
 - 待办（人工验收）：M1 云主机走查、M3 隧道/跳板真机、M4 lrzsz/trzsz 实收发、M5 走查项、M0-11 快捷键提取、UI 并排比对；review 遗留 P2（L10n 重复键防护、ioreg 换 IOKit、导出弱口令警示）
