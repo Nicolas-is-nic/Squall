@@ -1,6 +1,10 @@
 mod session_hub;
+mod store;
 
 use session_hub::SessionHub;
+use store::Bookmark;
+use store::Settings;
+use store::Store;
 use std::sync::Arc;
 use tauri::ipc::Channel;
 use tauri::ipc::InvokeResponseBody;
@@ -77,6 +81,31 @@ fn answer_auth_prompt(
 }
 
 #[tauri::command]
+fn list_bookmarks(store: State<'_, Arc<Store>>) -> Vec<Bookmark> {
+    store.list_bookmarks()
+}
+
+#[tauri::command]
+fn save_bookmark(store: State<'_, Arc<Store>>, bookmark: Bookmark) -> Result<Bookmark, String> {
+    store.save_bookmark(bookmark)
+}
+
+#[tauri::command]
+fn delete_bookmark(store: State<'_, Arc<Store>>, id: String) -> Result<(), String> {
+    store.delete_bookmark(&id)
+}
+
+#[tauri::command]
+fn load_settings(store: State<'_, Arc<Store>>) -> Settings {
+    store.settings()
+}
+
+#[tauri::command]
+fn save_settings(store: State<'_, Arc<Store>>, settings: Settings) -> Result<Settings, String> {
+    store.save_settings(settings)
+}
+
+#[tauri::command]
 fn close_session(hub: State<'_, Arc<SessionHub>>, session_id: u64) {
     hub.close(session_id);
 }
@@ -85,6 +114,7 @@ fn close_session(hub: State<'_, Arc<SessionHub>>, session_id: u64) {
 pub fn run() {
     tauri::Builder::default()
         .manage(Arc::new(SessionHub::new()))
+        .manage(Arc::new(Store::new()))
         .invoke_handler(tauri::generate_handler![
             create_local_session,
             create_ssh_session,
@@ -93,6 +123,11 @@ pub fn run() {
             write_session,
             resize_session,
             close_session,
+            list_bookmarks,
+            save_bookmark,
+            delete_bookmark,
+            load_settings,
+            save_settings,
         ])
         .run(tauri::generate_context!())
         .expect("Squall 启动失败");

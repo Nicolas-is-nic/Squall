@@ -335,3 +335,75 @@ button.primary:hover:not(:disabled) {
   background: #ffb84d;
   color: #0b0e14;
 }
+
+.modal.manager {
+  width: min(820px, 94vw);
+}
+
+.manager-list {
+  display: flex;
+  max-height: 260px;
+  flex-direction: column;
+  gap: 6px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid #1f2530;
+  border-radius: 6px;
+}
+
+.manager-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 6px;
+}
+
+.manager-row:hover {
+  background: #151b24;
+}
+
+.manager-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.manager-title {
+  color: #d7dae0;
+  font-size: 13px;
+}
+
+.manager-sub {
+  margin-top: 2px;
+  overflow: hidden;
+  color: #8b93a3;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manager-row button {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.manager-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #1f2530;
+}
+
+.manager-form h3 {
+  margin: 0;
+  color: #8b93a3;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+button.danger {
+  border-color: #5a2a30;
+  color: #e06c75;
+}

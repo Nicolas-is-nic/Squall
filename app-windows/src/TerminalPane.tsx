@@ -36,10 +36,19 @@ type Props = {
   tabId: string;
   connection: Connection;
   active: boolean;
+  fontSize: number;
+  scrollback: number;
   onStatus: (tabId: string, status: string) => void;
 };
 
-export default function TerminalPane({ tabId, connection, active, onStatus }: Props) {
+export default function TerminalPane({
+  tabId,
+  connection,
+  active,
+  fontSize,
+  scrollback,
+  onStatus,
+}: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -67,10 +76,10 @@ export default function TerminalPane({ tabId, connection, active, onStatus }: Pr
 
     const term = new Terminal({
       fontFamily: '"Maple Mono", "Cascadia Mono", monospace',
-      fontSize: 14,
+      fontSize,
       lineHeight: 1.18,
       cursorBlink: true,
-      scrollback: 3000,
+      scrollback,
       theme: TERMINAL_THEME,
       allowProposedApi: true,
     });

@@ -37,3 +37,19 @@ export type Envelope = {
   reason?: string;
   message?: string;
 };
+
+export type Bookmark = {
+  id: string;
+  title: string;
+  host: string;
+  port: number;
+  username: string;
+  category: string;
+  tags: string[];
+};
+
+export type AppSettings = {
+  fontSize: number;
+  scrollback: number;
+  theme: string;
+};

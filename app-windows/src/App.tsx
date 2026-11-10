@@ -1,7 +1,14 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import TerminalPane from "./TerminalPane";
-import type { Tab } from "./types";
+import type { AppSettings, Bookmark, Tab } from "./types";
 import "./styles.css";
+
+const DEFAULT_SETTINGS: AppSettings = { fontSize: 14, scrollback: 3000, theme: "dark" };
+
+function emptyBookmark(): Bookmark {
+  return { id: "", title: "", host: "", port: 22, username: "", category: "", tags: [] };
+}
 
 export default function App() {
   const [tabs, setTabs] = useState<Tab[]>([]);
@@ -12,9 +19,20 @@ export default function App() {
   const [sshUser, setSshUser] = useState("");
   const [sshPassword, setSshPassword] = useState("");
   const [modalError, setModalError] = useState("");
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [showManager, setShowManager] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [managerDraft, setManagerDraft] = useState<Bookmark>(emptyBookmark);
+  const [managerError, setManagerError] = useState("");
   const localSeq = useRef(0);
 
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
+
+  useEffect(() => {
+    void invoke<Bookmark[]>("list_bookmarks").then(setBookmarks).catch(() => {});
+    void invoke<AppSettings>("load_settings").then(setSettings).catch(() => {});
+  }, []);
 
   function addTab(connection: Tab["connection"], title: string) {
     const id = crypto.randomUUID();
@@ -35,10 +53,7 @@ export default function App() {
       return;
     }
     const port = Number(sshPort) || 22;
-    addTab(
-      { kind: "ssh", host, port, username, password: sshPassword },
-      `${username}@${host}`,
-    );
+    addTab({ kind: "ssh", host, port, username, password: sshPassword }, `${username}@${host}`);
     setShowSsh(false);
     setSshPassword("");
     setModalError("");
@@ -57,16 +72,63 @@ export default function App() {
     setTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, status } : tab)));
   }
 
+  async function saveBookmark() {
+    try {
+      const saved = await invoke<Bookmark>("save_bookmark", { bookmark: managerDraft });
+      setBookmarks((prev) => {
+        const index = prev.findIndex((item) => item.id === saved.id);
+        if (index < 0) return [...prev, saved];
+        const next = [...prev];
+        next[index] = saved;
+        return next;
+      });
+      setManagerDraft(emptyBookmark());
+      setManagerError("");
+    } catch (error) {
+      setManagerError(String(error));
+    }
+  }
+
+  async function removeBookmark(id: string) {
+    try {
+      await invoke("delete_bookmark", { id });
+      setBookmarks((prev) => prev.filter((item) => item.id !== id));
+      if (managerDraft.id === id) setManagerDraft(emptyBookmark());
+    } catch (error) {
+      setManagerError(String(error));
+    }
+  }
+
+  function connectBookmark(bookmark: Bookmark) {
+    setSshHost(bookmark.host);
+    setSshPort(String(bookmark.port || 22));
+    setSshUser(bookmark.username);
+    setSshPassword("");
+    setShowManager(false);
+    setModalError("");
+    setShowSsh(true);
+  }
+
+  async function persistSettings() {
+    try {
+      const saved = await invoke<AppSettings>("save_settings", { settings });
+      setSettings(saved);
+      setShowSettings(false);
+    } catch (error) {
+      setModalError(String(error));
+    }
+  }
+
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (!(event.ctrlKey || event.metaKey)) return;
-      if (event.key.toLowerCase() === "t" && !event.shiftKey) {
+      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) return;
+      if (event.key.toLowerCase() === "t") {
         event.preventDefault();
         createLocal();
       }
     }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [tabs]);
 
   return (
@@ -76,14 +138,30 @@ export default function App() {
         <span className="sub">疾风终端 / Windows Phase 0</span>
         <span className="spacer" />
         <span className="status">{activeTab?.status ?? "等待连接"}</span>
-        <button onClick={createLocal}>本地终端</button>
+        <button
+          onClick={() => {
+            setManagerError("");
+            setShowManager(true);
+          }}
+        >
+          管理器
+        </button>
+        <button
+          onClick={() => {
+            setModalError("");
+            setShowSettings(true);
+          }}
+        >
+          设置
+        </button>
+        <button onClick={createLocal}>本地</button>
         <button
           onClick={() => {
             setModalError("");
             setShowSsh(true);
           }}
         >
-          SSH 连接
+          SSH
         </button>
         <button className="ghost" disabled={!activeTab} onClick={() => activeTab && closeTab(activeTab.id)}>
           关闭
@@ -123,6 +201,8 @@ export default function App() {
                 tabId={tab.id}
                 connection={tab.connection}
                 active={tab.id === activeId}
+                fontSize={settings.fontSize}
+                scrollback={settings.scrollback}
                 onStatus={setStatus}
               />
             </div>
@@ -199,6 +279,127 @@ export default function App() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {showManager && (
+        <div className="modal-backdrop">
+          <div className="modal manager">
+            <h2>连接管理器</h2>
+            <div className="manager-list">
+              {bookmarks.length === 0 && <div className="hint">还没有书签，先在下面新建一条。</div>}
+              {bookmarks.map((bookmark) => (
+                <div className="manager-row" key={bookmark.id}>
+                  <div className="manager-meta">
+                    <div className="manager-title">{bookmark.title}</div>
+                    <div className="manager-sub">
+                      {bookmark.username}@{bookmark.host}:{bookmark.port}
+                      {bookmark.category ? ` · ${bookmark.category}` : ""}
+                    </div>
+                  </div>
+                  <button onClick={() => connectBookmark(bookmark)}>连接</button>
+                  <button onClick={() => setManagerDraft({ ...bookmark, tags: [...bookmark.tags] })}>
+                    编辑
+                  </button>
+                  <button className="danger" onClick={() => void removeBookmark(bookmark.id)}>
+                    删除
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="manager-form">
+              <h3>{managerDraft.id ? "编辑书签" : "新建书签"}</h3>
+              <div className="split">
+                <label>
+                  名称
+                  <input
+                    value={managerDraft.title}
+                    onChange={(event) => setManagerDraft({ ...managerDraft, title: event.target.value })}
+                  />
+                </label>
+                <label>
+                  分类
+                  <input
+                    value={managerDraft.category}
+                    onChange={(event) => setManagerDraft({ ...managerDraft, category: event.target.value })}
+                  />
+                </label>
+              </div>
+              <div className="split">
+                <label>
+                  主机
+                  <input
+                    value={managerDraft.host}
+                    onChange={(event) => setManagerDraft({ ...managerDraft, host: event.target.value })}
+                  />
+                </label>
+                <label>
+                  端口
+                  <input
+                    value={managerDraft.port}
+                    onChange={(event) =>
+                      setManagerDraft({ ...managerDraft, port: Number(event.target.value) || 0 })
+                    }
+                    inputMode="numeric"
+                  />
+                </label>
+              </div>
+              <label>
+                用户名
+                <input
+                  value={managerDraft.username}
+                  onChange={(event) => setManagerDraft({ ...managerDraft, username: event.target.value })}
+                />
+              </label>
+              {managerError && <div className="modal-error">{managerError}</div>}
+              <div className="modal-actions">
+                <button onClick={() => setManagerDraft(emptyBookmark())}>清空</button>
+                <button className="primary" onClick={() => void saveBookmark()}>
+                  保存
+                </button>
+              </div>
+            </div>
+
+            <div className="modal-actions">
+              <button onClick={() => setShowManager(false)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showSettings && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <h2>设置</h2>
+            <label>
+              字体大小
+              <input
+                type="number"
+                value={settings.fontSize}
+                onChange={(event) =>
+                  setSettings({ ...settings, fontSize: Number(event.target.value) || 14 })
+                }
+              />
+            </label>
+            <label>
+              回滚行数
+              <input
+                type="number"
+                value={settings.scrollback}
+                onChange={(event) =>
+                  setSettings({ ...settings, scrollback: Number(event.target.value) || 3000 })
+                }
+              />
+            </label>
+            {modalError && <div className="modal-error">{modalError}</div>}
+            <div className="modal-actions">
+              <button onClick={() => setShowSettings(false)}>取消</button>
+              <button className="primary" onClick={() => void persistSettings()}>
+                保存
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
