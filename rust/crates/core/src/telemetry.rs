@@ -144,7 +144,7 @@ impl TelemetryState {
 /// 启动采样（幂等且可复活）：每次调用统一「清基准 + 代际自增 + 挂新循环」——
 /// 旧循环（若在）见代际变化自然退出，无双重采样；panic 死亡的循环由守护复位 running 后同样可复活。
 /// 调用前保证 session 未关闭（ffi 层校验）；本地 PTY 会话无 transport → Err
-pub(crate) fn start(session: &Arc<Session>, interval_secs: u32) -> Result<(), ScError> {
+pub fn start(session: &Arc<Session>, interval_secs: u32) -> Result<(), ScError> {
     if interval_secs == 0 {
         return Err(ScError::new(codes::INVALID_ARG, "采样间隔须 ≥ 1s"));
     }
@@ -203,7 +203,7 @@ pub(crate) fn start(session: &Arc<Session>, interval_secs: u32) -> Result<(), Sc
 }
 
 /// 停止采样（幂等）
-pub(crate) fn stop(session: &Session) {
+pub fn stop(session: &Session) {
     if let Some(state) = session.telemetry.lock().unwrap().as_ref() {
         state.stop();
     }

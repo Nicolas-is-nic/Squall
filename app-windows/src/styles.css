@@ -504,3 +504,65 @@ button.danger {
   padding: 0 8px;
   font-size: 11px;
 }
+
+.modal.telemetry {
+  width: min(520px, 92vw);
+}
+
+.telemetry-grid {
+  display: flex;
+  gap: 10px;
+}
+
+.metric {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid #1f2530;
+  border-radius: 6px;
+  background: #0b0e14;
+}
+
+.metric-label {
+  color: #8b93a3;
+  font-size: 11px;
+}
+
+.metric-value {
+  color: #d7dae0;
+  font-family: "Maple Mono", monospace;
+  font-size: 15px;
+}
+
+.telemetry-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.telemetry-caption {
+  color: #8b93a3;
+  font-size: 12px;
+}
+
+.sparkline {
+  width: 100%;
+  height: 80px;
+  border: 1px solid #1f2530;
+  border-radius: 6px;
+  background: #0b0e14;
+}
+
+.mem-bar {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #1f2530;
+}
+
+.mem-fill {
+  height: 100%;
+  background: #f5a623;
+}

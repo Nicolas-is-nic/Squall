@@ -226,6 +226,19 @@ impl SessionHub {
         self.get(id)?.session.sftp_cancel(task_id as u64)
     }
 
+    pub fn telemetry_start(&self, id: u64, interval_secs: u32) -> Result<(), ScError> {
+        let entry = self.get(id)?;
+        if entry.session.is_closed() {
+            return Err(ScError::new(codes::PEER_CLOSED, "会话已关闭，无法启动遥测"));
+        }
+        squall_core::telemetry::start(&entry.session, interval_secs)
+    }
+
+    pub fn telemetry_stop(&self, id: u64) -> Result<(), ScError> {
+        squall_core::telemetry::stop(&self.get(id)?.session);
+        Ok(())
+    }
+
     fn get(&self, id: u64) -> Result<Arc<SessionEntry>, ScError> {
         self.inner
             .lock()

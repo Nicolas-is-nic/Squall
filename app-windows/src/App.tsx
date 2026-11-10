@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import TerminalPane from "./TerminalPane";
 import SftpDialog from "./SftpDialog";
+import TelemetryDialog from "./TelemetryDialog";
 import type { AppSettings, Bookmark, Tab } from "./types";
 import "./styles.css";
 
@@ -25,6 +26,7 @@ export default function App() {
   const [showManager, setShowManager] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showSftp, setShowSftp] = useState(false);
+  const [showTelemetry, setShowTelemetry] = useState(false);
   const [managerDraft, setManagerDraft] = useState<Bookmark>(emptyBookmark);
   const [managerError, setManagerError] = useState("");
   const localSeq = useRef(0);
@@ -38,6 +40,7 @@ export default function App() {
 
   useEffect(() => {
     setShowSftp(false);
+    setShowTelemetry(false);
   }, [activeId]);
 
   function addTab(connection: Tab["connection"], title: string) {
@@ -182,6 +185,12 @@ export default function App() {
           onClick={() => setShowSftp(true)}
         >
           SFTP
+        </button>
+        <button
+          disabled={activeTab?.connection.kind !== "ssh" || activeTab?.sessionId == null}
+          onClick={() => setShowTelemetry(true)}
+        >
+          遥测
         </button>
         <button className="ghost" disabled={!activeTab} onClick={() => activeTab && closeTab(activeTab.id)}>
           关闭
@@ -430,6 +439,14 @@ export default function App() {
           clientKey={activeTab.clientKey}
           title={activeTab.title}
           onClose={() => setShowSftp(false)}
+        />
+      )}
+      {showTelemetry && activeTab?.connection.kind === "ssh" && activeTab.sessionId !== null && (
+        <TelemetryDialog
+          sessionId={activeTab.sessionId}
+          clientKey={activeTab.clientKey}
+          title={activeTab.title}
+          onClose={() => setShowTelemetry(false)}
         />
       )}
     </div>

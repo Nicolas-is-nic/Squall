@@ -138,6 +138,21 @@ fn transfer_cancel(
 }
 
 #[tauri::command]
+fn telemetry_start(
+    hub: State<'_, Arc<SessionHub>>,
+    session_id: u64,
+    interval_secs: u32,
+) -> Result<(), String> {
+    hub.telemetry_start(session_id, interval_secs)
+        .map_err(err_text)
+}
+
+#[tauri::command]
+fn telemetry_stop(hub: State<'_, Arc<SessionHub>>, session_id: u64) -> Result<(), String> {
+    hub.telemetry_stop(session_id).map_err(err_text)
+}
+
+#[tauri::command]
 fn close_session(hub: State<'_, Arc<SessionHub>>, session_id: u64) {
     hub.close(session_id);
 }
@@ -164,6 +179,8 @@ pub fn run() {
             sftp_call,
             sftp_task_new,
             transfer_cancel,
+            telemetry_start,
+            telemetry_stop,
         ])
         .run(tauri::generate_context!())
         .expect("Squall 启动失败");
