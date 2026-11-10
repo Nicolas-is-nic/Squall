@@ -269,7 +269,10 @@ pub extern "C" fn sc_sftp_task_new(
         let task: serde_json::Value = serde_json::from_str(text)
             .map_err(|e| ScError::new(codes::INVALID_ARG, format!("task_json 解析失败: {e}")))?;
         let session = session_from(handle)?;
-        let id = crate::sftp::task_new(session, &task)?;
+        // task_new 需要持有 Arc 让后台任务续命；先增计数再 from_raw，arc 正常 drop 抵消增量
+        unsafe { Arc::increment_strong_count(session) };
+        let arc = unsafe { Arc::from_raw(session) };
+        let id = crate::sftp::task_new(&arc, &task)?;
         Ok(id as i64)
     });
     // 安全：result 出参由调用方分配，此处写入

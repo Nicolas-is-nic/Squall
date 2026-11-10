@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import TerminalPane from "./TerminalPane";
+import SftpDialog from "./SftpDialog";
 import type { AppSettings, Bookmark, Tab } from "./types";
 import "./styles.css";
 
@@ -23,6 +24,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [showManager, setShowManager] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showSftp, setShowSftp] = useState(false);
   const [managerDraft, setManagerDraft] = useState<Bookmark>(emptyBookmark);
   const [managerError, setManagerError] = useState("");
   const localSeq = useRef(0);
@@ -34,9 +36,17 @@ export default function App() {
     void invoke<AppSettings>("load_settings").then(setSettings).catch(() => {});
   }, []);
 
+  useEffect(() => {
+    setShowSftp(false);
+  }, [activeId]);
+
   function addTab(connection: Tab["connection"], title: string) {
     const id = crypto.randomUUID();
-    setTabs((prev) => [...prev, { id, title, connection, status: "正在连接..." }]);
+    const clientKey = crypto.randomUUID();
+    setTabs((prev) => [
+      ...prev,
+      { id, clientKey, title, connection, status: "正在连接...", sessionId: null },
+    ]);
     setActiveId(id);
   }
 
@@ -70,6 +80,10 @@ export default function App() {
 
   function setStatus(tabId: string, status: string) {
     setTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, status } : tab)));
+  }
+
+  function setSession(tabId: string, sessionId: number | null) {
+    setTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, sessionId } : tab)));
   }
 
   async function saveBookmark() {
@@ -163,6 +177,12 @@ export default function App() {
         >
           SSH
         </button>
+        <button
+          disabled={activeTab?.connection.kind !== "ssh" || activeTab?.sessionId == null}
+          onClick={() => setShowSftp(true)}
+        >
+          SFTP
+        </button>
         <button className="ghost" disabled={!activeTab} onClick={() => activeTab && closeTab(activeTab.id)}>
           关闭
         </button>
@@ -203,6 +223,8 @@ export default function App() {
                 active={tab.id === activeId}
                 fontSize={settings.fontSize}
                 scrollback={settings.scrollback}
+                clientKey={tab.clientKey}
+                onSession={setSession}
                 onStatus={setStatus}
               />
             </div>
@@ -401,6 +423,14 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+      {showSftp && activeTab?.connection.kind === "ssh" && activeTab.sessionId !== null && (
+        <SftpDialog
+          sessionId={activeTab.sessionId}
+          clientKey={activeTab.clientKey}
+          title={activeTab.title}
+          onClose={() => setShowSftp(false)}
+        />
       )}
     </div>
   );

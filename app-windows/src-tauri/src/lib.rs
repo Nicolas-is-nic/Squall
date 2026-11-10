@@ -106,6 +106,38 @@ fn save_settings(store: State<'_, Arc<Store>>, settings: Settings) -> Result<Set
 }
 
 #[tauri::command]
+async fn sftp_call(
+    hub: State<'_, Arc<SessionHub>>,
+    session_id: u64,
+    op_json: String,
+) -> Result<String, String> {
+    let hub = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        hub.sftp_call(session_id, op_json).map_err(err_text)
+    })
+    .await
+    .map_err(|e| format!("SFTP 调用线程失败: {e}"))?
+}
+
+#[tauri::command]
+fn sftp_task_new(
+    hub: State<'_, Arc<SessionHub>>,
+    session_id: u64,
+    task_json: String,
+) -> Result<u64, String> {
+    hub.sftp_task_new(session_id, task_json).map_err(err_text)
+}
+
+#[tauri::command]
+fn transfer_cancel(
+    hub: State<'_, Arc<SessionHub>>,
+    session_id: u64,
+    task_id: i64,
+) -> Result<(), String> {
+    hub.transfer_cancel(session_id, task_id).map_err(err_text)
+}
+
+#[tauri::command]
 fn close_session(hub: State<'_, Arc<SessionHub>>, session_id: u64) {
     hub.close(session_id);
 }
@@ -113,6 +145,7 @@ fn close_session(hub: State<'_, Arc<SessionHub>>, session_id: u64) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(SessionHub::new()))
         .manage(Arc::new(Store::new()))
         .invoke_handler(tauri::generate_handler![
@@ -128,6 +161,9 @@ pub fn run() {
             delete_bookmark,
             load_settings,
             save_settings,
+            sftp_call,
+            sftp_task_new,
+            transfer_cancel,
         ])
         .run(tauri::generate_context!())
         .expect("Squall 启动失败");

@@ -160,7 +160,7 @@ pub(crate) fn ensure_client(session: &Session) -> Result<Arc<SftpSession>, ScErr
 // ---- 轻量操作（sc_sftp_call）----
 
 /// 轻量操作入口：op_json 形如 {"op":"stat","path":"/tmp"}
-pub(crate) fn sftp_call(session: &Session, op: &serde_json::Value) -> Result<serde_json::Value, ScError> {
+pub fn sftp_call(session: &Session, op: &serde_json::Value) -> Result<serde_json::Value, ScError> {
     let client = ensure_client(session)?;
     crate::ssh::runtime().block_on(call_inner(&client, op))
 }
@@ -335,7 +335,7 @@ fn should_stop(session: &Session, flag: &TaskFlag) -> bool {
 }
 
 /// 大任务入口：登记任务号、后台执行、完成时发 sftp_task_done
-pub(crate) fn task_new(session: &'static Session, task: &serde_json::Value) -> Result<u64, ScError> {
+pub fn task_new(session: &Arc<Session>, task: &serde_json::Value) -> Result<u64, ScError> {
     let kind = task
         .get("kind")
         .and_then(|v| v.as_str())
@@ -353,8 +353,9 @@ pub(crate) fn task_new(session: &'static Session, task: &serde_json::Value) -> R
     }
 
     let state_for_finish = Arc::clone(&state);
+    let session = Arc::clone(session);
     crate::ssh::runtime().spawn(async move {
-        let result = run_task(session, &client, &flag, &task).await;
+        let result = run_task(&session, &client, &flag, &task).await;
         state_for_finish.finish(task_id);
         match result {
             Ok(Some(data)) => {
@@ -383,7 +384,7 @@ pub(crate) fn task_new(session: &'static Session, task: &serde_json::Value) -> R
 }
 
 async fn run_task(
-    session: &'static Session,
+    session: &Session,
     client: &SftpSession,
     flag: &TaskFlag,
     task: &serde_json::Value,
@@ -399,7 +400,7 @@ async fn run_task(
 
 /// 目录列表：结果经 sftp_task_done.data.entries 送达
 async fn run_list(
-    session: &'static Session,
+    session: &Session,
     client: &SftpSession,
     flag: &TaskFlag,
     task: &serde_json::Value,
@@ -430,7 +431,7 @@ async fn run_list(
 
 /// 上传：本地 -> 远程；offset>0 时远端追加写（续传）
 async fn run_upload(
-    session: &'static Session,
+    session: &Session,
     client: &SftpSession,
     flag: &TaskFlag,
     task: &serde_json::Value,
@@ -508,7 +509,7 @@ async fn run_upload(
 
 /// 下载：远程 -> 本地；offset>0 时远端 seek 后继续、本地追加写（续传）
 async fn run_download(
-    session: &'static Session,
+    session: &Session,
     client: &SftpSession,
     flag: &TaskFlag,
     task: &serde_json::Value,

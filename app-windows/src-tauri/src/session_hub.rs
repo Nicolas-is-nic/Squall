@@ -207,6 +207,25 @@ impl SessionHub {
         self.get(id)?.session.answer_interactive(answers)
     }
 
+    pub fn sftp_call(&self, id: u64, op_json: String) -> Result<String, ScError> {
+        let entry = self.get(id)?;
+        let op: serde_json::Value = serde_json::from_str(&op_json)
+            .map_err(|e| ScError::new(codes::INVALID_ARG, format!("SFTP 参数解析失败: {e}")))?;
+        let out = squall_core::sftp::sftp_call(&entry.session, &op)?;
+        Ok(out.to_string())
+    }
+
+    pub fn sftp_task_new(&self, id: u64, task_json: String) -> Result<u64, ScError> {
+        let entry = self.get(id)?;
+        let task: serde_json::Value = serde_json::from_str(&task_json)
+            .map_err(|e| ScError::new(codes::INVALID_ARG, format!("SFTP 任务解析失败: {e}")))?;
+        squall_core::sftp::task_new(&entry.session, &task)
+    }
+
+    pub fn transfer_cancel(&self, id: u64, task_id: i64) -> Result<(), ScError> {
+        self.get(id)?.session.sftp_cancel(task_id as u64)
+    }
+
     fn get(&self, id: u64) -> Result<Arc<SessionEntry>, ScError> {
         self.inner
             .lock()

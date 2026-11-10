@@ -10,9 +10,11 @@ export type Connection =
 
 export type Tab = {
   id: string;
+  clientKey: string;
   title: string;
   connection: Connection;
   status: string;
+  sessionId: number | null;
 };
 
 export type HostKeyPrompt = {

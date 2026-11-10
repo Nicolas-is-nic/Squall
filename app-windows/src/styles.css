@@ -407,3 +407,100 @@ button.danger {
   border-color: #5a2a30;
   color: #e06c75;
 }
+
+.modal.sftp {
+  width: min(900px, 96vw);
+  height: min(640px, 86vh);
+}
+
+.sftp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sftp-path {
+  display: flex;
+  gap: 8px;
+}
+
+.sftp-path input {
+  flex: 1;
+}
+
+.sftp-list {
+  flex: 1;
+  min-height: 180px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid #1f2530;
+  border-radius: 6px;
+}
+
+.sftp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.sftp-row:hover {
+  background: #151b24;
+}
+
+.sftp-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: #d7dae0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sftp-size {
+  width: 90px;
+  color: #8b93a3;
+  text-align: right;
+}
+
+.sftp-row button {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.sftp-transfers {
+  display: flex;
+  max-height: 140px;
+  flex-direction: column;
+  gap: 4px;
+  overflow: auto;
+  padding-top: 8px;
+  border-top: 1px solid #1f2530;
+}
+
+.transfer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.transfer-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfer-state {
+  color: #8b93a3;
+}
+
+.transfer-row button {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+}

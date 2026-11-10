@@ -38,7 +38,9 @@ type Props = {
   active: boolean;
   fontSize: number;
   scrollback: number;
+  clientKey: string;
   onStatus: (tabId: string, status: string) => void;
+  onSession: (tabId: string, sessionId: number | null) => void;
 };
 
 export default function TerminalPane({
@@ -47,7 +49,9 @@ export default function TerminalPane({
   active,
   fontSize,
   scrollback,
+  clientKey,
   onStatus,
+  onSession,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -56,7 +60,6 @@ export default function TerminalPane({
   const dataDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const activeRef = useRef(active);
   const onStatusRef = useRef(onStatus);
-  const clientKeyRef = useRef(crypto.randomUUID());
   const connectionRef = useRef(connection);
   const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyPrompt | null>(null);
   const [authPrompt, setAuthPrompt] = useState<AuthPrompt | null>(null);
@@ -134,7 +137,6 @@ export default function TerminalPane({
     });
     observer.observe(host);
 
-    const clientKey = clientKeyRef.current;
     let unlisten: (() => void) | undefined;
 
     const start = () => {
@@ -172,10 +174,12 @@ export default function TerminalPane({
             return;
           }
           sessionRef.current = id;
+          onSession(tabId, id);
         })
         .catch((error) => {
           term.writeln(`连接失败：${String(error)}`);
           report(`连接失败：${String(error)}`);
+          onSession(tabId, null);
         });
     };
 
@@ -195,6 +199,7 @@ export default function TerminalPane({
             const message = envelope.message ? `：${envelope.message}` : "";
             report(`已断开${envelope.reason ? `（${envelope.reason}）` : ""}${message}`);
             sessionRef.current = null;
+            onSession(tabId, null);
           } else if (envelope.type === "host_key_prompt") {
             setHostKeyPrompt({
               ...(payload as unknown as Omit<HostKeyPrompt, "session_id">),
@@ -229,6 +234,7 @@ export default function TerminalPane({
       unlisten?.();
       const id = sessionRef.current;
       sessionRef.current = null;
+      onSession(tabId, null);
       if (id !== null) {
         void invoke("close_session", { sessionId: id }).catch(() => {});
       }

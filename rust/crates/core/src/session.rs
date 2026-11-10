@@ -475,6 +475,16 @@ impl Session {
         Ok(())
     }
 
+    /// 取消 SFTP 大任务（会话内 task_id）。
+    pub fn sftp_cancel(&self, task_id: u64) -> Result<(), ScError> {
+        let state = self.sftp.lock().unwrap();
+        match state.as_ref() {
+            Some(st) if st.cancel(task_id) => Ok(()),
+            Some(_) => Err(ScError::new(codes::SFTP_CANCELLED, "任务不存在或已结束")),
+            None => Err(ScError::new(codes::SFTP_NO_SESSION, "会话未初始化 SFTP")),
+        }
+    }
+
     /// 填充交互挂起句柄的主机信息（new_ssh 早期调用；经状态锁保证唯一引用可变）
     pub(crate) fn set_pending_host_info(&self, host: String, port: u16, path: Option<String>) {
         let mut st = self.state.lock().unwrap();
