@@ -36,6 +36,9 @@ struct MainWindowView: View {
         let slotID: UUID
     }
     @State private var pendingPaneTarget: PaneTarget?
+    /// 重命名标签页弹窗（右键菜单入口）
+    @State private var renameTabID: UUID?
+    @State private var renameText = ""
     var body: some View {
         VStack(spacing: 0) {
             TitlebarView()
@@ -73,7 +76,12 @@ struct MainWindowView: View {
                         splitMenuOpen: showSplitMenu,
                         onToggleSplitMenu: { showSplitMenu.toggle() },
                         onSelect: { store.selectedTabID = $0 },
-                        onClose: { store.closeTab(id: $0) }
+                        onClose: { store.closeTab(id: $0) },
+                        onRenameTab: { id in
+                            renameText = store.tabItems.first(where: { $0.id == id })?.title ?? ""
+                            renameTabID = id
+                        },
+                        onMoveTab: { store.moveTab($0, to: $1) }
                     )
                     content
                 }
@@ -180,6 +188,29 @@ struct MainWindowView: View {
             }
         }
         .animation(p.menuAnimation, value: pendingSplitPreset != nil)
+
+        // 重命名标签页弹窗（右键菜单入口）
+        .overlay {
+            if let tabID = renameTabID {
+                SquallModal(title: L10n.t("tab.renameTitle"), width: 360,
+                            onDismiss: { renameTabID = nil }) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        SquallTextField(placeholder: L10n.t("tab.renameHint"), text: $renameText)
+                        ModalButtonRow(
+                            cancelTitle: L10n.t("common.cancel"),
+                            onCancel: { renameTabID = nil },
+                            confirmTitle: L10n.t("common.save"),
+                            confirmDisabled: renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                            onConfirm: {
+                                store.renameTab(id: tabID, title: renameText)
+                                renameTabID = nil
+                            })
+                    }
+                }
+                .zIndex(185)
+            }
+        }
+        .animation(p.menuAnimation, value: renameTabID != nil)
 
         // 分屏预设下拉（M5a）：自绘面板锚在 tabbar 下方
         .overlay {

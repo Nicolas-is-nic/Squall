@@ -1,6 +1,6 @@
 # PROJECT KNOWLEDGE BASE
 
-**Generated:** 2026-10-29（2026-11-09 更新：品牌定名、SFTP 并发修复、git 远程与历史清洗、窗口/管理器交互重做；同日二更：终端命中劫持修复、导入保真、弹窗幂等防连点；2026-11-10：遥测侧栏 TARGET/TREND 全量交付）
+**Generated:** 2026-10-29（2026-11-09 更新：品牌定名、SFTP 并发修复、git 远程与历史清洗、窗口/管理器交互重做；同日二更：终端命中劫持修复、导入保真、弹窗幂等防连点；2026-11-10：遥测侧栏 TARGET/TREND 全量交付、分屏/标签交互重做）
 
 ## OVERVIEW
 
@@ -79,9 +79,11 @@ ssh-client/
 9. **SFTP 请求超时 60s + runtime worker 随 CPU**：russh-sftp 每请求默认 10s 超时，并发建连/事件泵争抢 worker 饥饿超时即传输出错；`ssh.rs` runtime worker=max(CPU,4)，`sftp.rs` `request_timeout_secs=60`。勿改回默认值
 10. **SwiftUI 交互三禁**：a) 行内按钮不得嵌套在行 Button 内（内外 action 双触发，编辑按钮曾失效）；b) `onTapGesture(count:2)` 挂 Button 外层会被吞（用 `simultaneousGesture`）；c) 视图插入事务内写 @State 会丢失效通知（草稿装载用 `.task(id:)`，展示值必要时从模型直读兜底）
 
-11. **终端 NSView 命中劫持**：NSViewRepresentable（SwiftTerm）是真实 AppKit 子视图，hitTest 中**先于** SwiftUI overlay 命中（渲染 z 序与命中序不一致）→ 浮层打开时终端必须让出命中：`SquallTerminalView.overlayHitTestGate`，由 `TerminalTabView.floatingLayerActive` 聚合主窗口浮层（设置/管理器/隧道/快速命令/广播）与终端内模态（host key/2FA/搜索/右键菜单）。**新增浮层必须把状态并进 gate**，否则浮层按钮悬停变色但点击无反应、按住拖动还会拖移窗口+终端文字被拖选（2026-11-09 修复）
+11. **终端 NSView 命中劫持**：NSViewRepresentable（SwiftTerm）是真实 AppKit 子视图，hitTest 中**先于** SwiftUI overlay 命中（渲染 z 序与命中序不一致）→ 浮层打开时终端必须让出命中：`SquallTerminalView.overlayHitTestGate`，由 `TerminalTabView.floatingLayerActive` 聚合主窗口浮层（设置/管理器/隧道/快速命令/广播/分屏下拉）与终端内模态（host key/2FA/搜索/右键菜单）。**新增浮层必须把状态并进 gate**，否则浮层按钮悬停变色但点击无反应、按住拖动还会拖移窗口+终端文字被拖选（2026-11-09 修复）
 12. **导入导出保真**：`exportPayload` 全量装配、`importMerge` 不校验不丢弃（空 host 条目也如实导入；用户口径：导出是啥样导入就应是啥样）。曾因空 host 静默跳过致「文件夹整体消失」。判重键 `host:port:user|authKind` 不含 category（2026-11-09 修复）
 13. **遥测采样四律**（2026-11-10，设计见 `agent_docs/2026-11-09-Squall遥测侧栏设计方案.md`）：a) Rust 侧任何 spawn 必须走 `ssh::runtime()` 全局 runtime（裸 `tokio::spawn` 在 FFI 线程无 reactor 直接 panic）；b) exec 通道读毕必须显式 `channel.close()`（russh Channel drop 不保证发 CHANNEL_CLOSE，泄漏通道挂起后续 exec——阿里云第二轮起全挂的根因）；c) 采样循环用 `gen_id_counter` 代际机制复活（只翻 running 标志不重挂任务=永久死亡）；d) telemetry 事件走 `TerminalSession` 专用分发槽（`subscribeTelemetryEvents`，通用事件流单槽被 TerminalTabView 占用）。事件信封 ver=3 三层同步（schema/Rust `emit_event`/Swift `ScEvent.parse` 记日志）
+14. **分屏槽位常驻**（2026-11-10）：`TabItem.panes` 是 `PaneSlot`（`session` 可空）；空槽位渲染 `PaneGuideView`（本地终端/连接主机），断线/退出只清空会话回引导页，显式 × 才移除槽位。窗格渲染必须按**会话 id** 常驻（`SplitLayoutView` 算 frame + offset），布局树形变（关窗格/调比例）不得重建其他终端 NSView——旧递归 HSplit/VSplit 会销毁 SwiftTerm 视图，导致另一端内容被清空
+15. **窗口拖拽与终端输入**（2026-11-10）：`isMovableByWindowBackground` 必须 false（窗口模式下会抢终端拖选与分隔条拖动，全屏看不出来）；标题栏拖拽由 `WindowDragArea`（`performDrag`）接管。GUI 启动的 app 无 TERM，`new_local` 必须补 `TERM=xterm-256color`，否则本地 zsh 取不到 terminfo，Backspace 只回显空格（字符其实已删）。右键菜单 Esc 关闭用 `NSEvent` 本地监听（SwiftTerm 的 `keyDown` 非 open 不可跨模块覆写）。系统 `Menu` 的 `.borderlessButton` 会把自定义 label 模板化（白字、胶囊丢失），需要外观控制时用普通 Button + 自绘下拉
 ## WHERE TO LOOK
 
 - **设计真相源**：`agent_docs/2026-10-29-Squall原生macOS-SSH客户端设计方案.md`（v3，含 C ABI 函数表/附录 ABC 功能对照表/决策记录；本地文件，不入库）
@@ -103,5 +105,5 @@ ssh-client/
 - **2026-11-05~09 交互重做**（均已真机验收）：窗口默认 1280×800+一次性抬升；绿钮=原生全屏；管理器单击选中/双击连接/行内编辑；跳板链显示双保险（.task 装载 + displaySlots 草稿直读）；分类下拉+新建分类弹窗；导入三段式（选文件→输口令→校验）；SFTP 每 tab 独立状态 + 面板随 tab 保活 + 并发传输三连环修复（worker 饥饿/撞号/store 重建）
 - **2026-11-09 晚 UI 修复轮**（已真机验收）：连接态浮层点击被终端 NSView 吃掉（契约 11）；SFTP 双击手势（simultaneousGesture）；冲突弹窗重命名裸文件名拼回目录+候选名查重+批量决策作用域；设置页两区块 leading 对齐+drawerField（120/.leading）+自绘 placeholder；管理器空态引导+搜索无匹配区分；导入保真（契约 12）；导入导出弹窗幂等防连点（disabled+guard+sheet 挂载）
 - **2026-11-10 遥测侧栏**（已真机验收，阿里云+mac-mini 双 Debian）：TARGET 身份 kv+相位圆点+SessionStore 状态链；TREND 内存/CPU 双 tab+sparkline 固定量程；Rust exec 采样通道（契约 13 四律）；三真机 bug 教训：reactor panic/connecting 时序/channel 泄漏；review P0×1（代际复活）+P1×4+P2×8 全吸收；Rust 11 测+Swift 51 测全绿
+- **2026-11-10 分屏/交互轮**（已真机验收）：窗格槽位 + 空窗格引导页 + 断线回引导页；tabbar 分屏按钮改自绘药丸/下拉；点击窗格切焦点；预设收缩确认；分隔条拖动只移指示线、松手才提交比例；标签拖动排序 + 右键重命名
 - 待办（人工验收）：M1 云主机走查、M3 隧道/跳板真机、M4 lrzsz/trzsz 实收发、M5 走查项、M0-11 快捷键提取、UI 并排比对；review 遗留 P2（L10n 重复键防护、ioreg 换 IOKit、导出弱口令警示）
-- 待办（下一轮开发）：标签页支持拖动排序（前后移动位置）、右键标签页重命名

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Tab 条（5.3 tabbar）
 
@@ -25,6 +26,12 @@ struct TabbarView: View {
     var onToggleSplitMenu: () -> Void = {}
     let onSelect: (UUID) -> Void
     let onClose: (UUID) -> Void
+    /// 右键重命名入口
+    var onRenameTab: (UUID) -> Void = { _ in }
+    /// 拖动排序（拖动中的 id, 目标 id）
+    var onMoveTab: (UUID, UUID) -> Void = { _, _ in }
+    /// 正在拖动的 tab（onDrag/dropEntered 交接）
+    @State private var draggedTabID: UUID?
 
     var body: some View {
         HStack(spacing: 6) {
@@ -83,8 +90,17 @@ struct TabbarView: View {
                         title: item.title,
                         selected: item.id == selectedID,
                         onSelect: { onSelect(item.id) },
-                        onClose: { onClose(item.id) }
+                        onClose: { onClose(item.id) },
+                        onRename: { onRenameTab(item.id) }
                     )
+                    .onDrag {
+                        draggedTabID = item.id
+                        return NSItemProvider(object: item.id.uuidString as NSString)
+                    }
+                    .onDrop(of: [.text], delegate: TabReorderDrop(
+                        targetID: item.id,
+                        draggedID: $draggedTabID,
+                        onMove: onMoveTab))
                 }
             }
             .padding(.vertical, 1) // 防止 29px tab 在 40px 条内被裁剪阴影
@@ -227,6 +243,7 @@ struct TabChipView: View {
     let selected: Bool
     let onSelect: () -> Void
     let onClose: () -> Void
+    let onRename: () -> Void
 
     @State private var rowHover = false
     @State private var closeHover = false
@@ -261,6 +278,9 @@ struct TabChipView: View {
         .contentShape(Rectangle())
         .onHover { rowHover = $0 }
         .onTapGesture(perform: onSelect)
+        .contextMenu {
+            Button(L10n.t("tab.rename")) { onRename() }
+        }
         .animation(p.hoverAnimation, value: rowHover)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -286,5 +306,26 @@ struct TabChipView: View {
         .onHover { closeHover = $0 }
         .animation(p.hoverAnimation, value: closeHover)
         .accessibilityLabel(Text(L10n.t("tab.close")))
+    }
+}
+
+/// tab 拖动排序（dropEntered 时即时换位；松手结束）
+struct TabReorderDrop: DropDelegate {
+    let targetID: UUID
+    @Binding var draggedID: UUID?
+    let onMove: (UUID, UUID) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let draggedID, draggedID != targetID else { return }
+        onMove(draggedID, targetID)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggedID = nil
+        return true
     }
 }

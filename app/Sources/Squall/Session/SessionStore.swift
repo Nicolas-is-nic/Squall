@@ -19,7 +19,7 @@ final class SessionStore: ObservableObject {
         let id: UUID
         /// 多窗格（M5a 分屏）：槽位数组；首槽位为主会话（tab 标题用存储的 title）
         var panes: [PaneSlot]
-        let title: String
+        var title: String
         let kind: String
         /// 当前布局树（preset.build() 产物，比例可被拖动改写）
         var layout: SplitNode
@@ -98,6 +98,25 @@ final class SessionStore: ObservableObject {
     func toggleSftp(tabID: UUID) {
         guard let idx = tabItems.firstIndex(where: { $0.id == tabID }) else { return }
         tabItems[idx].showsSftp.toggle()
+    }
+
+    /// 重命名标签页（右键菜单入口；空标题忽略）
+    func renameTab(id: UUID, title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = tabItems.firstIndex(where: { $0.id == id }) else { return }
+        tabItems[idx].title = trimmed
+    }
+
+    /// 标签页拖动排序：把 id 移到 targetID 所在位置（右移落在目标之后，左移落在目标之前）
+    func moveTab(_ id: UUID, to targetID: UUID) {
+        guard let from = tabItems.firstIndex(where: { $0.id == id }),
+              let to = tabItems.firstIndex(where: { $0.id == targetID }),
+              from != to else { return }
+        var items = tabItems
+        let moving = items.remove(at: from)
+        items.insert(moving, at: to)
+        tabItems = items
     }
 
     /// 新建本地会话
