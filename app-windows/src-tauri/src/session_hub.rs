@@ -107,6 +107,39 @@ impl SessionHub {
         .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("本地会话配置解析失败: {e}")))?;
 
         let session = Session::new_local(&cfg)?;
+        self.register(app, session, channel)
+    }
+
+    /// 创建 SSH 会话：cfg_json 与 Swift 侧同形，认证与 host key 经事件往返。
+    pub fn create_ssh(
+        self: &Arc<Self>,
+        app: AppHandle,
+        cols: u16,
+        rows: u16,
+        cfg_json: String,
+        channel: Channel<InvokeResponseBody>,
+    ) -> Result<u64, ScError> {
+        let mut cfg: SessionConfig = serde_json::from_str(&cfg_json)
+            .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("SSH 配置解析失败: {e}")))?;
+        if cfg.kind != "ssh" {
+            return Err(ScError::new(codes::INVALID_CONFIG, "SSH 配置 kind 必须为 ssh"));
+        }
+        cfg.cols = if cols == 0 { 80 } else { cols };
+        cfg.rows = if rows == 0 { 24 } else { rows };
+        let ssh_cfg = cfg
+            .ssh
+            .clone()
+            .ok_or_else(|| ScError::new(codes::INVALID_CONFIG, "SSH 配置缺少 ssh 字段"))?;
+        let session = Session::new_ssh(&cfg, ssh_cfg);
+        self.register(app, session, channel)
+    }
+
+    fn register(
+        self: &Arc<Self>,
+        app: AppHandle,
+        session: Arc<Session>,
+        channel: Channel<InvokeResponseBody>,
+    ) -> Result<u64, ScError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
 
         let (data_tx, data_rx) = mpsc::channel::<Vec<u8>>();
@@ -154,6 +187,19 @@ impl SessionHub {
         if let Some(entry) = self.inner.lock().unwrap().remove(&id) {
             let _ = entry.writer.send(WriterCmd::Close);
         }
+    }
+
+    pub fn confirm_host_key(
+        &self,
+        id: u64,
+        accept: bool,
+        write_known_hosts: bool,
+    ) -> Result<(), ScError> {
+        self.get(id)?.session.confirm_host_key(accept, write_known_hosts)
+    }
+
+    pub fn answer(&self, id: u64, answers: Vec<String>) -> Result<(), ScError> {
+        self.get(id)?.session.answer_interactive(answers)
     }
 
     fn get(&self, id: u64) -> Result<Arc<SessionEntry>, ScError> {

@@ -111,3 +111,113 @@ button.ghost {
 .xterm .xterm-viewport {
   background-color: #0b0e14 !important;
 }
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.58);
+}
+
+.modal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(460px, 92vw);
+  max-height: 86vh;
+  overflow: auto;
+  padding: 18px;
+  border: 1px solid #2a3140;
+  border-radius: 10px;
+  background: #11151d;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+}
+
+.modal h2 {
+  margin: 0;
+  color: #f5a623;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.modal label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #8b93a3;
+  font-size: 12px;
+}
+
+.modal input {
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid #2a3140;
+  border-radius: 6px;
+  outline: none;
+  background: #0b0e14;
+  color: #d7dae0;
+  font-family: inherit;
+  font-size: 13px;
+  user-select: text;
+}
+
+.modal input:focus {
+  border-color: #f5a623;
+}
+
+.modal .split {
+  display: flex;
+  gap: 10px;
+}
+
+.modal .split label {
+  flex: 1;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.modal-actions button.primary {
+  border-color: #f5a623;
+  background: #f5a623;
+  color: #0b0e14;
+}
+
+.modal-actions button.primary:hover {
+  background: #ffb84d;
+  color: #0b0e14;
+}
+
+.modal-error {
+  color: #e06c75;
+  font-size: 12px;
+}
+
+.hint {
+  margin: 0;
+  color: #8b93a3;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.fingerprint {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid #2a3140;
+  border-radius: 6px;
+  background: #0b0e14;
+  color: #d7dae0;
+  font-family: "Maple Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}

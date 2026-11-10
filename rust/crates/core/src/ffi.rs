@@ -90,27 +90,7 @@ pub extern "C" fn sc_session_confirm_host_key(
 ) -> ScResult {
     guard_result(|| {
         let session = session_from(handle)?;
-        let pending = session
-            .pending_confirm()
-            .ok_or_else(|| ScError::new(codes::ANSWER_WITHOUT_PROMPT, "会话无交互上下文"))?;
-        let tx = pending.host_key_tx.lock().unwrap().take();
-        if let Some(tx) = tx {
-            if accept && write_known_hosts {
-                let key = pending.server_key.lock().unwrap().clone();
-                if let Some(key) = key {
-                    crate::ssh::known_hosts_append(
-                        &pending.host,
-                        pending.port,
-                        pending.known_hosts_path.as_deref(),
-                        &key,
-                    );
-                }
-            }
-            let _ = tx.send(accept);
-            Ok(())
-        } else {
-            Err(ScError::new(codes::ANSWER_WITHOUT_PROMPT, "当前无待确认的 host key"))
-        }
+        session.confirm_host_key(accept, write_known_hosts)
     })
 }
 
@@ -128,16 +108,7 @@ pub extern "C" fn sc_session_answer(handle: ScHandle, responses_json: *const c_c
             .map_err(|_| ScError::new(codes::INVALID_ARG, "responses_json 非 UTF-8"))?;
         let answers: Vec<String> = serde_json::from_str(text)
             .map_err(|e| ScError::new(codes::INVALID_ARG, format!("responses_json 解析失败: {e}")))?;
-        let pending = session
-            .pending_confirm()
-            .ok_or_else(|| ScError::new(codes::ANSWER_WITHOUT_PROMPT, "会话无交互上下文"))?;
-        let tx = pending.answer_tx.lock().unwrap().take();
-        if let Some(tx) = tx {
-            let _ = tx.send(answers);
-            Ok(())
-        } else {
-            Err(ScError::new(codes::ANSWER_WITHOUT_PROMPT, "当前无待应答的认证提示"))
-        }
+        session.answer_interactive(answers)
     })
 }
 

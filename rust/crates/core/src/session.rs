@@ -432,6 +432,49 @@ impl Session {
         self.state.lock().unwrap().pending_confirm.clone()
     }
 
+    /// host key 确认回流（C ABI 与 Windows host 共用）。
+    pub fn confirm_host_key(&self, accept: bool, write_known_hosts: bool) -> Result<(), ScError> {
+        let pending = self.pending_confirm().ok_or_else(|| {
+            ScError::new(codes::ANSWER_WITHOUT_PROMPT, "会话无交互上下文")
+        })?;
+        let tx = pending.host_key_tx.lock().unwrap().take();
+        let Some(tx) = tx else {
+            return Err(ScError::new(
+                codes::ANSWER_WITHOUT_PROMPT,
+                "当前无待确认的 host key",
+            ));
+        };
+        if accept
+            && write_known_hosts
+            && let Some(key) = pending.server_key.lock().unwrap().clone()
+        {
+            crate::ssh::known_hosts_append(
+                &pending.host,
+                pending.port,
+                pending.known_hosts_path.as_deref(),
+                &key,
+            );
+        }
+        let _ = tx.send(accept);
+        Ok(())
+    }
+
+    /// 键盘交互（2FA）应答回流（C ABI 与 Windows host 共用）。
+    pub fn answer_interactive(&self, answers: Vec<String>) -> Result<(), ScError> {
+        let pending = self.pending_confirm().ok_or_else(|| {
+            ScError::new(codes::ANSWER_WITHOUT_PROMPT, "会话无交互上下文")
+        })?;
+        let tx = pending.answer_tx.lock().unwrap().take();
+        let Some(tx) = tx else {
+            return Err(ScError::new(
+                codes::ANSWER_WITHOUT_PROMPT,
+                "当前无待应答的认证提示",
+            ));
+        };
+        let _ = tx.send(answers);
+        Ok(())
+    }
+
     /// 填充交互挂起句柄的主机信息（new_ssh 早期调用；经状态锁保证唯一引用可变）
     pub(crate) fn set_pending_host_info(&self, host: String, port: u16, path: Option<String>) {
         let mut st = self.state.lock().unwrap();

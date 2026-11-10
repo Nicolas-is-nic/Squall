@@ -42,6 +42,39 @@ fn resize_session(
 }
 
 #[tauri::command]
+fn create_ssh_session(
+    hub: State<'_, Arc<SessionHub>>,
+    app: AppHandle,
+    cols: u16,
+    rows: u16,
+    cfg_json: String,
+    on_data: Channel<InvokeResponseBody>,
+) -> Result<u64, String> {
+    hub.create_ssh(app, cols, rows, cfg_json, on_data)
+        .map_err(err_text)
+}
+
+#[tauri::command]
+fn confirm_host_key(
+    hub: State<'_, Arc<SessionHub>>,
+    session_id: u64,
+    accept: bool,
+    write_known_hosts: bool,
+) -> Result<(), String> {
+    hub.confirm_host_key(session_id, accept, write_known_hosts)
+        .map_err(err_text)
+}
+
+#[tauri::command]
+fn answer_auth_prompt(
+    hub: State<'_, Arc<SessionHub>>,
+    session_id: u64,
+    answers: Vec<String>,
+) -> Result<(), String> {
+    hub.answer(session_id, answers).map_err(err_text)
+}
+
+#[tauri::command]
 fn close_session(hub: State<'_, Arc<SessionHub>>, session_id: u64) {
     hub.close(session_id);
 }
@@ -52,6 +85,9 @@ pub fn run() {
         .manage(Arc::new(SessionHub::new()))
         .invoke_handler(tauri::generate_handler![
             create_local_session,
+            create_ssh_session,
+            confirm_host_key,
+            answer_auth_prompt,
             write_session,
             resize_session,
             close_session,
