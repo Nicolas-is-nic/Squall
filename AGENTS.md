@@ -36,6 +36,8 @@ ssh-client/
 │   │   └── Features/      # Terminal（多标签/连接管理器/SFTP/隧道）、Connect、Settings
 │   └── Tests/SquallTests/ # 含 BrandL10nTests（L10n 键改名回归）
 ├── vendor/SwiftTerm/      # v1.20.0 tag 快照（无 .git；勿用上游 main，需 tools 6.2）
+├── app-windows/           # Windows 客户端（Tauri 2 + React + xterm.js，共享 rust/crates/core；打包走 scripts/build-windows.ps1）
+│   └── src-tauri/         # Tauri 宿主（Rust）；bundle.targets 为 NSIS（仅 Windows 有效）
 ├── scripts/
 │   ├── build-core.sh      # cargo build --release → xcframework 到 app/Libs/（改 Rust 后必跑）
 │   ├── build-app.sh       # release 构建 + 组装 + 动态取签名身份（security find-identity）+ 装 /Applications
@@ -55,6 +57,8 @@ ssh-client/
 | Rust lint | `cd rust && cargo clippy --all-targets`（零告警是验收线） |
 | Swift 测试 | `cd app && swift test`（44 例；Keychain 相关 1 例偶发抖动，重跑即绿） |
 | 性能基准 | `./scripts/benchmark.sh`（每里程碑收尾跑一次，抄录进性能回归表） |
+| Windows 客户端（本机预览） | `cd app-windows && npm run tauri dev`（macOS 上仅 UI 预览：dev 窗口，不安装） |
+| Windows 客户端（正式打包） | `scripts/build-windows.ps1`（需 Windows 机器：`tauri build --target aarch64-pc-windows-msvc --bundles nsis`） |
 
 ## GIT 规则
 
@@ -113,4 +117,5 @@ ssh-client/
 - **2026-11-09 晚 UI 修复轮**（已真机验收）：连接态浮层点击被终端 NSView 吃掉（契约 11）；SFTP 双击手势（simultaneousGesture）；冲突弹窗重命名裸文件名拼回目录+候选名查重+批量决策作用域；设置页两区块 leading 对齐+drawerField（120/.leading）+自绘 placeholder；管理器空态引导+搜索无匹配区分；导入保真（契约 12）；导入导出弹窗幂等防连点（disabled+guard+sheet 挂载）
 - **2026-11-10 遥测侧栏**（已真机验收，阿里云+mac-mini 双 Debian）：TARGET 身份 kv+相位圆点+SessionStore 状态链；TREND 内存/CPU 双 tab+sparkline 固定量程；Rust exec 采样通道（契约 13 四律）；三真机 bug 教训：reactor panic/connecting 时序/channel 泄漏；review P0×1（代际复活）+P1×4+P2×8 全吸收；Rust 11 测+Swift 51 测全绿
 - **2026-11-10 分屏/交互轮**（已真机验收）：窗格槽位 + 空窗格引导页 + 断线回引导页；tabbar 分屏按钮改自绘药丸/下拉；点击窗格切焦点；预设收缩确认；分隔条拖动只移指示线、松手才提交比例；标签拖动排序 + 右键重命名
+- **打包口径**（2026-11-11）：本项目有两套客户端。说「macOS 打包/装包」一律指原生客户端 `./scripts/build-app.sh`（装到 `/Applications/Squall.app`，验收用这个）；`app-windows/` 是 Windows 客户端（Tauri），macOS 上执行 `tauri build --bundles app` 只是临时的 UI 预览产物，**不安装、不算正式包**，正式打包走 `scripts/build-windows.ps1`（NSIS，需 Windows）。两套程序 bundle id 同为 `com.yangming.squall`，勿混淆
 - 待办（人工验收）：M1 云主机走查、M3 隧道/跳板真机、M4 lrzsz/trzsz 实收发、M5 走查项、M0-11 快捷键提取、UI 并排比对；review 遗留 P2（L10n 重复键防护、ioreg 换 IOKit、导出弱口令警示）
