@@ -155,36 +155,47 @@ export default function TerminalPane({
     let unlisten: (() => void) | undefined;
 
     const start = () => {
-      const create =
-        connection.kind === "local"
-          ? invoke<number>("create_local_session", {
-              cols: term.cols,
-              rows: term.rows,
-              command: localShell,
-              clientKey,
-              onData: channel,
-            })
-          : invoke<number>("create_ssh_session", {
-              cols: term.cols,
-              rows: term.rows,
-              clientKey,
-              cfgJson: JSON.stringify({
-                kind: "ssh",
-                cols: term.cols,
-                rows: term.rows,
-                ssh_ready_timeout: sshReadyTimeout,
-                keepalive_interval_ms: keepaliveInterval,
-                keepalive_count_max: keepaliveCount,
-                ssh: {
-                  host: connection.host,
-                  port: connection.port,
-                  username: connection.username,
-                  term: terminalType,
-                  auth: { Password: { password: connection.password } },
-                },
-              }),
-              onData: channel,
-            });
+      let create: Promise<number>;
+      if (connection.kind === "local") {
+        create = invoke<number>("create_local_session", {
+          cols: term.cols,
+          rows: term.rows,
+          command: localShell,
+          clientKey,
+          onData: channel,
+        });
+      } else if (connection.bookmarkId) {
+        // 书签连接：跳板链与凭据由后端解析
+        create = invoke<number>("create_ssh_session_for_bookmark", {
+          cols: term.cols,
+          rows: term.rows,
+          clientKey,
+          bookmarkId: connection.bookmarkId,
+          onData: channel,
+        });
+      } else {
+        create = invoke<number>("create_ssh_session", {
+          cols: term.cols,
+          rows: term.rows,
+          clientKey,
+          cfgJson: JSON.stringify({
+            kind: "ssh",
+            cols: term.cols,
+            rows: term.rows,
+            ssh_ready_timeout: sshReadyTimeout,
+            keepalive_interval_ms: keepaliveInterval,
+            keepalive_count_max: keepaliveCount,
+            ssh: {
+              host: connection.host,
+              port: connection.port,
+              username: connection.username,
+              term: terminalType,
+              auth: { Password: { password: connection.password } },
+            },
+          }),
+          onData: channel,
+        });
+      }
 
       report(connection.kind === "local" ? "正在启动本地终端..." : "正在连接...");
       void create

@@ -1,10 +1,13 @@
-//! Windows 端本地数据：书签与设置。
+//! Windows 端本地数据：书签、空文件夹与设置。
 //!
-//! 先用 JSON 落盘，字段与 macOS 书签保持同名，后续可平滑迁到 SQLite。
-//! 密码不落盘；连接书签时由用户输入，避免在首版引入第二套密钥派生。
+//! 字段与 macOS 书签保持同名，便于跨端导入导出。
+//! 密码不落明文：`secret` 存核心 AES-GCM 密文，密钥由本机 salt 派生。
 
 use serde::Deserialize;
 use serde::Serialize;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -23,14 +26,36 @@ pub struct Bookmark {
     pub port: u16,
     #[serde(default)]
     pub username: String,
+    /// 认证方式："password" | "key" | "agent"
+    #[serde(default = "default_auth_kind")]
+    pub auth_kind: String,
+    /// 私钥路径（authKind=key 时有效）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_path: Option<String>,
     #[serde(default)]
     pub category: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// 跳板链：有序书签 id（连接时递归解析，认证跟随被引用书签）
+    #[serde(default)]
+    pub hops: Vec<String>,
+    /// 连接代理（"socks5://host:port" / "http://host:port"；空 = 直连）
+    #[serde(default)]
+    pub proxy: String,
+    /// 书签级保活秒数（None/0 = 跟随全局设置）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keepalive_interval: Option<u32>,
+    /// 创建时间（Unix 秒；列表倒序依据）
+    #[serde(default)]
+    pub created_at: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
     #[serde(default)]
     pub has_password: bool,
+}
+
+fn default_auth_kind() -> String {
+    "password".to_string()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -119,6 +144,7 @@ fn default_scrollback() -> u32 {
 fn default_theme() -> String {
     "dark".to_string()
 }
+
 fn default_cursor_style() -> String {
     "block".to_string()
 }
@@ -162,9 +188,20 @@ fn default_true() -> bool {
     true
 }
 
+/// 导入结果（字段名与前端 camelCase 对齐）
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportOutcome {
+    pub added: usize,
+    pub updated: usize,
+    pub dropped_hops: usize,
+}
+
+
 pub struct Store {
     dir: PathBuf,
     bookmarks: Mutex<Vec<Bookmark>>,
+    folders: Mutex<Vec<String>>,
     settings: Mutex<Settings>,
     secret_ready: bool,
 }
@@ -173,11 +210,13 @@ impl Store {
     pub fn new() -> Self {
         let dir = data_dir();
         let bookmarks = load_json(&dir.join("bookmarks.json")).unwrap_or_default();
+        let folders: Vec<String> = load_json(&dir.join("folders.json")).unwrap_or_default();
         let settings = load_json(&dir.join("settings.json")).unwrap_or_default();
         let secret_ready = init_secret(&dir);
         Self {
             dir,
             bookmarks: Mutex::new(bookmarks),
+            folders: Mutex::new(normalize_folders(folders)),
             settings: Mutex::new(settings),
             secret_ready,
         }
@@ -189,7 +228,13 @@ impl Store {
             item.has_password = item.secret.is_some();
             item.secret = None;
         }
-        items.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        // 与 macOS 一致：创建时间倒序，同时间按标题
+        items.sort_by(|a, b| {
+            b.created_at
+                .partial_cmp(&a.created_at)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
         items
     }
 
@@ -202,6 +247,7 @@ impl Store {
         item.username = item.username.trim().to_string();
         item.title = item.title.trim().to_string();
         item.category = item.category.trim().to_string();
+        item.proxy = item.proxy.trim().to_string();
         if item.host.is_empty() {
             return Err("主机不能为空".into());
         }
@@ -214,6 +260,39 @@ impl Store {
         if item.id.is_empty() {
             item.id = new_id();
         }
+        if item.created_at <= 0.0 {
+            item.created_at = now_secs();
+        }
+        if !matches!(item.auth_kind.as_str(), "password" | "key" | "agent") {
+            item.auth_kind = default_auth_kind();
+        }
+        item.key_path = item
+            .key_path
+            .map(|path| path.trim().to_string())
+            .filter(|path| !path.is_empty());
+        item.keepalive_interval = item.keepalive_interval.filter(|secs| *secs > 0);
+
+        // 跳板：去重、去自引用、丢弃已失效引用（与 macOS 保存口径一致）
+        {
+            let items = self.bookmarks.lock().unwrap();
+            let valid: HashSet<&str> = items.iter().map(|b| b.id.as_str()).collect();
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut hops: Vec<String> = Vec::new();
+            for id in item.hops.iter() {
+                if id == &item.id {
+                    continue;
+                }
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                let exists = id == &item.id || valid.contains(id.as_str());
+                if exists {
+                    hops.push(id.clone());
+                }
+            }
+            item.hops = hops;
+        }
+
         let existing_secret = self
             .bookmarks
             .lock()
@@ -221,18 +300,20 @@ impl Store {
             .iter()
             .find(|b| b.id == item.id)
             .and_then(|b| b.secret.clone());
-        if let Some(pw) = password {
-            if pw.trim().is_empty() {
-                item.secret = existing_secret;
-            } else {
-                if !self.secret_ready {
-                    return Err("凭据模块不可用，无法保存密码".into());
+        match password {
+            Some(pw) => {
+                if item.auth_kind == "agent" || pw.is_empty() {
+                    // agent 不保存凭据；空密码/空口令按 macOS 口径清空旧值
+                    item.secret = None;
+                } else {
+                    if !self.secret_ready {
+                        return Err("凭据模块不可用，无法保存密码".into());
+                    }
+                    let blob = squall_core::secret::encrypt(&pw).map_err(|e| e.message)?;
+                    item.secret = Some(blob);
                 }
-                let blob = squall_core::secret::encrypt(&pw).map_err(|e| e.message)?;
-                item.secret = Some(blob);
             }
-        } else {
-            item.secret = existing_secret;
+            None => item.secret = existing_secret,
         }
         item.has_password = item.secret.is_some();
         {
@@ -271,14 +352,65 @@ impl Store {
         self.persist_bookmarks()
     }
 
+    // MARK: - 空文件夹（文件夹 = category 分组视图，无实体表）
+
+    pub fn list_folders(&self) -> Vec<String> {
+        self.folders.lock().unwrap().clone()
+    }
+
+    pub fn add_folder(&self, name: &str) -> Result<Vec<String>, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("文件夹名不能为空".into());
+        }
+        {
+            let items = self.bookmarks.lock().unwrap();
+            let mut folders = self.folders.lock().unwrap();
+            let used = items.iter().any(|b| b.category == trimmed)
+                || folders.iter().any(|f| f == trimmed);
+            if used {
+                return Ok(folders.clone());
+            }
+            folders.push(trimmed.to_string());
+            folders.sort();
+        }
+        self.persist_folders()?;
+        Ok(self.list_folders())
+    }
+
+    pub fn remove_folder(&self, name: &str) -> Result<Vec<String>, String> {
+        {
+            let items = self.bookmarks.lock().unwrap();
+            if items.iter().any(|b| b.category == name) {
+                return Err("文件夹内仍有主机，不能直接删除".into());
+            }
+            let mut folders = self.folders.lock().unwrap();
+            folders.retain(|f| f != name);
+        }
+        self.persist_folders()?;
+        Ok(self.list_folders())
+    }
+
+    /// 级联删除文件夹：同事务删书签与密文，再移出空文件夹列表
+    pub fn delete_folder_cascade(&self, name: &str) -> Result<(), String> {
+        {
+            let mut items = self.bookmarks.lock().unwrap();
+            items.retain(|b| b.category != name);
+            let mut folders = self.folders.lock().unwrap();
+            folders.retain(|f| f != name);
+        }
+        self.persist_bookmarks()?;
+        self.persist_folders()
+    }
+
     pub fn settings(&self) -> Settings {
         self.settings.lock().unwrap().clone()
     }
 
     pub fn save_settings(&self, mut value: Settings) -> Result<Settings, String> {
         value.font_size = value.font_size.clamp(8, 40);
-        value.ssh_ready_timeout = value.ssh_ready_timeout.clamp(1_000, 300_000);
-        value.keepalive_interval = value.keepalive_interval.clamp(1_000, 300_000);
+        value.ssh_ready_timeout = value.ssh_ready_timeout.clamp(1_000, 600_000);
+        value.keepalive_interval = value.keepalive_interval.clamp(0, 600_000);
         value.keepalive_count = value.keepalive_count.clamp(1, 100);
         if !matches!(value.cursor_style.as_str(), "block" | "underline" | "bar") {
             value.cursor_style = default_cursor_style();
@@ -295,10 +427,425 @@ impl Store {
         Ok(value)
     }
 
+    // MARK: - 连接配置装配（跳板链 + 代理 + 认证）
+
+    /// 按书签 id 装配 cfg_json：跳板递归展开、凭据解密、代理与保活覆盖
+    pub fn connection_cfg_json(&self, id: &str) -> Result<String, String> {
+        let bookmark = {
+            let items = self.bookmarks.lock().unwrap();
+            items
+                .iter()
+                .find(|b| b.id == id)
+                .cloned()
+                .ok_or_else(|| "书签不存在".to_string())?
+        };
+        let all = self.bookmarks.lock().unwrap().clone();
+        let settings = self.settings.lock().unwrap().clone();
+
+        let mut visited: HashSet<String> = HashSet::new();
+        visited.insert(bookmark.id.clone());
+        let mut hops: Vec<Value> = Vec::new();
+        self.collect_hops(&bookmark.hops, &all, &mut visited, &mut hops);
+
+        let auth = self.auth_json(&bookmark);
+        let proxy = if settings.global_proxy {
+            let own = bookmark.proxy.trim();
+            if !own.is_empty() {
+                Some(own.to_string())
+            } else if !settings.default_proxy.trim().is_empty() {
+                Some(settings.default_proxy.trim().to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let keepalive_ms = bookmark
+            .keepalive_interval
+            .filter(|secs| *secs > 0)
+            .map(|secs| u64::from(secs) * 1000)
+            .unwrap_or(settings.keepalive_interval);
+
+        let cfg = serde_json::json!({
+            "kind": "ssh",
+            "cols": 80,
+            "rows": 24,
+            "ssh_ready_timeout": settings.ssh_ready_timeout,
+            "keepalive_interval_ms": keepalive_ms,
+            "keepalive_count_max": settings.keepalive_count,
+            "ssh": {
+                "host": bookmark.host,
+                "port": if bookmark.port == 0 { 22 } else { bookmark.port },
+                "username": bookmark.username,
+                "auth": auth,
+                "term": settings.terminal_type,
+                "hops": hops,
+                "proxy": proxy,
+            }
+        });
+        Ok(cfg.to_string())
+    }
+
+    /// 递归展开被引用书签自身的跳板（visited 防环；失效引用跳过并记日志）
+    fn collect_hops(
+        &self,
+        ids: &[String],
+        all: &[Bookmark],
+        visited: &mut HashSet<String>,
+        out: &mut Vec<Value>,
+    ) {
+        for id in ids {
+            if !visited.insert(id.clone()) {
+                eprintln!("[Squall] 跳板引用成环，已跳过: {id}");
+                continue;
+            }
+            let Some(hop) = all.iter().find(|b| &b.id == id) else {
+                eprintln!("[Squall] 跳板引用失效，已跳过: {id}");
+                continue;
+            };
+            // 被引用书签自身的跳板先展开（流量依次经过）
+            self.collect_hops(&hop.hops, all, visited, out);
+            out.push(serde_json::json!({
+                "host": hop.host,
+                "port": if hop.port == 0 { 22 } else { hop.port },
+                "username": hop.username,
+                "auth": self.auth_json(hop),
+                "known_hosts_path": null,
+            }));
+        }
+    }
+
+    /// 书签 → 核心认证形态（Password/Key/Agent）
+    fn auth_json(&self, bookmark: &Bookmark) -> Value {
+        match bookmark.auth_kind.as_str() {
+            "agent" => serde_json::json!("Agent"),
+            "key" => {
+                let key_path = bookmark.key_path.clone().unwrap_or_default();
+                match fs::read_to_string(expand_path(&key_path)) {
+                    Ok(content) => {
+                        let passphrase = self.plain_secret(bookmark);
+                        let mut dict = serde_json::Map::new();
+                        dict.insert("private_key".into(), Value::String(content));
+                        if !passphrase.is_empty() {
+                            dict.insert("passphrase".into(), Value::String(passphrase));
+                        }
+                        serde_json::json!({ "Key": dict })
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[Squall] 私钥读取失败，回退 agent 认证: {} ({err})",
+                            bookmark.title
+                        );
+                        serde_json::json!("Agent")
+                    }
+                }
+            }
+            _ => serde_json::json!({
+                "Password": { "password": self.plain_secret(bookmark) }
+            }),
+        }
+    }
+
+    fn plain_secret(&self, bookmark: &Bookmark) -> String {
+        bookmark
+            .secret
+            .as_ref()
+            .and_then(|blob| squall_core::secret::decrypt(blob).ok())
+            .map(|plain| plain.as_str().to_string())
+            .unwrap_or_default()
+    }
+
+    // MARK: - 导出 / 导入（与 macOS 方案 B 文件格式一致）
+
+    pub fn export_bookmarks(&self) -> Result<(String, usize), String> {
+        let items = self.bookmarks.lock().unwrap().clone();
+        let mut arr: Vec<Value> = Vec::new();
+        let mut undecryptable = 0usize;
+        for b in &items {
+            let secret = match b.secret.as_ref() {
+                Some(blob) => match squall_core::secret::decrypt(blob) {
+                    Ok(plain) => plain.as_str().to_string(),
+                    Err(_) => {
+                        if b.auth_kind != "agent" {
+                            undecryptable += 1;
+                        }
+                        String::new()
+                    }
+                },
+                None => String::new(),
+            };
+            let hops = if b.hops.is_empty() {
+                String::new()
+            } else {
+                serde_json::to_string(&b.hops).unwrap_or_default()
+            };
+            arr.push(serde_json::json!({
+                "id": b.id,
+                "title": b.title,
+                "host": b.host,
+                "port": if b.port == 0 { 22 } else { b.port },
+                "username": b.username,
+                "authKind": b.auth_kind,
+                "keyPath": b.key_path.clone().unwrap_or_default(),
+                "category": b.category,
+                "hops": hops,
+                "proxy": b.proxy,
+                "keepaliveInterval": b.keepalive_interval.unwrap_or(0),
+                "createdAt": b.created_at,
+                "secret": secret,
+            }));
+        }
+        let json = serde_json::json!({ "version": 1, "bookmarks": arr }).to_string();
+        Ok((json, undecryptable))
+    }
+
+    /// 合并导入：判重键 host:port:user|authKind；id 撞车重映射并同步 hops
+    pub fn import_bookmarks(&self, json_text: &str) -> Result<ImportOutcome, String> {
+        let root: Value =
+            serde_json::from_str(json_text).map_err(|err| format!("导出文件结构异常: {err}"))?;
+        let items = root
+            .get("bookmarks")
+            .and_then(|value| value.as_array())
+            .ok_or_else(|| "导出文件结构异常".to_string())?;
+
+        let existing = self.bookmarks.lock().unwrap().clone();
+        let existing_ids: HashSet<String> = existing.iter().map(|b| b.id.clone()).collect();
+        let mut by_key: HashMap<String, Bookmark> = HashMap::new();
+        for b in &existing {
+            by_key.insert(
+                format!(
+                    "{}|{}",
+                    norm_key(&b.host, b.port, &b.username),
+                    b.auth_kind
+                ),
+                b.clone(),
+            );
+        }
+        let mut used_ids: HashSet<String> = existing_ids.clone();
+
+        let mut to_add: Vec<Bookmark> = Vec::new();
+        let mut to_update: Vec<Bookmark> = Vec::new();
+        let mut secrets: Vec<(String, String)> = Vec::new();
+        let mut id_remap: HashMap<String, String> = HashMap::new();
+
+        for item in items {
+            let host = item_str(item, "host");
+            let port = item
+                .get("port")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(22)
+                .min(u64::from(u16::MAX)) as u16;
+            let user = {
+                let raw = item_str(item, "username");
+                if raw.is_empty() {
+                    std::env::var("USERNAME").unwrap_or_default()
+                } else {
+                    raw
+                }
+            };
+            let auth_kind = {
+                let raw = item_str(item, "authKind");
+                if matches!(raw.as_str(), "password" | "key" | "agent") {
+                    raw
+                } else {
+                    "password".to_string()
+                }
+            };
+            let key = format!("{}|{}", norm_key(&host, port, &user), auth_kind);
+            let id = item_str(item, "id");
+
+            let secret = item_str(item, "secret");
+
+            if let Some(existing_item) = by_key.get(&key) {
+                let mut bm = existing_item.clone();
+                let title = item_str(item, "title");
+                if !title.is_empty() {
+                    bm.title = title;
+                }
+                bm.key_path = non_empty(item_str(item, "keyPath"));
+                bm.category = item_str(item, "category");
+                bm.hops = parse_id_list(&item_str(item, "hops"));
+                bm.proxy = item_str(item, "proxy");
+                bm.keepalive_interval = item
+                    .get("keepaliveInterval")
+                    .and_then(|value| value.as_u64())
+                    .filter(|secs| *secs > 0)
+                    .map(|secs| secs.min(u64::from(u32::MAX)) as u32);
+                if !secret.is_empty() {
+                    secrets.push((bm.id.clone(), secret));
+                }
+                to_update.push(bm);
+            } else {
+                let mut bm = Bookmark {
+                    id: if id.is_empty() { new_id() } else { id.clone() },
+                    title: {
+                        let title = item_str(item, "title");
+                        if title.is_empty() {
+                            host.clone()
+                        } else {
+                            title
+                        }
+                    },
+                    host,
+                    port,
+                    username: user,
+                    auth_kind,
+                    key_path: non_empty(item_str(item, "keyPath")),
+                    category: item_str(item, "category"),
+                    tags: Vec::new(),
+                    hops: parse_id_list(&item_str(item, "hops")),
+                    proxy: item_str(item, "proxy"),
+                    keepalive_interval: item
+                        .get("keepaliveInterval")
+                        .and_then(|value| value.as_u64())
+                        .filter(|secs| *secs > 0)
+                        .map(|secs| secs.min(u64::from(u32::MAX)) as u32),
+                    created_at: item
+                        .get("createdAt")
+                        .and_then(|value| value.as_f64())
+                        .unwrap_or_else(now_secs),
+                    secret: None,
+                    has_password: false,
+                };
+                // id 撞本机已有或本批已用：重生成并记录 old→new
+                if used_ids.contains(&bm.id) {
+                    let fresh = new_id();
+                    if !id.is_empty() {
+                        id_remap.insert(id.clone(), fresh.clone());
+                    }
+                    bm.id = fresh;
+                }
+                used_ids.insert(bm.id.clone());
+                if !secret.is_empty() {
+                    secrets.push((bm.id.clone(), secret));
+                }
+                to_add.push(bm);
+            }
+        }
+
+        // hops 引用重映射（id 撞车重生成的 old→new）+ 悬空过滤
+        let mut dropped_hops = 0usize;
+        let valid: HashSet<String> = existing_ids
+            .iter()
+            .cloned()
+            .chain(to_add.iter().map(|b| b.id.clone()))
+            .chain(to_update.iter().map(|b| b.id.clone()))
+            .collect();
+        for list in [&mut to_add, &mut to_update] {
+            for bm in list.iter_mut() {
+                let mut next: Vec<String> = Vec::new();
+                for id in bm.hops.iter() {
+                    let mapped = id_remap.get(id).cloned().unwrap_or_else(|| id.clone());
+                    if mapped == bm.id || !valid.contains(&mapped) {
+                        dropped_hops += 1;
+                        continue;
+                    }
+                    if !next.contains(&mapped) {
+                        next.push(mapped);
+                    }
+                }
+                bm.hops = next;
+            }
+        }
+
+        let added_count = to_add.len();
+        let updated_count = to_update.len();
+        {
+            let mut items = self.bookmarks.lock().unwrap();
+            for bm in to_update {
+                if let Some(existing_item) = items.iter_mut().find(|b| b.id == bm.id) {
+                    *existing_item = bm;
+                }
+            }
+            for bm in to_add.iter() {
+                items.push(bm.clone());
+            }
+        }
+        for (id, plain) in secrets {
+            if plain.is_empty() {
+                continue;
+            }
+            if let Ok(blob) = squall_core::secret::encrypt(&plain) {
+                let mut items = self.bookmarks.lock().unwrap();
+                if let Some(item) = items.iter_mut().find(|b| b.id == id) {
+                    item.secret = Some(blob);
+                    item.has_password = true;
+                }
+            }
+        }
+        self.persist_bookmarks()?;
+
+        Ok(ImportOutcome {
+            added: added_count,
+            updated: updated_count,
+            dropped_hops,
+        })
+    }
+
     fn persist_bookmarks(&self) -> Result<(), String> {
         let items = self.bookmarks.lock().unwrap().clone();
         write_json(&self.dir.join("bookmarks.json"), &items)
     }
+
+    fn persist_folders(&self) -> Result<(), String> {
+        let folders = self.folders.lock().unwrap().clone();
+        write_json(&self.dir.join("folders.json"), &folders)
+    }
+}
+
+
+fn norm_key(host: &str, port: u16, user: &str) -> String {
+    format!(
+        "{}:{}:{}",
+        host.trim().to_lowercase(),
+        if port == 0 { 22 } else { port },
+        user.trim()
+    )
+}
+
+fn item_str(item: &Value, key: &str) -> String {
+    item.get(key)
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn non_empty(value: String) -> Option<String> {
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn parse_id_list(raw: &str) -> Vec<String> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+
+fn normalize_folders(folders: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in folders {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() || out.contains(&trimmed) {
+            continue;
+        }
+        out.push(trimmed);
+    }
+    out.sort();
+    out
+}
+
+fn expand_path(path: &str) -> PathBuf {
+    let raw = path.trim();
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        if let Some(home) = squall_core::platform::home_dir() {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(raw)
 }
 
 fn init_secret(dir: &Path) -> bool {
@@ -357,4 +904,11 @@ fn new_id() -> String {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("{}-{}", std::process::id(), nanos)
+}
+
+fn now_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }

@@ -5,6 +5,8 @@ export type RailTarget = {
   host: string;
   port: number;
   isLocal: boolean;
+  /// 跳板层数（书签连接）
+  hopCount: number;
   status: string;
 };
 
@@ -43,9 +45,9 @@ export default function RailView({ target, telemetry, onOpenSettings }: Props) {
             <b className="accent">
               {target.isLocal
                 ? "PTY"
-                : target.port === 22
-                  ? target.host
-                  : `${target.host}:${target.port}`}
+                : `${target.port === 22 ? target.host : `${target.host}:${target.port}`}${
+                    target.hopCount > 0 ? ` · 经 ${target.hopCount} 跳` : ""
+                  }`}
             </b>
           </div>
         )}

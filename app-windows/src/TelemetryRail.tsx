@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 type Sample = {
   cpu_pct?: number;
@@ -15,11 +15,19 @@ type Props = {
 };
 
 const MAX_SAMPLES = 60;
+/// 采样间隔（秒）：与 macOS 端一致
+const SAMPLE_INTERVAL_SECS = 10;
 
+/// 错误文案本地化：不把核心错误码直接晾在侧栏
+function friendlyError(raw: string): string {
+  if (/1001|无遥测通道/.test(raw)) return "遥测通道未就绪";
+  if (/panic/i.test(raw)) return "采样异常";
+  return "遥测不可用";
+}
 export default function TelemetryRail({ sessionId, clientKey }: Props) {
   const [samples, setSamples] = useState<Sample[]>([]);
   const [error, setError] = useState("");
-  const onCloseRef = useRef(() => {});
+
 
   useEffect(() => {
     setSamples([]);
@@ -48,7 +56,7 @@ export default function TelemetryRail({ sessionId, clientKey }: Props) {
         return;
       }
       unlisten = fn;
-      void invoke("telemetry_start", { sessionId, intervalSecs: 2 }).catch((e) =>
+      void invoke("telemetry_start", { sessionId, intervalSecs: SAMPLE_INTERVAL_SECS }).catch((e) =>
         setError(String(e)),
       );
     });
@@ -90,7 +98,8 @@ export default function TelemetryRail({ sessionId, clientKey }: Props) {
   return (
     <div className="rail-block">
       <div className="rail-caption">TREND</div>
-      {error && <div className="rail-error">{error}</div>}
+      {error && !latest && <div className="rail-error">{friendlyError(error)}</div>}
+      {!error && !latest && <div className="rail-empty">等待采样</div>}
       <div className="rail-metrics">
         <span style={{ color: "#f5a623" }}>CPU</span>
         <b style={{ color: "#f5a623" }}>{cpu === null ? "--" : `${cpu.toFixed(0)}%`}</b>
@@ -106,7 +115,7 @@ export default function TelemetryRail({ sessionId, clientKey }: Props) {
         {cpuPoints && <polyline points={cpuPoints} fill="none" stroke="#f5a623" strokeWidth="1.2" />}
         {memPoints && <polyline points={memPoints} fill="none" stroke="#5aa9e6" strokeWidth="1.2" />}
       </svg>
-      {latest?.err && <div className="rail-error">{latest.err}</div>}
+      {latest?.err && <div className="rail-error">{friendlyError(latest.err)}</div>}
     </div>
   );
 }

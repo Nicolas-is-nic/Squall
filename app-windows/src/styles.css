@@ -336,173 +336,425 @@ button.primary:hover:not(:disabled) {
   color: #0f141d;
 }
 
-.modal.manager {
-  width: min(820px, 94vw);
-}
-
-.manager-list {
-  display: flex;
-  max-height: 260px;
-  flex-direction: column;
-  gap: 6px;
-  overflow: auto;
-  padding: 6px;
-  border: 1px solid #2a3547;
-  border-radius: 6px;
-}
-
-.manager-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px;
-  border-radius: 6px;
-}
-
-.manager-row:hover {
-  background: #1c2534;
-}
-
-.manager-meta {
-  flex: 1;
-  min-width: 0;
-}
-
-.manager-title {
-  color: #e6edf5;
-  font-size: 13px;
-}
-
-.manager-sub {
-  margin-top: 2px;
-  overflow: hidden;
-  color: #8b98ab;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.manager-row button {
-  height: 24px;
-  padding: 0 8px;
-  font-size: 11px;
-}
-
-.manager-form {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 10px;
-  border-top: 1px solid #2a3547;
-}
-
-.manager-form h3 {
-  margin: 0;
-  color: #8b98ab;
-  font-size: 12px;
-  font-weight: 500;
-}
 
 button.danger {
   border-color: #6b2b30;
   color: #f2555a;
 }
 
-.modal.sftp {
-  width: min(900px, 96vw);
-  height: min(640px, 86vh);
+/* SFTP 双栏（对齐 macOS）：导航条 + 表头 + 行 + 传输浮窗 */
+.sftp-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
 }
 
-.sftp-head {
+.sftp-layer.hidden {
+  display: none;
+}
+
+.sftp-panel {
+  position: relative;
   display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  background: #0f141d;
+}
+
+.sftp-panes {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.sftp-pane {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.sftp-pane.drag-over {
+  outline: 1px dashed #ffb454;
+  outline-offset: -4px;
+}
+
+.sftp-divider {
+  width: 1px;
+  background: #2a3547;
+}
+
+.sftp-nav {
+  display: flex;
+  height: 34px;
   align-items: center;
-  justify-content: space-between;
+  gap: 6px;
+  padding: 0 10px;
+  border-bottom: 1px solid #2a3547;
+  background: #151c28;
+}
+
+.sftp-nav button {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid #2a3547;
+  border-radius: 4px;
+  background: transparent;
+  color: #8b98ab;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.sftp-nav button:hover:not(:disabled) {
+  border-color: #ffb454;
+  color: #ffb454;
+}
+
+.sftp-nav button:disabled {
+  color: #3a465a;
+}
+
+.sftp-cap {
+  color: #8b98ab;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+  letter-spacing: 2px;
 }
 
 .sftp-path {
-  display: flex;
-  gap: 8px;
+  margin-left: auto;
+  max-width: 220px;
+  overflow: hidden;
+  color: #8b98ab;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.sftp-path input {
+.sftp-head,
+.sftp-row {
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+}
+
+.sftp-head {
+  height: 24px;
+  color: #8b98ab;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 1px;
+}
+
+.sftp-col-name {
   flex: 1;
+  min-width: 0;
+}
+
+.sftp-col-size {
+  width: 80px;
+  text-align: right;
+}
+
+.sftp-col-date {
+  width: 120px;
+  padding-left: 10px;
+}
+
+.sftp-col-mode {
+  width: 78px;
 }
 
 .sftp-list {
   flex: 1;
-  min-height: 180px;
+  min-height: 0;
   overflow: auto;
-  padding: 6px;
-  border: 1px solid #2a3547;
-  border-radius: 6px;
+  padding: 2px 4px 8px;
 }
 
 .sftp-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 6px;
+  height: 26px;
   border-radius: 4px;
-  font-size: 12px;
+  color: #e6edf5;
+  font-size: 12.5px;
+  cursor: default;
 }
 
 .sftp-row:hover {
+  background: #151c28;
+}
+
+.sftp-row.selected {
   background: #1c2534;
+  box-shadow: inset 0 0 0 1px #5aa9e6;
+}
+
+.sftp-icon {
+  width: 14px;
+  flex: 0 0 14px;
+  color: #8b98ab;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 10px;
+}
+
+.sftp-icon.dir {
+  color: #ffb454;
 }
 
 .sftp-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: #e6edf5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .sftp-size {
-  width: 90px;
+  width: 80px;
   color: #8b98ab;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11.5px;
   text-align: right;
 }
 
-.sftp-row button {
-  height: 22px;
-  padding: 0 8px;
+.sftp-date {
+  width: 120px;
+  padding-left: 10px;
+  color: #8b98ab;
+  font-family: "IBM Plex Mono", monospace;
   font-size: 11px;
 }
 
-.sftp-transfers {
-  display: flex;
-  max-height: 140px;
-  flex-direction: column;
-  gap: 4px;
-  overflow: auto;
-  padding-top: 8px;
-  border-top: 1px solid #2a3547;
+.sftp-mode {
+  width: 78px;
+  color: #8b98ab;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
 }
 
-.transfer-row {
+.sftp-hint,
+.sftp-error {
+  padding: 6px 12px;
+  color: #8b98ab;
+  font-size: 11px;
+}
+
+.sftp-error {
+  color: #ff6b6b;
+}
+
+/* 传输浮窗：固定在面板右下角 */
+.transfer-float {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  max-width: 320px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.transfer-card,
+.transfer-history,
+.transfer-idle {
+  width: 264px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid #2a3547;
+  border-radius: 6px;
+  background: #151c28;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+
+.transfer-idle {
+  color: #8b98ab;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.transfer-card-head {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.transfer-kind {
+  color: #ffb454;
+  font-family: "IBM Plex Mono", monospace;
   font-size: 12px;
 }
 
-.transfer-name {
+.transfer-percent {
+  color: #ffb454;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+}
+
+.transfer-bar {
+  height: 3px;
+  margin-top: 7px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: #1c2534;
+}
+
+.transfer-bar > div {
+  height: 100%;
+  background: #ffb454;
+  transition: width 0.15s linear;
+}
+
+.transfer-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.transfer-card-foot button {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #8b98ab;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.transfer-card-foot button:hover {
+  color: #ffb454;
+}
+
+.danger-text {
+  color: #ff6b6b;
+}
+
+.transfer-meta {
   flex: 1;
   overflow: hidden;
+  color: #8b98ab;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.transfer-state {
-  color: #8b98ab;
+.transfer-history {
+  max-height: 260px;
+  overflow: auto;
 }
 
-.transfer-row button {
-  height: 22px;
-  padding: 0 8px;
+.transfer-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  color: #8b98ab;
   font-size: 11px;
+}
+
+.transfer-history-head button {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #8b98ab;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.transfer-history-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  color: #8b98ab;
+  font-size: 11px;
+}
+
+.transfer-history-name {
+  flex: 1;
+  overflow: hidden;
+  color: #e6edf5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfer-history-row .ok {
+  color: #3fd68f;
+}
+
+.transfer-history-row .err {
+  color: #ff6b6b;
+}
+
+/* 冲突与权限弹窗 */
+.conflict-sizes {
+  display: flex;
+  gap: 18px;
+}
+
+.conflict-sizes > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.conflict-sizes span {
+  color: #8b98ab;
+  font-size: 11px;
+}
+
+.conflict-sizes b {
+  color: #e6edf5;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12.5px;
+}
+
+.conflict-applyall {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #8b98ab;
+  font-size: 12px;
+}
+
+.perm-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.perm-head,
+.perm-row {
+  display: grid;
+  grid-template-columns: 72px 1fr 1fr 1fr;
+  align-items: center;
+  justify-items: center;
+  color: #8b98ab;
+  font-size: 11px;
+}
+
+.perm-head span:first-child,
+.perm-row span {
+  justify-self: start;
+}
+
+.perm-row span {
+  color: #8b98ab;
+  font-size: 12px;
+}
+
+.perm-octal {
+  color: #8b98ab;
+  font-size: 12px;
+}
+
+.perm-octal b {
+  color: #ffb454;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 13px;
 }
 
 .modal.telemetry {
@@ -810,28 +1062,6 @@ button.danger {
   font-size: 15px;
 }
 
-.sftp-embedded {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  box-sizing: border-box;
-  padding: 8px 10px 10px;
-}
-
-.sftp-embedded .modal.sftp {
-  width: 100%;
-  height: 100%;
-  max-height: none;
-}
-
-.manager-backdrop {
-  z-index: 110;
-}
-
-.modal.manager {
-  width: min(1040px, 96vw);
-  height: 86vh;
-}
 
 /* Home 快速连接页（对齐 macOS HomeView） */
 .home-page {
@@ -1090,7 +1320,7 @@ button.danger {
   border-radius: 2px;
 }
 
-/* 连接管理器：内容区覆盖层，左树右表单 */
+/* 连接管理器：860 x 62vh 浮层，左树 + 300px 表单（对齐 macOS） */
 .manager-overlay {
   position: absolute;
   inset: 0;
@@ -1103,13 +1333,15 @@ button.danger {
 
 .manager-panel {
   display: flex;
-  width: min(1280px, 94%);
-  height: 86%;
+  width: 860px;
+  max-width: 94vw;
+  height: 62vh;
+  min-height: 420px;
   flex-direction: column;
   overflow: hidden;
   border: 1px solid #2a3547;
   border-radius: 8px;
-  background: #0f141d;
+  background: #1c2534;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 
@@ -1117,19 +1349,19 @@ button.danger {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 10px 14px;
   border-bottom: 1px solid #2a3547;
-  background: #151c28;
 }
 
 .manager-tool {
   height: 26px;
-  padding: 0 10px;
+  padding: 0 9px;
   border: 1px solid #2a3547;
   border-radius: 5px;
   background: transparent;
   color: #8b98ab;
   font-size: 12px;
+  cursor: pointer;
 }
 
 .manager-tool:hover:not(:disabled) {
@@ -1139,10 +1371,10 @@ button.danger {
 
 .manager-search {
   flex: 1;
-  height: 28px;
-  padding: 0 10px;
+  height: 26px;
+  padding: 0 12px;
   border: 1px solid #2a3547;
-  border-radius: 14px;
+  border-radius: 13px;
   outline: none;
   background: #0f141d;
   color: #e6edf5;
@@ -1152,66 +1384,91 @@ button.danger {
 }
 
 .manager-body {
-  display: grid;
+  display: flex;
   flex: 1;
   min-height: 0;
-  grid-template-columns: 1fr 380px;
 }
 
 .manager-tree {
+  flex: 1;
+  min-width: 0;
+  margin: 10px 14px;
+  padding: 8px;
   overflow: auto;
-  padding: 10px 12px;
-  border-right: 1px solid #2a3547;
+  border: 1px solid #2a3547;
+  border-radius: 6px;
+  background: #0f141d;
 }
 
 .manager-group {
-  margin-bottom: 4px;
+  margin-bottom: 1px;
 }
 
-.manager-folder {
+.manager-folder,
+.manager-host {
   display: flex;
+  height: 26px;
   align-items: center;
-  gap: 6px;
-  padding: 6px;
-  border-radius: 4px;
-  color: #ffb454;
-  font-size: 12px;
+  gap: 7px;
+  padding: 0 8px;
+  border-radius: 5px;
   cursor: pointer;
 }
 
-.manager-folder:hover {
-  background: #151c28;
+.manager-tree > .manager-group > .manager-folder {
+  padding-left: 8px;
+}
+
+.manager-folder {
+  color: #ffb454;
+  font-size: 12.5px;
+}
+
+.manager-folder:hover,
+.manager-host:hover {
+  background: rgba(28, 37, 52, 0.6);
+}
+
+.manager-folder.selected,
+.manager-host.selected {
+  background: #1c2534;
+  box-shadow: inset 0 0 0 1px #5aa9e6;
 }
 
 .manager-caret {
-  width: 10px;
+  display: inline-block;
+  width: 12px;
   color: #8b98ab;
+  font-size: 9px;
+  transition: transform 0.15s ease;
+}
+
+.manager-caret.open {
+  transform: rotate(90deg);
 }
 
 .manager-folder-name {
   flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .manager-folder-count {
-  color: #ffb454;
+  color: #4d5b72;
+  font-family: "IBM Plex Mono", monospace;
   font-size: 11px;
 }
 
 .manager-host {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 6px 5px 28px;
-  border-radius: 4px;
+  padding-left: 27px;
   color: #8b98ab;
-  font-size: 12px;
-  cursor: pointer;
+  font-size: 12.5px;
 }
 
-.manager-host:hover,
-.manager-host.selected {
-  background: #1c2534;
-  color: #e6edf5;
+.manager-host-caret {
+  width: 12px;
+  flex: 0 0 12px;
 }
 
 .manager-host-name {
@@ -1223,44 +1480,115 @@ button.danger {
 }
 
 .manager-host-user {
-  width: 70px;
+  max-width: 90px;
   overflow: hidden;
   color: #8b98ab;
-  text-align: right;
+  font-size: 11px;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.manager-host:hover .row-actions,
+.manager-folder:hover .row-action {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.manager-folder > .row-action {
+  opacity: 0;
+}
+
+.row-action {
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: #8b98ab;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.row-action:hover {
+  color: #ffb454;
+}
+
+.row-action.danger:hover {
+  color: #ff6b6b;
 }
 
 .manager-empty {
-  padding: 20px;
+  display: flex;
+  min-height: 240px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   color: #8b98ab;
   font-size: 12px;
 }
 
+mark {
+  background: rgba(255, 180, 84, 0.25);
+  color: #ffd483;
+}
+
 .manager-form {
   display: flex;
+  width: 300px;
+  flex: 0 0 300px;
   flex-direction: column;
-  gap: 10px;
-  overflow: auto;
-  padding: 14px;
-  background: #151c28;
+  gap: 8px;
+  overflow: hidden;
+  padding: 12px;
+  border-left: 1px solid #2a3547;
 }
 
-.manager-form-title {
-  color: #e6edf5;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.manager-form label {
+/* 表单字段区独立滚动，底部取消/保存常驻（对齐 macOS） */
+.manager-form-scroll {
   display: flex;
+  flex: 1;
+  min-height: 0;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.manager-actions {
+  flex: 0 0 auto;
+}
+
+
+.manager-field {
+  display: grid;
+  grid-template-columns: 58px 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.manager-field > span {
+  overflow: hidden;
   color: #8b98ab;
   font-size: 11px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.manager-form input {
-  height: 28px;
+.manager-field input,
+.manager-field select,
+.hop-row select,
+.dialog-field input,
+.dialog-input {
+  height: 26px;
+  min-width: 0;
   padding: 0 8px;
   border: 1px solid #2a3547;
   border-radius: 5px;
@@ -1272,30 +1600,86 @@ button.danger {
   user-select: text;
 }
 
-.manager-row2 {
-  display: flex;
-  gap: 8px;
+.manager-field input:focus,
+.manager-field select:focus,
+.hop-row select:focus,
+.dialog-field input:focus,
+.dialog-input:focus {
+  border-color: #5aa9e6;
 }
 
-.manager-row2 label {
+.field-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.field-inline input {
   flex: 1;
 }
 
-.manager-section {
-  padding: 8px;
-  border: 1px solid #2a3547;
-  border-radius: 6px;
-}
-
-.manager-section-title {
+.form-hint {
   color: #8b98ab;
   font-size: 11px;
+  line-height: 1.5;
 }
 
-.manager-section-hint {
-  margin-top: 4px;
-  color: #4d5b72;
+.form-collapse {
+  border: 1px solid #2a3547;
+  border-radius: 6px;
+  background: #151c28;
+}
+
+.form-collapse-head {
+  display: flex;
+  width: 100%;
+  height: 34px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border: none;
+  background: transparent;
+  color: #e6edf5;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.form-collapse-head:hover {
+  color: #ffb454;
+}
+
+.form-collapse-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 12px;
+}
+
+.hop-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hop-index {
+  width: 12px;
+  color: #8b98ab;
+  font-family: "IBM Plex Mono", monospace;
   font-size: 11px;
+}
+
+.hop-row select {
+  flex: 1;
+}
+
+.text-button {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #ffb454;
+  font-size: 11px;
+  cursor: pointer;
 }
 
 .manager-actions {
@@ -1303,17 +1687,122 @@ button.danger {
   align-items: center;
   gap: 8px;
   margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid #2a3547;
 }
 
 .manager-foot {
   display: flex;
-  height: 26px;
+  height: 32px;
   align-items: center;
-  justify-content: center;
+  padding: 0 14px;
   border-top: 1px solid #2a3547;
-  background: #151c28;
   color: #4d5b72;
   font-size: 11px;
+}
+
+/* 对话框与轻提示 */
+.dialog {
+  gap: 10px;
+}
+
+.dialog-text {
+  margin: 0;
+  color: #8b98ab;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.dialog-field {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  align-items: center;
+  gap: 8px;
+  color: #8b98ab;
+  font-size: 12px;
+}
+
+.dialog-field .field-inline {
+  min-width: 0;
+}
+
+.dialog-field input[readonly] {
+  color: #8b98ab;
+}
+
+.dialog-error {
+  color: #ff6b6b;
+  font-size: 11px;
+}
+
+.dialog-hint {
+  color: #8b98ab;
+  font-size: 11px;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 201;
+  min-width: 120px;
+  padding: 4px;
+  border: 1px solid #2a3547;
+  border-radius: 6px;
+  background: #151c28;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+}
+
+.context-menu button {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #e6edf5;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.context-menu button:hover {
+  background: #1c2534;
+  color: #ffb454;
+}
+
+.toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 300;
+  max-width: 420px;
+  padding: 9px 14px;
+  border: 1px solid #2a3547;
+  border-radius: 6px;
+  background: #151c28;
+  color: #e6edf5;
+  font-size: 12px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+}
+
+.toast.ok {
+  border-color: #3fd68f;
+}
+
+.toast.err {
+  border-color: #ff6b6b;
+  color: #ff8b8b;
 }
 
 .settings-scroll {
@@ -1402,7 +1891,7 @@ button.danger {
   background: #1a1206;
 }
 
-/* 设置抽屉：滚动区独立，底部按钮固定，隐藏滚动条 */
+/* 设置抽屉：无底部按钮，滚动区独立，细滚动条常显 */
 .drawer {
   overflow: hidden;
 }
@@ -1411,25 +1900,91 @@ button.danger {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: none;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: #3a465a transparent;
 }
 
 .settings-scroll::-webkit-scrollbar {
-  width: 0;
+  width: 8px;
   height: 0;
 }
 
-.drawer > .modal-actions {
-  flex: 0 0 auto;
-  padding-top: 8px;
-  border-top: 1px solid #2a3547;
+.settings-scroll::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background: #3a465a;
+  background-clip: content-box;
 }
 
-/* 管理器：未编辑时树占满，编辑时右栏 380 */
-.manager-body:not(.editing) {
-  grid-template-columns: 1fr;
+.settings-scroll::-webkit-scrollbar-thumb:hover {
+  background: #4d5b72;
+  background-clip: content-box;
 }
 
-.manager-body.editing {
-  grid-template-columns: 1fr 380px;
+
+/* 设置抽屉：关闭钮与数值控件 */
+.drawer-close {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #8b98ab;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.drawer-close:hover {
+  color: #ffb454;
+}
+
+.settings-number {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-number button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: #0f141d;
+  color: #8b98ab;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.settings-number button:hover {
+  color: #ffb454;
+}
+
+.settings-number span {
+  min-width: 52px;
+  padding: 4px 0;
+  border-radius: 5px;
+  background: #0f141d;
+  color: #e6edf5;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+  text-align: center;
+}
+
+.settings-number em,
+.settings-hint {
+  color: #8b98ab;
+  font-size: 11px;
+  font-style: normal;
+}
+
+.settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-row-top {
+  align-items: start;
 }

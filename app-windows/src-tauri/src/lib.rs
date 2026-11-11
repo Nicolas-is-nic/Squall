@@ -1,3 +1,4 @@
+mod localfs;
 mod session_hub;
 mod store;
 
@@ -170,6 +171,104 @@ fn close_session(hub: State<'_, Arc<SessionHub>>, session_id: u64) {
     hub.close(session_id);
 }
 
+/// 按书签连接：跳板链、代理与凭据由后端解析，前端不持有各跳明文口令
+#[tauri::command]
+fn create_ssh_session_for_bookmark(
+    hub: State<'_, Arc<SessionHub>>,
+    store: State<'_, Arc<Store>>,
+    app: AppHandle,
+    bookmark_id: String,
+    cols: u16,
+    rows: u16,
+    client_key: String,
+    on_data: Channel<InvokeResponseBody>,
+) -> Result<u64, String> {
+    let cfg = store.connection_cfg_json(&bookmark_id)?;
+    hub.create_ssh(app, cols, rows, cfg, client_key, on_data)
+        .map_err(err_text)
+}
+
+#[tauri::command]
+fn list_folders(store: State<'_, Arc<Store>>) -> Vec<String> {
+    store.list_folders()
+}
+
+#[tauri::command]
+fn add_folder(store: State<'_, Arc<Store>>, name: String) -> Result<Vec<String>, String> {
+    store.add_folder(&name)
+}
+
+#[tauri::command]
+fn remove_folder(store: State<'_, Arc<Store>>, name: String) -> Result<Vec<String>, String> {
+    store.remove_folder(&name)
+}
+
+#[tauri::command]
+fn delete_folder_cascade(store: State<'_, Arc<Store>>, name: String) -> Result<(), String> {
+    store.delete_folder_cascade(&name)
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportResult {
+    file: Vec<u8>,
+    undecryptable: usize,
+}
+
+/// 导出书签：口令加密为 SQEXPORT 二进制文件（与 macOS 格式一致）
+#[tauri::command]
+async fn export_bookmarks(
+    store: State<'_, Arc<Store>>,
+    passphrase: String,
+) -> Result<ExportResult, String> {
+    if passphrase.is_empty() {
+        return Err("导出密码不能为空".into());
+    }
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (json, undecryptable) = store.export_bookmarks()?;
+        let file_b64 =
+            squall_core::secret::export(&json, &passphrase).map_err(err_text)?;
+        let file = base64_decode(&file_b64)?;
+        Ok(ExportResult {
+            file,
+            undecryptable,
+        })
+    })
+    .await
+    .map_err(|err| format!("导出线程失败: {err}"))?
+}
+
+/// 导入书签：解密后按判重键合并，id 撞车重映射并同步跳板引用
+#[tauri::command]
+async fn import_bookmarks(
+    store: State<'_, Arc<Store>>,
+    passphrase: String,
+    data: Vec<u8>,
+) -> Result<store::ImportOutcome, String> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file_b64 = base64_encode(&data);
+        let json = squall_core::secret::import(&file_b64, &passphrase).map_err(err_text)?;
+        store.import_bookmarks(&json)
+    })
+    .await
+    .map_err(|err| format!("导入线程失败: {err}"))?
+}
+
+/// 导出文件与 macOS 一致为二进制：核心返回的 base64 在此解码
+fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .map_err(|err| format!("导出文件编码失败: {err}"))
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -179,6 +278,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             create_local_session,
             create_ssh_session,
+            create_ssh_session_for_bookmark,
             confirm_host_key,
             answer_auth_prompt,
             write_session,
@@ -188,6 +288,12 @@ pub fn run() {
             save_bookmark,
             get_bookmark_password,
             delete_bookmark,
+            list_folders,
+            add_folder,
+            remove_folder,
+            delete_folder_cascade,
+            export_bookmarks,
+            import_bookmarks,
             load_settings,
             save_settings,
             sftp_call,
@@ -195,6 +301,18 @@ pub fn run() {
             transfer_cancel,
             telemetry_start,
             telemetry_stop,
+            localfs::local_home,
+            localfs::local_list,
+            localfs::local_mkdir,
+            localfs::local_mkdir_all,
+            localfs::local_rename,
+            localfs::local_remove,
+            localfs::local_exists,
+            localfs::local_size,
+            localfs::local_stat,
+            localfs::local_read_text,
+            localfs::local_read_bytes,
+            localfs::local_write_bytes,
         ])
         .run(tauri::generate_context!())
         .expect("Squall 启动失败");

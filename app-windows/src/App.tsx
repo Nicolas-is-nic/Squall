@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import RailView, { type RailTarget } from "./RailView";
 import HomeView from "./HomeView";
 import ManagerView from "./ManagerView";
-import SftpDialog from "./SftpDialog";
+import SettingsDrawer from "./SettingsDrawer";
+import { ExportDialog, ImportDialog } from "./BookmarkTransfer";
+import SftpPanel from "./SftpPanel";
 import TerminalPane from "./TerminalPane";
 import type { AppSettings, Bookmark, Tab } from "./types";
 import "./styles.css";
@@ -33,7 +35,31 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 function emptyBookmark(): Bookmark {
-  return { id: "", title: "", host: "", port: 22, username: "", category: "", tags: [] };
+  return {
+    id: "",
+    title: "",
+    host: "",
+    port: 22,
+    username: "",
+    authKind: "password",
+    category: "",
+    tags: [],
+    hops: [],
+    proxy: "",
+    createdAt: 0,
+  };
+}
+
+/// 跳板层数：沿书签 hops 递归累加（成环即停，仅用于 TARGET 展示）
+function hopCountOf(bookmarks: Bookmark[], id: string, seen: Set<string>): number {
+  if (seen.has(id)) return 0;
+  const bookmark = bookmarks.find((item) => item.id === id);
+  if (!bookmark) return 0;
+  seen.add(id);
+  return bookmark.hops.reduce(
+    (sum, hopId) => sum + 1 + hopCountOf(bookmarks, hopId, seen),
+    0,
+  );
 }
 
 function dotClass(status: string): string {
@@ -58,7 +84,15 @@ export default function App() {
   const [managerDraft, setManagerDraft] = useState<Bookmark>(emptyBookmark);
   const [managerPassword, setManagerPassword] = useState("");
   const [managerError, setManagerError] = useState("");
+  const [folders, setFolders] = useState<string[]>([]);
+  const [managerStartNew, setManagerStartNew] = useState(false);
+  const [showExport, setShowExport] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const localSeq = useRef(0);
+  const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
+  /// 编辑装载序号：防止快速切换主机时旧密码回填到新表单
+  const editSeq = useRef(0);
 
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
   const showHome = activeTab === null;
@@ -70,24 +104,38 @@ export default function App() {
         port: activeTab.connection.kind === "ssh" ? activeTab.connection.port : 0,
         isLocal: activeTab.connection.kind === "local",
         status: activeTab.status,
+        hopCount: activeTab.hopCount,
       }
     : null;
   const telemetry =
-    activeTab?.connection.kind === "ssh" && activeTab.sessionId !== null
+    activeTab?.connection.kind === "ssh" &&
+    activeTab.sessionId !== null &&
+    activeTab.status === "已连接"
       ? { sessionId: activeTab.sessionId, clientKey: activeTab.clientKey }
       : null;
 
   useEffect(() => {
     void invoke<Bookmark[]>("list_bookmarks").then(setBookmarks).catch(() => {});
     void invoke<AppSettings>("load_settings").then(setSettings).catch(() => {});
+    void invoke<string[]>("list_folders").then(setFolders).catch(() => {});
   }, []);
 
-  function addTab(connection: Tab["connection"], title: string) {
+  function addTab(connection: Tab["connection"], title: string, hopCount = 0) {
     const id = crypto.randomUUID();
     const clientKey = crypto.randomUUID();
     setTabs((prev) => [
       ...prev,
-      { id, clientKey, title, connection, status: "正在连接...", sessionId: null, view: "terminal" },
+      {
+        id,
+        clientKey,
+        title,
+        connection,
+        status: "正在连接...",
+        sessionId: null,
+        view: "terminal",
+        sftpOpened: false,
+        hopCount,
+      },
     ]);
     setActiveId(id);
   }
@@ -111,6 +159,22 @@ export default function App() {
     setModalError("");
   }
 
+  /// 轻提示：3 秒自动消失
+  function showToast(kind: "ok" | "err", text: string) {
+    setToast({ kind, text });
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3000);
+  }
+
+  async function reloadBookmarks() {
+    try {
+      setBookmarks(await invoke<Bookmark[]>("list_bookmarks"));
+      setFolders(await invoke<string[]>("list_folders"));
+    } catch (error) {
+      showToast("err", String(error));
+    }
+  }
+
   function closeTab(id: string) {
     const index = tabs.findIndex((tab) => tab.id === id);
     const next = tabs.filter((tab) => tab.id !== id);
@@ -131,20 +195,26 @@ export default function App() {
   function toggleSftp(tabId: string) {
     setTabs((prev) =>
       prev.map((tab) =>
-        tab.id === tabId ? { ...tab, view: tab.view === "sftp" ? "terminal" : "sftp" } : tab,
+        tab.id === tabId
+          ? {
+              ...tab,
+              view: tab.view === "sftp" ? "terminal" : "sftp",
+              sftpOpened: true,
+            }
+          : tab,
       ),
     );
   }
 
-  async function saveBookmark(): Promise<boolean> {
+  async function saveBookmark(bookmark: Bookmark): Promise<boolean> {
     try {
       const saved = await invoke<Bookmark>("save_bookmark", {
-        bookmark: managerDraft,
+        bookmark,
         password: managerPassword,
       });
       setBookmarks((prev) => {
         const index = prev.findIndex((item) => item.id === saved.id);
-        if (index < 0) return [...prev, saved];
+        if (index < 0) return [saved, ...prev];
         const next = [...prev];
         next[index] = saved;
         return next;
@@ -169,45 +239,83 @@ export default function App() {
     }
   }
 
-  async function connectBookmark(bookmark: Bookmark) {
-    if (bookmark.hasPassword) {
-      try {
-        const password = await invoke<string>("get_bookmark_password", { id: bookmark.id });
-        addTab(
-          {
-            kind: "ssh",
-            host: bookmark.host,
-            port: bookmark.port || 22,
-            username: bookmark.username,
-            password,
-          },
-          bookmark.title || bookmark.host,
-        );
-        setShowManager(false);
-        return;
-      } catch (error) {
-        setManagerError(String(error));
-        return;
-      }
+  /// 编辑主机：装载草稿并读取已保存的密码/口令
+  async function editBookmark(bookmark: Bookmark) {
+    const seq = ++editSeq.current;
+    setManagerDraft({ ...bookmark, tags: [...bookmark.tags], hops: [...bookmark.hops] });
+    setManagerError("");
+    setManagerPassword("");
+    if (!bookmark.hasPassword) return;
+    try {
+      const plain = await invoke<string>("get_bookmark_password", { id: bookmark.id });
+      if (editSeq.current === seq) setManagerPassword(plain);
+    } catch {
+      // 未保存密码/口令时保持空值，不打扰用户
+      if (editSeq.current === seq) setManagerPassword("");
     }
-    setSshHost(bookmark.host);
-    setSshPort(String(bookmark.port || 22));
-    setSshUser(bookmark.username);
-    setSshPassword("");
-    setShowManager(false);
-    setModalError("");
-    setShowSsh(true);
   }
 
-  async function persistSettings() {
+  async function addFolder(name: string) {
     try {
-      const saved = await invoke<AppSettings>("save_settings", { settings });
-      setSettings(saved);
-      setShowSettings(false);
+      setFolders(await invoke<string[]>("add_folder", { name }));
     } catch (error) {
-      setModalError(String(error));
+      setManagerError(String(error));
     }
   }
+
+  async function removeFolder(name: string) {
+    try {
+      setFolders(await invoke<string[]>("remove_folder", { name }));
+    } catch (error) {
+      setManagerError(String(error));
+    }
+  }
+
+  async function deleteFolderCascade(name: string) {
+    try {
+      await invoke("delete_folder_cascade", { name });
+      setFolders(await invoke<string[]>("list_folders"));
+      setBookmarks(await invoke<Bookmark[]>("list_bookmarks"));
+      setManagerDraft(emptyBookmark());
+    } catch (error) {
+      setManagerError(String(error));
+    }
+  }
+
+  function connectBookmark(bookmark: Bookmark) {
+    // 凭据与跳板由后端按书签解析，密码不经过前端
+    addTab(
+      {
+        kind: "ssh",
+        host: bookmark.host,
+        port: bookmark.port || 22,
+        username: bookmark.username,
+        password: "",
+        bookmarkId: bookmark.id,
+      },
+      bookmark.title || bookmark.host,
+      hopCountOf(bookmarks, bookmark.id, new Set()),
+    );
+    setManagerError("");
+    setModalError("");
+    setShowManager(false);
+  }
+
+  /// 设置即时生效（对齐 macOS）：字段变更后防抖落盘，不再有保存按钮
+  const settingsDirty = useRef(false);
+
+  function updateSettings(next: AppSettings) {
+    settingsDirty.current = true;
+    setSettings(next);
+  }
+
+  useEffect(() => {
+    if (!settingsDirty.current) return;
+    const timer = window.setTimeout(() => {
+      void invoke("save_settings", { settings }).catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [settings]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -240,6 +348,7 @@ export default function App() {
                 setManagerDraft(emptyBookmark());
                 setManagerPassword("");
                 setManagerError("");
+                setManagerStartNew(false);
                 setShowManager(true);
               }}
             >
@@ -274,7 +383,11 @@ export default function App() {
             </button>
             <button
               className={`tabbar-btn pill ${showSftp ? "active" : ""}`}
-              disabled={activeTab?.connection.kind !== "ssh" || activeTab?.sessionId == null}
+              disabled={
+                activeTab?.connection.kind !== "ssh" ||
+                activeTab?.sessionId == null ||
+                activeTab.status !== "已连接"
+              }
               onClick={() => activeTab && toggleSftp(activeTab.id)}
             >
               SFTP
@@ -323,12 +436,14 @@ export default function App() {
                   setManagerDraft(emptyBookmark());
                   setManagerPassword("");
                   setManagerError("");
+                  setManagerStartNew(false);
                   setShowManager(true);
                 }}
                 onNewHost={() => {
                   setManagerDraft(emptyBookmark());
                   setManagerPassword("");
                   setManagerError("");
+                  setManagerStartNew(true);
                   setShowManager(true);
                 }}
                 onQuickConnect={(target) => {
@@ -342,36 +457,54 @@ export default function App() {
               />
             )}
 
-            {!showHome && showSftp && activeTab && activeTab.connection.kind === "ssh" && activeTab.sessionId !== null && (
-              <SftpDialog
-                embedded
-                sessionId={activeTab.sessionId}
-                clientKey={activeTab.clientKey}
-                title={activeTab.title}
-                onClose={() => toggleSftp(activeTab.id)}
-              />
+            {tabs.map((tab) =>
+              tab.sftpOpened && tab.connection.kind === "ssh" && tab.sessionId !== null ? (
+                <div
+                  key={`sftp-${tab.id}`}
+                  className={`sftp-layer ${
+                    tab.id === activeId && tab.view === "sftp" ? "" : "hidden"
+                  }`}
+                >
+                  <SftpPanel
+                    sessionId={tab.sessionId}
+                    clientKey={tab.clientKey}
+                    visible={tab.id === activeId && tab.view === "sftp"}
+                    settings={settings}
+                    onToast={showToast}
+                  />
+                </div>
+              ) : null,
             )}
 
             {showManager && (
               <ManagerView
                 bookmarks={bookmarks}
+                folders={folders}
                 draft={managerDraft}
                 password={managerPassword}
                 error={managerError}
                 onDraft={(bookmark) => {
                   setManagerDraft(bookmark);
-                  setManagerPassword("");
+                  setManagerError("");
                 }}
                 onPassword={setManagerPassword}
                 onSave={saveBookmark}
                 onDelete={(id) => void removeBookmark(id)}
-                onConnect={(bookmark) => void connectBookmark(bookmark)}
-                onClose={() => setShowManager(false)}
-                onCancel={() => setShowManager(false)}
-                onNewHost={() => {
-                  setManagerDraft(emptyBookmark());
+                onEdit={(bookmark) => void editBookmark(bookmark)}
+                onConnect={(bookmark) => connectBookmark(bookmark)}
+                onAddFolder={addFolder}
+                onRemoveFolder={removeFolder}
+                onDeleteFolder={deleteFolderCascade}
+                onNewHost={(category) => {
+                  editSeq.current += 1;
+                  setManagerDraft({ ...emptyBookmark(), category: category ?? "" });
                   setManagerPassword("");
+                  setManagerError("");
                 }}
+                onExport={() => setShowExport(true)}
+                onImport={() => setShowImport(true)}
+                onClose={() => setShowManager(false)}
+                startInNewMode={managerStartNew}
               />
             )}
           </div>
@@ -429,244 +562,33 @@ export default function App() {
       )}
 
       {showSettings && (
-        <div className="drawer-backdrop">
-          <div className="drawer">
-            <div className="drawer-head">
-              <h2>设置</h2>
-              <button onClick={() => setShowSettings(false)}>关闭</button>
-            </div>
-
-            <div className="settings-scroll">
-              <section className="settings-section">
-                <h3>终端</h3>
-                <div className="settings-row">
-                  <span>字号</span>
-                  <input
-                    type="number"
-                    value={settings.fontSize}
-                    onChange={(event) =>
-                      setSettings({ ...settings, fontSize: Number(event.target.value) || 14 })
-                    }
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>回滚行数</span>
-                  <input
-                    type="number"
-                    value={settings.scrollback}
-                    onChange={(event) =>
-                      setSettings({ ...settings, scrollback: Number(event.target.value) || 3000 })
-                    }
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>光标风格</span>
-                  <select
-                    value={settings.cursorStyle}
-                    onChange={(event) => setSettings({ ...settings, cursorStyle: event.target.value })}
-                  >
-                    <option value="block">方块</option>
-                    <option value="underline">下划线</option>
-                    <option value="bar">竖线</option>
-                  </select>
-                </div>
-                <div className="settings-row">
-                  <span>光标闪烁</span>
-                  <input
-                    className="toggle"
-                    type="checkbox"
-                    checked={settings.cursorBlink}
-                    onChange={(event) =>
-                      setSettings({ ...settings, cursorBlink: event.target.checked })
-                    }
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>终端类型</span>
-                  <input
-                    value={settings.terminalType}
-                    onChange={(event) =>
-                      setSettings({ ...settings, terminalType: event.target.value })
-                    }
-                  />
-                </div>
-              </section>
-
-              <section className="settings-section">
-                <h3>连接</h3>
-                <div className="settings-row">
-                  <span>连接超时</span>
-                  <input
-                    type="number"
-                    value={settings.sshReadyTimeout}
-                    onChange={(event) =>
-                      setSettings({ ...settings, sshReadyTimeout: Number(event.target.value) || 50000 })
-                    }
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>Keepalive 间隔</span>
-                  <input
-                    type="number"
-                    value={settings.keepaliveInterval}
-                    onChange={(event) =>
-                      setSettings({ ...settings, keepaliveInterval: Number(event.target.value) || 10000 })
-                    }
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>Keepalive 上限</span>
-                  <input
-                    type="number"
-                    value={settings.keepaliveCount}
-                    onChange={(event) =>
-                      setSettings({ ...settings, keepaliveCount: Number(event.target.value) || 10 })
-                    }
-                  />
-                </div>
-              </section>
-
-              <section className="settings-section">
-                <h3>通用</h3>
-                <div className="settings-row">
-                  <span>本地 Shell</span>
-                  <input
-                    value={settings.localShell}
-                    onChange={(event) => setSettings({ ...settings, localShell: event.target.value })}
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>界面语言</span>
-                  <select
-                    value={settings.language}
-                    onChange={(event) => setSettings({ ...settings, language: event.target.value })}
-                  >
-                    <option value="system">跟随系统</option>
-                    <option value="zh">中文</option>
-                    <option value="en">English</option>
-                  </select>
-                </div>
-              </section>
-
-              <section className="settings-section">
-                <h3>SFTP 与传输</h3>
-                <div className="settings-row">
-                  <span>初始显示隐藏文件</span>
-                  <input
-                    className="toggle"
-                    type="checkbox"
-                    checked={settings.sftpShowHidden}
-                    onChange={(event) =>
-                      setSettings({ ...settings, sftpShowHidden: event.target.checked })
-                    }
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>拖放传输冲突</span>
-                  <select
-                    value={settings.dragDrop}
-                    onChange={(event) => setSettings({ ...settings, dragDrop: event.target.value })}
-                  >
-                    <option value="ask">询问</option>
-                    <option value="overwrite">覆盖</option>
-                    <option value="skip">跳过</option>
-                  </select>
-                </div>
-                <div className="settings-row">
-                  <span>外部编辑器</span>
-                  <input
-                    value={settings.externalEditor}
-                    onChange={(event) =>
-                      setSettings({ ...settings, externalEditor: event.target.value })
-                    }
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>本地面板起始目录</span>
-                  <input
-                    value={settings.startDirectoryLocal}
-                    onChange={(event) =>
-                      setSettings({ ...settings, startDirectoryLocal: event.target.value })
-                    }
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>面板自动刷新</span>
-                  <input
-                    className="toggle"
-                    type="checkbox"
-                    checked={settings.sftpAutoRefresh}
-                    onChange={(event) =>
-                      setSettings({ ...settings, sftpAutoRefresh: event.target.checked })
-                    }
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>显示大小列</span>
-                  <input
-                    className="toggle"
-                    type="checkbox"
-                    checked={settings.showSize}
-                    onChange={(event) => setSettings({ ...settings, showSize: event.target.checked })}
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>显示时间列</span>
-                  <input
-                    className="toggle"
-                    type="checkbox"
-                    checked={settings.showMtime}
-                    onChange={(event) => setSettings({ ...settings, showMtime: event.target.checked })}
-                  />
-                </div>
-              </section>
-
-              <section className="settings-section">
-                <h3>连接与重连</h3>
-                <div className="settings-row">
-                  <span>启用全局代理</span>
-                  <input
-                    className="toggle"
-                    type="checkbox"
-                    checked={settings.globalProxy}
-                    onChange={(event) =>
-                      setSettings({ ...settings, globalProxy: event.target.checked })
-                    }
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>默认代理</span>
-                  <input
-                    value={settings.defaultProxy}
-                    onChange={(event) =>
-                      setSettings({ ...settings, defaultProxy: event.target.value })
-                    }
-                  />
-                </div>
-                <div className="settings-row">
-                  <span>断线自动重连</span>
-                  <input
-                    className="toggle"
-                    type="checkbox"
-                    checked={settings.autoReconnect}
-                    onChange={(event) =>
-                      setSettings({ ...settings, autoReconnect: event.target.checked })
-                    }
-                  />
-                </div>
-              </section>
-            </div>
-
-            {modalError && <div className="modal-error">{modalError}</div>}
-            <div className="modal-actions">
-              <button onClick={() => setShowSettings(false)}>取消</button>
-              <button className="primary" onClick={() => void persistSettings()}>
-                保存
-              </button>
-            </div>
-          </div>
-        </div>
+        <SettingsDrawer
+          settings={settings}
+          onChange={updateSettings}
+          onClose={() => {
+            // 关闭抽屉时立即落盘，避免防抖窗口内退出丢失最后一次修改
+            void invoke("save_settings", { settings }).catch(() => {});
+            setShowSettings(false);
+          }}
+        />
       )}
+
+      {showExport && (
+        <ExportDialog
+          onClose={() => setShowExport(false)}
+          onImported={reloadBookmarks}
+          onToast={showToast}
+        />
+      )}
+      {showImport && (
+        <ImportDialog
+          onClose={() => setShowImport(false)}
+          onImported={reloadBookmarks}
+          onToast={showToast}
+        />
+      )}
+
+      {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}
     </div>
   );
 }

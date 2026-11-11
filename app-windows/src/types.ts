@@ -6,6 +6,8 @@ export type Connection =
       port: number;
       username: string;
       password: string;
+      /// 书签来源：连接参数与跳板链由后端按书签解析
+      bookmarkId?: string;
     };
 
 export type Tab = {
@@ -16,6 +18,10 @@ export type Tab = {
   status: string;
   sessionId: number | null;
   view: "terminal" | "sftp";
+  /// 是否已打开过 SFTP（打开后常驻，切视图不销毁）
+  sftpOpened: boolean;
+  /// 跳板层数（仅书签连接，用于 TARGET 地址行）
+  hopCount: number;
 };
 
 export type HostKeyPrompt = {
@@ -41,15 +47,47 @@ export type Envelope = {
   message?: string;
 };
 
+export type BookmarkAuthKind = "password" | "key" | "agent";
+
 export type Bookmark = {
   id: string;
   title: string;
   host: string;
   port: number;
   username: string;
+  authKind: BookmarkAuthKind;
+  keyPath?: string;
   category: string;
   tags: string[];
+  /// 有序跳板书签 id
+  hops: string[];
+  /// socks5://host:port 或 http://host:port，空 = 直连
+  proxy: string;
+  /// 书签级保活秒数（缺省跟随全局）
+  keepaliveInterval?: number;
+  createdAt: number;
   hasPassword?: boolean;
+};
+
+export type ImportOutcome = {
+  added: number;
+  updated: number;
+  droppedHops: number;
+};
+
+export type ExportOutcome = {
+  file: number[];
+  undecryptable: number;
+};
+
+export type LocalEntry = {
+  name: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  hidden: boolean;
+  size: number;
+  permissions: number;
+  mtime: number;
 };
 
 export type AppSettings = {
