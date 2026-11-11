@@ -1049,3 +1049,269 @@ button.danger {
 .pane-inner {
   padding: 10px;
 }
+
+.tab-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: #3a465a;
+}
+
+.tab-dot.connected {
+  background: #3fd68f;
+  box-shadow: 0 0 6px #3fd68f;
+}
+
+.tab-dot.connecting {
+  background: #5aa9e6;
+}
+
+.tabbar-btn.icon-btn {
+  display: flex;
+  width: 26px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.tab-close {
+  opacity: 0;
+}
+
+.tab:hover .tab-close,
+.tab.active .tab-close {
+  opacity: 1;
+}
+
+.pane-inner {
+  border: 1px solid #2a3547;
+  border-radius: 2px;
+}
+
+/* 连接管理器：内容区覆盖层，左树右表单 */
+.manager-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 8, 13, 0.45);
+}
+
+.manager-panel {
+  display: flex;
+  width: min(1280px, 94%);
+  height: 86%;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #2a3547;
+  border-radius: 8px;
+  background: #0f141d;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.manager-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #2a3547;
+  background: #151c28;
+}
+
+.manager-tool {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid #2a3547;
+  border-radius: 5px;
+  background: transparent;
+  color: #8b98ab;
+  font-size: 12px;
+}
+
+.manager-tool:hover:not(:disabled) {
+  border-color: #ffb454;
+  color: #ffb454;
+}
+
+.manager-search {
+  flex: 1;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #2a3547;
+  border-radius: 14px;
+  outline: none;
+  background: #0f141d;
+  color: #e6edf5;
+  font-family: inherit;
+  font-size: 12px;
+  user-select: text;
+}
+
+.manager-body {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: 1fr 380px;
+}
+
+.manager-tree {
+  overflow: auto;
+  padding: 10px 12px;
+  border-right: 1px solid #2a3547;
+}
+
+.manager-group {
+  margin-bottom: 4px;
+}
+
+.manager-folder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 4px;
+  color: #ffb454;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.manager-folder:hover {
+  background: #151c28;
+}
+
+.manager-caret {
+  width: 10px;
+  color: #8b98ab;
+}
+
+.manager-folder-name {
+  flex: 1;
+}
+
+.manager-folder-count {
+  color: #ffb454;
+  font-size: 11px;
+}
+
+.manager-host {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px 5px 28px;
+  border-radius: 4px;
+  color: #8b98ab;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.manager-host:hover,
+.manager-host.selected {
+  background: #1c2534;
+  color: #e6edf5;
+}
+
+.manager-host-name {
+  flex: 1;
+  overflow: hidden;
+  color: #e6edf5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manager-host-user {
+  width: 70px;
+  overflow: hidden;
+  color: #8b98ab;
+  text-align: right;
+  text-overflow: ellipsis;
+}
+
+.manager-empty {
+  padding: 20px;
+  color: #8b98ab;
+  font-size: 12px;
+}
+
+.manager-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+  padding: 14px;
+  background: #151c28;
+}
+
+.manager-form-title {
+  color: #e6edf5;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.manager-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: #8b98ab;
+  font-size: 11px;
+}
+
+.manager-form input {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid #2a3547;
+  border-radius: 5px;
+  outline: none;
+  background: #0f141d;
+  color: #e6edf5;
+  font-family: inherit;
+  font-size: 12px;
+  user-select: text;
+}
+
+.manager-row2 {
+  display: flex;
+  gap: 8px;
+}
+
+.manager-row2 label {
+  flex: 1;
+}
+
+.manager-section {
+  padding: 8px;
+  border: 1px solid #2a3547;
+  border-radius: 6px;
+}
+
+.manager-section-title {
+  color: #8b98ab;
+  font-size: 11px;
+}
+
+.manager-section-hint {
+  margin-top: 4px;
+  color: #4d5b72;
+  font-size: 11px;
+}
+
+.manager-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.manager-foot {
+  display: flex;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border-top: 1px solid #2a3547;
+  background: #151c28;
+  color: #4d5b72;
+  font-size: 11px;
+}

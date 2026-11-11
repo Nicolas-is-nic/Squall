@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import RailView, { type RailTarget } from "./RailView";
 import HomeView from "./HomeView";
+import ManagerView from "./ManagerView";
 import SftpDialog from "./SftpDialog";
 import TerminalPane from "./TerminalPane";
 import type { AppSettings, Bookmark, Tab } from "./types";
@@ -11,6 +12,12 @@ const DEFAULT_SETTINGS: AppSettings = { fontSize: 14, scrollback: 3000, theme: "
 
 function emptyBookmark(): Bookmark {
   return { id: "", title: "", host: "", port: 22, username: "", category: "", tags: [] };
+}
+
+function dotClass(status: string): string {
+  if (status === "已连接") return "connected";
+  if (status.startsWith("正在")) return "connecting";
+  return "";
 }
 
 export default function App() {
@@ -75,7 +82,7 @@ export default function App() {
       return;
     }
     const port = Number(sshPort) || 22;
-    addTab({ kind: "ssh", host, port, username, password: sshPassword }, `${username}@${host}`);
+    addTab({ kind: "ssh", host, port, username, password: sshPassword }, host);
     setShowSsh(false);
     setSshPassword("");
     setModalError("");
@@ -168,7 +175,7 @@ export default function App() {
   return (
     <div className="app">
       <div className="titlebar">
-        <span className="brand">SQUALL</span>
+        <span className="brand">Squall</span>
         <span className="sub">疾风终端</span>
         <span className="spacer" />
       </div>
@@ -194,6 +201,7 @@ export default function App() {
                   className={`tab ${tab.id === activeId ? "active" : ""}`}
                   onClick={() => setActiveId(tab.id)}
                 >
+                  <span className={`tab-dot ${dotClass(tab.status)}`} />
                   <span className="tab-title">{tab.title}</span>
                   <span
                     className="tab-close"
@@ -209,10 +217,10 @@ export default function App() {
                 </div>
               ))}
             </div>
-            <button className="tabbar-btn" onClick={() => setActiveId(null)} title="新建会话">
+            <span className="spacer" />
+            <button className="tabbar-btn icon-btn" onClick={() => setActiveId(null)} title="新建会话">
               +
             </button>
-            <span className="spacer" />
             <button
               className={`tabbar-btn pill ${showSftp ? "active" : ""}`}
               disabled={activeTab?.connection.kind !== "ssh" || activeTab?.sessionId == null}
@@ -220,6 +228,9 @@ export default function App() {
             >
               SFTP
             </button>
+            <button className="tabbar-btn pill" disabled>L/R/D 隧道</button>
+            <button className="tabbar-btn pill" disabled>分屏</button>
+            <button className="tabbar-btn pill" disabled>白天</button>
           </div>
 
           <div className="content">
@@ -279,6 +290,20 @@ export default function App() {
                 onClose={() => toggleSftp(activeTab.id)}
               />
             )}
+
+            {showManager && (
+              <ManagerView
+                bookmarks={bookmarks}
+                draft={managerDraft}
+                error={managerError}
+                onDraft={setManagerDraft}
+                onSave={() => void saveBookmark()}
+                onDelete={(id) => void removeBookmark(id)}
+                onConnect={connectBookmark}
+                onClose={() => setShowManager(false)}
+                onNewHost={() => setManagerDraft(emptyBookmark())}
+              />
+            )}
           </div>
         </div>
       </div>
@@ -330,92 +355,6 @@ export default function App() {
               </button>
             </div>
           </form>
-        </div>
-      )}
-
-      {showManager && (
-        <div className="modal-backdrop manager-backdrop">
-          <div className="modal manager">
-            <h2>连接管理器</h2>
-            <div className="manager-list">
-              {bookmarks.length === 0 && <div className="hint">还没有书签，先在下面新建一条。</div>}
-              {bookmarks.map((bookmark) => (
-                <div className="manager-row" key={bookmark.id}>
-                  <div className="manager-meta">
-                    <div className="manager-title">{bookmark.title}</div>
-                    <div className="manager-sub">
-                      {bookmark.username}@{bookmark.host}:{bookmark.port}
-                      {bookmark.category ? ` · ${bookmark.category}` : ""}
-                    </div>
-                  </div>
-                  <button onClick={() => connectBookmark(bookmark)}>连接</button>
-                  <button onClick={() => setManagerDraft({ ...bookmark, tags: [...bookmark.tags] })}>
-                    编辑
-                  </button>
-                  <button className="danger" onClick={() => void removeBookmark(bookmark.id)}>
-                    删除
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            <div className="manager-form">
-              <h3>{managerDraft.id ? "编辑书签" : "新建书签"}</h3>
-              <div className="split">
-                <label>
-                  名称
-                  <input
-                    value={managerDraft.title}
-                    onChange={(event) => setManagerDraft({ ...managerDraft, title: event.target.value })}
-                  />
-                </label>
-                <label>
-                  分类
-                  <input
-                    value={managerDraft.category}
-                    onChange={(event) => setManagerDraft({ ...managerDraft, category: event.target.value })}
-                  />
-                </label>
-              </div>
-              <div className="split">
-                <label>
-                  主机
-                  <input
-                    value={managerDraft.host}
-                    onChange={(event) => setManagerDraft({ ...managerDraft, host: event.target.value })}
-                  />
-                </label>
-                <label>
-                  端口
-                  <input
-                    value={managerDraft.port}
-                    onChange={(event) =>
-                      setManagerDraft({ ...managerDraft, port: Number(event.target.value) || 0 })
-                    }
-                    inputMode="numeric"
-                  />
-                </label>
-              </div>
-              <label>
-                用户名
-                <input
-                  value={managerDraft.username}
-                  onChange={(event) => setManagerDraft({ ...managerDraft, username: event.target.value })}
-                />
-              </label>
-              {managerError && <div className="modal-error">{managerError}</div>}
-              <div className="modal-actions">
-                <button onClick={() => setManagerDraft(emptyBookmark())}>清空</button>
-                <button className="primary" onClick={() => void saveBookmark()}>
-                  保存
-                </button>
-              </div>
-            </div>
-
-            <div className="modal-actions">
-              <button onClick={() => setShowManager(false)}>关闭</button>
-            </div>
-          </div>
         </div>
       )}
 

@@ -84,7 +84,7 @@ export default function HomeView({ bookmarks, onConnect, onLocal, onOpenManager,
                   <span className="qc-name">{bookmark.title}</span>
                   <span className="qc-addr">
                     {bookmark.host}
-                    {bookmark.port && bookmark.port !== 22 ? `:${bookmark.port}` : ""}
+                    {bookmark.port ? `:${bookmark.port}` : ""}
                   </span>
                   <span className="spacer" />
                   <span className="qc-user">{bookmark.username}</span>

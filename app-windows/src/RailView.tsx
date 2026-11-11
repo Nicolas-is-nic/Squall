@@ -35,11 +35,11 @@ export default function RailView({ target, telemetry, onOpenSettings }: Props) {
           <div className="rail-empty">无活动会话</div>
         ) : (
           <div className="rail-kv">
-            <span>USER</span>
+            <span>用户</span>
             <b>{target.username || "--"}</b>
-            <span>HOST</span>
+            <span>主机</span>
             <b>{target.isLocal ? "本地" : target.host}</b>
-            <span>ADDR</span>
+            <span>地址</span>
             <b className="accent">
               {target.isLocal
                 ? "PTY"
@@ -54,7 +54,7 @@ export default function RailView({ target, telemetry, onOpenSettings }: Props) {
       {telemetry && <TelemetryRail sessionId={telemetry.sessionId} clientKey={telemetry.clientKey} />}
 
       <div className="rail-spacer" />
-      <div className="rail-footer">Squall · 疾风终端</div>
+      <div className="rail-footer">Squall v0.1.0</div>
       <button className="rail-settings" onClick={onOpenSettings}>
         设置
       </button>
