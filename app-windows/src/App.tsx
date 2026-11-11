@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import RailView, { type RailTarget } from "./RailView";
+import HomeView from "./HomeView";
 import SftpDialog from "./SftpDialog";
 import TerminalPane from "./TerminalPane";
 import type { AppSettings, Bookmark, Tab } from "./types";
@@ -170,7 +171,6 @@ export default function App() {
         <span className="brand">SQUALL</span>
         <span className="sub">疾风终端</span>
         <span className="spacer" />
-        <span className="status">{activeTab?.status ?? ""}</span>
       </div>
 
       <div className="body">
@@ -179,13 +179,13 @@ export default function App() {
         <div className="main">
           <div className="tabbar">
             <button
-              className="tabbar-btn"
+              className="tabbar-btn manager-btn"
               onClick={() => {
                 setManagerError("");
                 setShowManager(true);
               }}
             >
-              管理器
+              连接管理器
             </button>
             <div className="tabs-strip">
               {tabs.map((tab) => (
@@ -214,7 +214,7 @@ export default function App() {
             </button>
             <span className="spacer" />
             <button
-              className={`tabbar-btn ${showSftp ? "active" : ""}`}
+              className={`tabbar-btn pill ${showSftp ? "active" : ""}`}
               disabled={activeTab?.connection.kind !== "ssh" || activeTab?.sessionId == null}
               onClick={() => activeTab && toggleSftp(activeTab.id)}
             >
@@ -246,17 +246,28 @@ export default function App() {
             </div>
 
             {showHome && (
-              <div className="home">
-                <div className="empty-brand">SQUALL</div>
-                <div className="empty-title">疾风终端</div>
-                <div className="empty-hint">新建本地终端，或连接一台 SSH 主机。</div>
-                <div className="empty-actions">
-                  <button className="primary" onClick={createLocal}>
-                    本地终端
-                  </button>
-                  <button onClick={() => setShowSsh(true)}>SSH 连接</button>
-                </div>
-              </div>
+              <HomeView
+                bookmarks={bookmarks}
+                onConnect={connectBookmark}
+                onLocal={createLocal}
+                onOpenManager={() => {
+                  setManagerError("");
+                  setShowManager(true);
+                }}
+                onNewHost={() => {
+                  setManagerDraft(emptyBookmark());
+                  setManagerError("");
+                  setShowManager(true);
+                }}
+                onQuickConnect={(target) => {
+                  setSshHost(target.host);
+                  setSshPort(String(target.port));
+                  setSshUser(target.username);
+                  setSshPassword("");
+                  setModalError("");
+                  setShowSsh(true);
+                }}
+              />
             )}
 
             {!showHome && showSftp && activeTab && activeTab.connection.kind === "ssh" && activeTab.sessionId !== null && (

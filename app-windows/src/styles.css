@@ -20,8 +20,8 @@ body,
 }
 
 body {
-  background: #0b0e14;
-  color: #d7dae0;
+  background: #0f141d;
+  color: #e6edf5;
   font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
   overflow: hidden;
   user-select: none;
@@ -39,8 +39,8 @@ body {
   gap: 10px;
   height: 40px;
   padding: 0 14px;
-  background: #11151d;
-  border-bottom: 1px solid #1f2530;
+  background: #151c28;
+  border-bottom: 1px solid #2a3547;
   flex: 0 0 40px;
 }
 
@@ -49,12 +49,12 @@ body {
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 2px;
-  color: #f5a623;
+  color: #ffb454;
 }
 
 .sub {
   font-size: 11px;
-  color: #8b93a3;
+  color: #8b98ab;
 }
 
 .spacer {
@@ -63,7 +63,7 @@ body {
 
 .status {
   font-size: 12px;
-  color: #8b93a3;
+  color: #8b98ab;
   max-width: 360px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -73,18 +73,18 @@ body {
 button {
   height: 28px;
   padding: 0 12px;
-  border: 1px solid #2a3140;
+  border: 1px solid #2a3547;
   border-radius: 6px;
-  background: #1a202b;
-  color: #d7dae0;
+  background: #1c2534;
+  color: #e6edf5;
   font-family: inherit;
   font-size: 12px;
   cursor: pointer;
 }
 
 button:hover:not(:disabled) {
-  border-color: #f5a623;
-  color: #f5a623;
+  border-color: #ffb454;
+  color: #ffb454;
 }
 
 button:disabled {
@@ -100,7 +100,7 @@ button.ghost {
   flex: 1;
   min-height: 0;
   padding: 8px 10px 10px;
-  background: #0b0e14;
+  background: #0f141d;
 }
 
 .terminal-host {
@@ -109,7 +109,7 @@ button.ghost {
 }
 
 .xterm .xterm-viewport {
-  background-color: #0b0e14 !important;
+  background-color: #0f141d !important;
 }
 
 .modal-backdrop {
@@ -130,15 +130,15 @@ button.ghost {
   max-height: 86vh;
   overflow: auto;
   padding: 18px;
-  border: 1px solid #2a3140;
+  border: 1px solid #2a3547;
   border-radius: 10px;
-  background: #11151d;
+  background: #151c28;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
 }
 
 .modal h2 {
   margin: 0;
-  color: #f5a623;
+  color: #ffb454;
   font-size: 15px;
   font-weight: 600;
 }
@@ -147,25 +147,25 @@ button.ghost {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  color: #8b93a3;
+  color: #8b98ab;
   font-size: 12px;
 }
 
 .modal input {
   height: 30px;
   padding: 0 9px;
-  border: 1px solid #2a3140;
+  border: 1px solid #2a3547;
   border-radius: 6px;
   outline: none;
-  background: #0b0e14;
-  color: #d7dae0;
+  background: #0f141d;
+  color: #e6edf5;
   font-family: inherit;
   font-size: 13px;
   user-select: text;
 }
 
 .modal input:focus {
-  border-color: #f5a623;
+  border-color: #ffb454;
 }
 
 .modal .split {
@@ -185,24 +185,24 @@ button.ghost {
 }
 
 .modal-actions button.primary {
-  border-color: #f5a623;
-  background: #f5a623;
-  color: #0b0e14;
+  border-color: #ffb454;
+  background: #ffb454;
+  color: #0f141d;
 }
 
 .modal-actions button.primary:hover {
-  background: #ffb84d;
-  color: #0b0e14;
+  background: #ffc472;
+  color: #0f141d;
 }
 
 .modal-error {
-  color: #e06c75;
+  color: #f2555a;
   font-size: 12px;
 }
 
 .hint {
   margin: 0;
-  color: #8b93a3;
+  color: #8b98ab;
   font-size: 12px;
   line-height: 1.5;
 }
@@ -210,10 +210,10 @@ button.ghost {
 .fingerprint {
   margin: 0;
   padding: 10px;
-  border: 1px solid #2a3140;
+  border: 1px solid #2a3547;
   border-radius: 6px;
-  background: #0b0e14;
-  color: #d7dae0;
+  background: #0f141d;
+  color: #e6edf5;
   font-family: "Maple Mono", monospace;
   font-size: 12px;
   line-height: 1.5;
@@ -228,8 +228,8 @@ button.ghost {
   align-items: stretch;
   overflow-x: auto;
   overflow-y: hidden;
-  background: #0d1118;
-  border-bottom: 1px solid #1f2530;
+  background: #151c28;
+  border-bottom: 1px solid #2a3547;
 }
 
 .tab {
@@ -238,17 +238,17 @@ button.ghost {
   gap: 8px;
   max-width: 220px;
   padding: 0 12px;
-  border-right: 1px solid #1f2530;
-  color: #8b93a3;
+  border-right: 1px solid #2a3547;
+  color: #8b98ab;
   font-size: 12px;
   cursor: pointer;
   user-select: none;
 }
 
 .tab.active {
-  background: #0b0e14;
-  color: #d7dae0;
-  box-shadow: inset 0 -2px 0 #f5a623;
+  background: #0f141d;
+  color: #e6edf5;
+  box-shadow: inset 0 -2px 0 #ffb454;
 }
 
 .tab-title {
@@ -261,14 +261,14 @@ button.ghost {
   width: 16px;
   height: 16px;
   border-radius: 4px;
-  color: #5c6370;
+  color: #4d5b72;
   line-height: 16px;
   text-align: center;
 }
 
 .tab-close:hover {
-  background: #2a3140;
-  color: #e06c75;
+  background: #2a3547;
+  color: #f2555a;
 }
 
 .panes {
@@ -300,18 +300,18 @@ button.ghost {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  color: #8b93a3;
+  color: #8b98ab;
 }
 
 .empty-brand {
-  color: #f5a623;
+  color: #ffb454;
   font-family: "IBM Plex Mono", monospace;
   font-size: 28px;
   letter-spacing: 6px;
 }
 
 .empty-title {
-  color: #d7dae0;
+  color: #e6edf5;
   font-size: 18px;
 }
 
@@ -326,14 +326,14 @@ button.ghost {
 }
 
 button.primary {
-  border-color: #f5a623;
-  background: #f5a623;
-  color: #0b0e14;
+  border-color: #ffb454;
+  background: #ffb454;
+  color: #0f141d;
 }
 
 button.primary:hover:not(:disabled) {
-  background: #ffb84d;
-  color: #0b0e14;
+  background: #ffc472;
+  color: #0f141d;
 }
 
 .modal.manager {
@@ -347,7 +347,7 @@ button.primary:hover:not(:disabled) {
   gap: 6px;
   overflow: auto;
   padding: 6px;
-  border: 1px solid #1f2530;
+  border: 1px solid #2a3547;
   border-radius: 6px;
 }
 
@@ -360,7 +360,7 @@ button.primary:hover:not(:disabled) {
 }
 
 .manager-row:hover {
-  background: #151b24;
+  background: #1c2534;
 }
 
 .manager-meta {
@@ -369,14 +369,14 @@ button.primary:hover:not(:disabled) {
 }
 
 .manager-title {
-  color: #d7dae0;
+  color: #e6edf5;
   font-size: 13px;
 }
 
 .manager-sub {
   margin-top: 2px;
   overflow: hidden;
-  color: #8b93a3;
+  color: #8b98ab;
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -393,19 +393,19 @@ button.primary:hover:not(:disabled) {
   flex-direction: column;
   gap: 10px;
   padding-top: 10px;
-  border-top: 1px solid #1f2530;
+  border-top: 1px solid #2a3547;
 }
 
 .manager-form h3 {
   margin: 0;
-  color: #8b93a3;
+  color: #8b98ab;
   font-size: 12px;
   font-weight: 500;
 }
 
 button.danger {
-  border-color: #5a2a30;
-  color: #e06c75;
+  border-color: #6b2b30;
+  color: #f2555a;
 }
 
 .modal.sftp {
@@ -433,7 +433,7 @@ button.danger {
   min-height: 180px;
   overflow: auto;
   padding: 6px;
-  border: 1px solid #1f2530;
+  border: 1px solid #2a3547;
   border-radius: 6px;
 }
 
@@ -447,21 +447,21 @@ button.danger {
 }
 
 .sftp-row:hover {
-  background: #151b24;
+  background: #1c2534;
 }
 
 .sftp-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: #d7dae0;
+  color: #e6edf5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .sftp-size {
   width: 90px;
-  color: #8b93a3;
+  color: #8b98ab;
   text-align: right;
 }
 
@@ -478,7 +478,7 @@ button.danger {
   gap: 4px;
   overflow: auto;
   padding-top: 8px;
-  border-top: 1px solid #1f2530;
+  border-top: 1px solid #2a3547;
 }
 
 .transfer-row {
@@ -496,7 +496,7 @@ button.danger {
 }
 
 .transfer-state {
-  color: #8b93a3;
+  color: #8b98ab;
 }
 
 .transfer-row button {
@@ -520,18 +520,18 @@ button.danger {
   flex-direction: column;
   gap: 4px;
   padding: 10px;
-  border: 1px solid #1f2530;
+  border: 1px solid #2a3547;
   border-radius: 6px;
-  background: #0b0e14;
+  background: #0f141d;
 }
 
 .metric-label {
-  color: #8b93a3;
+  color: #8b98ab;
   font-size: 11px;
 }
 
 .metric-value {
-  color: #d7dae0;
+  color: #e6edf5;
   font-family: "Maple Mono", monospace;
   font-size: 15px;
 }
@@ -543,28 +543,28 @@ button.danger {
 }
 
 .telemetry-caption {
-  color: #8b93a3;
+  color: #8b98ab;
   font-size: 12px;
 }
 
 .sparkline {
   width: 100%;
   height: 80px;
-  border: 1px solid #1f2530;
+  border: 1px solid #2a3547;
   border-radius: 6px;
-  background: #0b0e14;
+  background: #0f141d;
 }
 
 .mem-bar {
   height: 8px;
   overflow: hidden;
   border-radius: 4px;
-  background: #1f2530;
+  background: #2a3547;
 }
 
 .mem-fill {
   height: 100%;
-  background: #f5a623;
+  background: #ffb454;
 }
 
 /* macOS 结构对齐：brand 条 + rail 212 + tabbar 40 + 内容区 */
@@ -595,8 +595,8 @@ button.danger {
   flex-direction: column;
   gap: 14px;
   padding: 12px;
-  border-right: 1px solid #1f2530;
-  background: #11151d;
+  border-right: 1px solid #2a3547;
+  background: #151c28;
 }
 
 .rail-block {
@@ -609,7 +609,7 @@ button.danger {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #5c6370;
+  color: #4d5b72;
   font-family: "IBM Plex Mono", monospace;
   font-size: 10px;
   letter-spacing: 1.5px;
@@ -622,8 +622,8 @@ button.danger {
 }
 
 .phase-dot.connected {
-  background: #98c379;
-  box-shadow: 0 0 6px #98c379;
+  background: #3fd68f;
+  box-shadow: 0 0 6px #3fd68f;
 }
 
 .phase-dot.connecting {
@@ -635,14 +635,14 @@ button.danger {
   display: grid;
   grid-template-columns: 42px 1fr;
   gap: 4px 8px;
-  color: #8b93a3;
+  color: #8b98ab;
   font-size: 11px;
 }
 
 .rail-kv b,
 .rail-metrics b {
   overflow: hidden;
-  color: #d7dae0;
+  color: #e6edf5;
   font-family: "Maple Mono", monospace;
   font-size: 11.5px;
   font-weight: 400;
@@ -651,12 +651,12 @@ button.danger {
 }
 
 .rail-kv .accent {
-  color: #f5a623;
+  color: #ffb454;
 }
 
 .rail-empty,
 .rail-footer {
-  color: #5c6370;
+  color: #4d5b72;
   font-size: 10px;
 }
 
@@ -667,29 +667,29 @@ button.danger {
 .rail-spark {
   width: 100%;
   height: 44px;
-  border: 1px solid #1f2530;
+  border: 1px solid #2a3547;
   border-radius: 4px;
-  background: #0b0e14;
+  background: #0f141d;
 }
 
 .rail-error {
-  color: #e06c75;
+  color: #f2555a;
   font-size: 10px;
 }
 
 .rail-settings {
   width: 100%;
   height: 30px;
-  border: 1px solid #2a3140;
+  border: 1px solid #2a3547;
   border-radius: 6px;
   background: transparent;
-  color: #8b93a3;
+  color: #8b98ab;
   font-size: 12px;
 }
 
 .rail-settings:hover {
-  border-color: #f5a623;
-  color: #f5a623;
+  border-color: #ffb454;
+  color: #ffb454;
 }
 
 .tabbar {
@@ -712,21 +712,21 @@ button.danger {
   height: 26px;
   padding: 0 10px;
   flex: 0 0 auto;
-  border: 1px solid #2a3140;
+  border: 1px solid #2a3547;
   border-radius: 6px;
   background: transparent;
-  color: #8b93a3;
+  color: #8b98ab;
   font-size: 12px;
 }
 
 .tabbar-btn:hover:not(:disabled) {
-  border-color: #f5a623;
-  color: #f5a623;
+  border-color: #ffb454;
+  color: #ffb454;
 }
 
 .tabbar-btn.active {
-  border-color: #f5a623;
-  color: #f5a623;
+  border-color: #ffb454;
+  color: #ffb454;
 }
 
 .tabbar-btn:disabled {
@@ -743,9 +743,9 @@ button.danger {
 }
 
 .tabbar .tab.active {
-  border-color: #2a3140;
-  background: #0b0e14;
-  box-shadow: inset 0 -2px 0 #f5a623;
+  border-color: #2a3547;
+  background: #0f141d;
+  box-shadow: inset 0 -2px 0 #ffb454;
 }
 
 .panes {
@@ -794,8 +794,8 @@ button.danger {
   gap: 12px;
   overflow: auto;
   padding: 18px;
-  border-left: 1px solid #2a3140;
-  background: #11151d;
+  border-left: 1px solid #2a3547;
+  background: #151c28;
 }
 
 .drawer-head {
@@ -806,7 +806,7 @@ button.danger {
 
 .drawer-head h2 {
   margin: 0;
-  color: #f5a623;
+  color: #ffb454;
   font-size: 15px;
 }
 
@@ -831,4 +831,221 @@ button.danger {
 .modal.manager {
   width: min(1040px, 96vw);
   height: 86vh;
+}
+
+/* Home 快速连接页（对齐 macOS HomeView） */
+.home-page {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  background: #0f141d;
+}
+
+.home-inner {
+  box-sizing: border-box;
+  padding: 0 clamp(24px, 6vw, 90px) 40px;
+}
+
+.home-head {
+  padding-top: 40px;
+}
+
+.home-head h1 {
+  margin: 0;
+  color: #e6edf5;
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.home-head p {
+  margin: 4px 0 0;
+  color: #8b98ab;
+  font-size: 12px;
+}
+
+.qc-panel {
+  margin-top: 18px;
+  overflow: hidden;
+  border: 1px solid #2a3547;
+  border-radius: 8px;
+  background: #151c28;
+}
+
+.qc-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 14px;
+  border-bottom: 1px solid #2a3547;
+}
+
+.qc-cap {
+  color: #8b98ab;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+  letter-spacing: 2px;
+}
+
+.qc-count {
+  color: #ffb454;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+}
+
+.hint-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #8b98ab;
+  font-size: 12px;
+}
+
+.hint-btn:hover {
+  background: #1c2534;
+  color: #e6edf5;
+}
+
+.qc-quick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  margin: 10px 14px;
+  padding: 0 12px;
+  border: 1px solid #2a3547;
+  border-radius: 15px;
+  background: #0f141d;
+}
+
+.qc-arrow {
+  color: #8b98ab;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+}
+
+.qc-quick input {
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #e6edf5;
+  font-family: inherit;
+  font-size: 12px;
+  user-select: text;
+}
+
+.qc-quick input::placeholder {
+  color: #8b98ab;
+}
+
+.qc-list {
+  padding: 2px 0;
+}
+
+.qc-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 14px;
+  border-bottom: 1px solid rgba(42, 53, 71, 0.45);
+  color: #e6edf5;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.qc-row:last-child {
+  border-bottom: 0;
+}
+
+.qc-row:hover {
+  background: #1c2534;
+}
+
+.qc-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: #3a465a;
+}
+
+.qc-name {
+  width: 130px;
+  flex: 0 0 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qc-addr {
+  width: 140px;
+  flex: 0 0 140px;
+  overflow: hidden;
+  color: #8b98ab;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qc-user {
+  width: 80px;
+  flex: 0 0 80px;
+  overflow: hidden;
+  color: #8b98ab;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qc-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 70px 60px;
+}
+
+.qc-empty-title {
+  color: #e6edf5;
+  font-size: 15px;
+}
+
+.qc-empty-sub {
+  color: #8b98ab;
+  font-size: 12px;
+}
+
+.qc-empty-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.modal,
+.drawer {
+  background: #1c2534;
+}
+
+.modal-backdrop,
+.drawer-backdrop {
+  background: rgba(5, 8, 13, 0.45);
+}
+
+.tabbar .tab {
+  height: 29px;
+}
+
+.tabbar-btn.manager-btn {
+  height: 28px;
+}
+
+.tabbar-btn.pill {
+  border-radius: 13px;
+}
+
+.pane-inner {
+  padding: 10px;
 }
