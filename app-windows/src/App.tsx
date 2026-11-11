@@ -8,7 +8,29 @@ import TerminalPane from "./TerminalPane";
 import type { AppSettings, Bookmark, Tab } from "./types";
 import "./styles.css";
 
-const DEFAULT_SETTINGS: AppSettings = { fontSize: 14, scrollback: 3000, theme: "dark" };
+const DEFAULT_SETTINGS: AppSettings = {
+  fontSize: 14,
+  scrollback: 3000,
+  theme: "dark",
+  cursorStyle: "block",
+  cursorBlink: false,
+  terminalType: "xterm-256color",
+  sshReadyTimeout: 50000,
+  keepaliveInterval: 10000,
+  keepaliveCount: 10,
+  localShell: "cmd.exe",
+  language: "system",
+  sftpShowHidden: false,
+  dragDrop: "ask",
+  externalEditor: "",
+  startDirectoryLocal: "",
+  sftpAutoRefresh: true,
+  showSize: true,
+  showMtime: true,
+  globalProxy: false,
+  defaultProxy: "",
+  autoReconnect: true,
+};
 
 function emptyBookmark(): Bookmark {
   return { id: "", title: "", host: "", port: 22, username: "", category: "", tags: [] };
@@ -247,6 +269,13 @@ export default function App() {
                       active={tab.id === activeId && tab.view === "terminal"}
                       fontSize={settings.fontSize}
                       scrollback={settings.scrollback}
+                      cursorBlink={settings.cursorBlink}
+                      cursorStyle={settings.cursorStyle as "block" | "underline" | "bar"}
+                      terminalType={settings.terminalType}
+                      sshReadyTimeout={settings.sshReadyTimeout}
+                      keepaliveInterval={settings.keepaliveInterval}
+                      keepaliveCount={settings.keepaliveCount}
+                      localShell={settings.localShell}
                       clientKey={tab.clientKey}
                       onStatus={setStatus}
                       onSession={setSession}
@@ -365,26 +394,228 @@ export default function App() {
               <h2>设置</h2>
               <button onClick={() => setShowSettings(false)}>关闭</button>
             </div>
-            <label>
-              字体大小
-              <input
-                type="number"
-                value={settings.fontSize}
-                onChange={(event) =>
-                  setSettings({ ...settings, fontSize: Number(event.target.value) || 14 })
-                }
-              />
-            </label>
-            <label>
-              回滚行数
-              <input
-                type="number"
-                value={settings.scrollback}
-                onChange={(event) =>
-                  setSettings({ ...settings, scrollback: Number(event.target.value) || 3000 })
-                }
-              />
-            </label>
+
+            <div className="settings-scroll">
+              <section className="settings-section">
+                <h3>终端</h3>
+                <div className="settings-row">
+                  <span>字号</span>
+                  <input
+                    type="number"
+                    value={settings.fontSize}
+                    onChange={(event) =>
+                      setSettings({ ...settings, fontSize: Number(event.target.value) || 14 })
+                    }
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>回滚行数</span>
+                  <input
+                    type="number"
+                    value={settings.scrollback}
+                    onChange={(event) =>
+                      setSettings({ ...settings, scrollback: Number(event.target.value) || 3000 })
+                    }
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>光标风格</span>
+                  <select
+                    value={settings.cursorStyle}
+                    onChange={(event) => setSettings({ ...settings, cursorStyle: event.target.value })}
+                  >
+                    <option value="block">方块</option>
+                    <option value="underline">下划线</option>
+                    <option value="bar">竖线</option>
+                  </select>
+                </div>
+                <div className="settings-row">
+                  <span>光标闪烁</span>
+                  <input
+                    className="toggle"
+                    type="checkbox"
+                    checked={settings.cursorBlink}
+                    onChange={(event) =>
+                      setSettings({ ...settings, cursorBlink: event.target.checked })
+                    }
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>终端类型</span>
+                  <input
+                    value={settings.terminalType}
+                    onChange={(event) =>
+                      setSettings({ ...settings, terminalType: event.target.value })
+                    }
+                  />
+                </div>
+              </section>
+
+              <section className="settings-section">
+                <h3>连接</h3>
+                <div className="settings-row">
+                  <span>连接超时</span>
+                  <input
+                    type="number"
+                    value={settings.sshReadyTimeout}
+                    onChange={(event) =>
+                      setSettings({ ...settings, sshReadyTimeout: Number(event.target.value) || 50000 })
+                    }
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>Keepalive 间隔</span>
+                  <input
+                    type="number"
+                    value={settings.keepaliveInterval}
+                    onChange={(event) =>
+                      setSettings({ ...settings, keepaliveInterval: Number(event.target.value) || 10000 })
+                    }
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>Keepalive 上限</span>
+                  <input
+                    type="number"
+                    value={settings.keepaliveCount}
+                    onChange={(event) =>
+                      setSettings({ ...settings, keepaliveCount: Number(event.target.value) || 10 })
+                    }
+                  />
+                </div>
+              </section>
+
+              <section className="settings-section">
+                <h3>通用</h3>
+                <div className="settings-row">
+                  <span>本地 Shell</span>
+                  <input
+                    value={settings.localShell}
+                    onChange={(event) => setSettings({ ...settings, localShell: event.target.value })}
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>界面语言</span>
+                  <select
+                    value={settings.language}
+                    onChange={(event) => setSettings({ ...settings, language: event.target.value })}
+                  >
+                    <option value="system">跟随系统</option>
+                    <option value="zh">中文</option>
+                    <option value="en">English</option>
+                  </select>
+                </div>
+              </section>
+
+              <section className="settings-section">
+                <h3>SFTP 与传输</h3>
+                <div className="settings-row">
+                  <span>初始显示隐藏文件</span>
+                  <input
+                    className="toggle"
+                    type="checkbox"
+                    checked={settings.sftpShowHidden}
+                    onChange={(event) =>
+                      setSettings({ ...settings, sftpShowHidden: event.target.checked })
+                    }
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>拖放传输冲突</span>
+                  <select
+                    value={settings.dragDrop}
+                    onChange={(event) => setSettings({ ...settings, dragDrop: event.target.value })}
+                  >
+                    <option value="ask">询问</option>
+                    <option value="overwrite">覆盖</option>
+                    <option value="skip">跳过</option>
+                  </select>
+                </div>
+                <div className="settings-row">
+                  <span>外部编辑器</span>
+                  <input
+                    value={settings.externalEditor}
+                    onChange={(event) =>
+                      setSettings({ ...settings, externalEditor: event.target.value })
+                    }
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>本地面板起始目录</span>
+                  <input
+                    value={settings.startDirectoryLocal}
+                    onChange={(event) =>
+                      setSettings({ ...settings, startDirectoryLocal: event.target.value })
+                    }
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>面板自动刷新</span>
+                  <input
+                    className="toggle"
+                    type="checkbox"
+                    checked={settings.sftpAutoRefresh}
+                    onChange={(event) =>
+                      setSettings({ ...settings, sftpAutoRefresh: event.target.checked })
+                    }
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>显示大小列</span>
+                  <input
+                    className="toggle"
+                    type="checkbox"
+                    checked={settings.showSize}
+                    onChange={(event) => setSettings({ ...settings, showSize: event.target.checked })}
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>显示时间列</span>
+                  <input
+                    className="toggle"
+                    type="checkbox"
+                    checked={settings.showMtime}
+                    onChange={(event) => setSettings({ ...settings, showMtime: event.target.checked })}
+                  />
+                </div>
+              </section>
+
+              <section className="settings-section">
+                <h3>连接与重连</h3>
+                <div className="settings-row">
+                  <span>启用全局代理</span>
+                  <input
+                    className="toggle"
+                    type="checkbox"
+                    checked={settings.globalProxy}
+                    onChange={(event) =>
+                      setSettings({ ...settings, globalProxy: event.target.checked })
+                    }
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>默认代理</span>
+                  <input
+                    value={settings.defaultProxy}
+                    onChange={(event) =>
+                      setSettings({ ...settings, defaultProxy: event.target.value })
+                    }
+                  />
+                </div>
+                <div className="settings-row">
+                  <span>断线自动重连</span>
+                  <input
+                    className="toggle"
+                    type="checkbox"
+                    checked={settings.autoReconnect}
+                    onChange={(event) =>
+                      setSettings({ ...settings, autoReconnect: event.target.checked })
+                    }
+                  />
+                </div>
+              </section>
+            </div>
+
             {modalError && <div className="modal-error">{modalError}</div>}
             <div className="modal-actions">
               <button onClick={() => setShowSettings(false)}>取消</button>

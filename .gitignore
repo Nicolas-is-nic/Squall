@@ -33,3 +33,6 @@ app-windows/src-tauri/target/
 # agent 工作文档与脚本（含个人工作流信息，不入库）
 agent_docs/
 agent_scripts/
+
+# Tauri 生成产物
+app-windows/src-tauri/gen/

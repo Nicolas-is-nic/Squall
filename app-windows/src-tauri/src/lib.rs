@@ -21,10 +21,11 @@ fn create_local_session(
     app: AppHandle,
     cols: u16,
     rows: u16,
+    command: String,
     client_key: String,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<u64, String> {
-    hub.create_local(app, cols, rows, client_key, on_data).map_err(err_text)
+    hub.create_local(app, cols, rows, command, client_key, on_data).map_err(err_text)
 }
 
 #[tauri::command]

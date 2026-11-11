@@ -38,6 +38,13 @@ type Props = {
   active: boolean;
   fontSize: number;
   scrollback: number;
+  cursorBlink: boolean;
+  cursorStyle: "block" | "underline" | "bar";
+  terminalType: string;
+  sshReadyTimeout: number;
+  keepaliveInterval: number;
+  keepaliveCount: number;
+  localShell: string;
   clientKey: string;
   onStatus: (tabId: string, status: string) => void;
   onSession: (tabId: string, sessionId: number | null) => void;
@@ -49,6 +56,13 @@ export default function TerminalPane({
   active,
   fontSize,
   scrollback,
+  cursorBlink,
+  cursorStyle,
+  terminalType,
+  sshReadyTimeout,
+  keepaliveInterval,
+  keepaliveCount,
+  localShell,
   clientKey,
   onStatus,
   onSession,
@@ -81,7 +95,8 @@ export default function TerminalPane({
       fontFamily: '"Maple Mono", "Cascadia Mono", monospace',
       fontSize,
       lineHeight: 1.18,
-      cursorBlink: true,
+      cursorBlink,
+      cursorStyle,
       scrollback,
       theme: TERMINAL_THEME,
       allowProposedApi: true,
@@ -145,6 +160,7 @@ export default function TerminalPane({
           ? invoke<number>("create_local_session", {
               cols: term.cols,
               rows: term.rows,
+              command: localShell,
               clientKey,
               onData: channel,
             })
@@ -156,10 +172,14 @@ export default function TerminalPane({
                 kind: "ssh",
                 cols: term.cols,
                 rows: term.rows,
+                ssh_ready_timeout: sshReadyTimeout,
+                keepalive_interval_ms: keepaliveInterval,
+                keepalive_count_max: keepaliveCount,
                 ssh: {
                   host: connection.host,
                   port: connection.port,
                   username: connection.username,
+                  term: terminalType,
                   auth: { Password: { password: connection.password } },
                 },
               }),

@@ -38,6 +38,42 @@ pub struct Settings {
     pub scrollback: u32,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_cursor_style")]
+    pub cursor_style: String,
+    #[serde(default)]
+    pub cursor_blink: bool,
+    #[serde(default = "default_terminal_type")]
+    pub terminal_type: String,
+    #[serde(default = "default_ssh_ready_timeout")]
+    pub ssh_ready_timeout: u64,
+    #[serde(default = "default_keepalive_interval")]
+    pub keepalive_interval: u64,
+    #[serde(default = "default_keepalive_count")]
+    pub keepalive_count: u32,
+    #[serde(default = "default_local_shell")]
+    pub local_shell: String,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default)]
+    pub sftp_show_hidden: bool,
+    #[serde(default = "default_drag_drop")]
+    pub drag_drop: String,
+    #[serde(default)]
+    pub external_editor: String,
+    #[serde(default)]
+    pub start_directory_local: String,
+    #[serde(default = "default_true")]
+    pub sftp_auto_refresh: bool,
+    #[serde(default = "default_true")]
+    pub show_size: bool,
+    #[serde(default = "default_true")]
+    pub show_mtime: bool,
+    #[serde(default)]
+    pub global_proxy: bool,
+    #[serde(default)]
+    pub default_proxy: String,
+    #[serde(default = "default_true")]
+    pub auto_reconnect: bool,
 }
 
 impl Default for Settings {
@@ -46,6 +82,24 @@ impl Default for Settings {
             font_size: default_font_size(),
             scrollback: default_scrollback(),
             theme: default_theme(),
+            cursor_style: default_cursor_style(),
+            cursor_blink: false,
+            terminal_type: default_terminal_type(),
+            ssh_ready_timeout: default_ssh_ready_timeout(),
+            keepalive_interval: default_keepalive_interval(),
+            keepalive_count: default_keepalive_count(),
+            local_shell: default_local_shell(),
+            language: default_language(),
+            sftp_show_hidden: false,
+            drag_drop: default_drag_drop(),
+            external_editor: String::new(),
+            start_directory_local: String::new(),
+            sftp_auto_refresh: true,
+            show_size: true,
+            show_mtime: true,
+            global_proxy: false,
+            default_proxy: String::new(),
+            auto_reconnect: true,
         }
     }
 }
@@ -60,6 +114,48 @@ fn default_scrollback() -> u32 {
 
 fn default_theme() -> String {
     "dark".to_string()
+}
+fn default_cursor_style() -> String {
+    "block".to_string()
+}
+
+fn default_terminal_type() -> String {
+    "xterm-256color".to_string()
+}
+
+fn default_ssh_ready_timeout() -> u64 {
+    50_000
+}
+
+fn default_keepalive_interval() -> u64 {
+    10_000
+}
+
+fn default_keepalive_count() -> u32 {
+    10
+}
+
+fn default_local_shell() -> String {
+    #[cfg(windows)]
+    {
+        "cmd.exe".to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        "/bin/zsh".to_string()
+    }
+}
+
+fn default_language() -> String {
+    "system".to_string()
+}
+
+fn default_drag_drop() -> String {
+    "ask".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub struct Store {
@@ -129,6 +225,15 @@ impl Store {
 
     pub fn save_settings(&self, mut value: Settings) -> Result<Settings, String> {
         value.font_size = value.font_size.clamp(8, 40);
+        value.ssh_ready_timeout = value.ssh_ready_timeout.clamp(1_000, 300_000);
+        value.keepalive_interval = value.keepalive_interval.clamp(1_000, 300_000);
+        value.keepalive_count = value.keepalive_count.clamp(1, 100);
+        if !matches!(value.cursor_style.as_str(), "block" | "underline" | "bar") {
+            value.cursor_style = default_cursor_style();
+        }
+        if !matches!(value.drag_drop.as_str(), "ask" | "overwrite" | "skip") {
+            value.drag_drop = default_drag_drop();
+        }
         value.scrollback = value.scrollback.clamp(100, 100_000);
         if value.theme != "dark" && value.theme != "light" {
             value.theme = default_theme();

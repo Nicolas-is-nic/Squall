@@ -1315,3 +1315,89 @@ button.danger {
   color: #4d5b72;
   font-size: 11px;
 }
+
+.settings-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #2a3547;
+  border-radius: 6px;
+  background: #151c28;
+}
+
+.settings-section h3 {
+  margin: 0;
+  color: #8b98ab;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.settings-row {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  align-items: center;
+  gap: 10px;
+  color: #8b98ab;
+  font-size: 11px;
+}
+
+.settings-row input:not([type="checkbox"]),
+.settings-row select {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid #2a3547;
+  border-radius: 5px;
+  outline: none;
+  background: #0f141d;
+  color: #e6edf5;
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.settings-row input:not([type="checkbox"]) {
+  user-select: text;
+}
+
+.settings-row select {
+  appearance: none;
+}
+
+.toggle {
+  position: relative;
+  width: 28px;
+  height: 15px;
+  border-radius: 8px;
+  appearance: none;
+  background: #2a3547;
+  cursor: pointer;
+}
+
+.toggle:checked {
+  background: #ffb454;
+}
+
+.toggle::after {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #e6edf5;
+  content: "";
+  transition: left 0.12s ease;
+}
+
+.toggle:checked::after {
+  left: 15px;
+  background: #1a1206;
+}

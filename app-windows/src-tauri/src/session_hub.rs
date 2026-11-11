@@ -89,10 +89,15 @@ impl SessionHub {
         app: AppHandle,
         cols: u16,
         rows: u16,
+        command: String,
         client_key: String,
         channel: Channel<InvokeResponseBody>,
     ) -> Result<u64, ScError> {
-        let shell = squall_core::platform::default_shell();
+        let shell = if command.trim().is_empty() {
+            squall_core::platform::default_shell()
+        } else {
+            command.trim().to_string()
+        };
         #[cfg(windows)]
         let args = vec!["/K".to_string(), "chcp 65001>nul".to_string()];
         #[cfg(not(windows))]
