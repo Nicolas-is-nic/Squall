@@ -4,28 +4,35 @@ import type { Bookmark } from "./types";
 type Props = {
   bookmarks: Bookmark[];
   draft: Bookmark;
+  password: string;
   error: string;
   onDraft: (bookmark: Bookmark) => void;
-  onSave: () => void;
+  onPassword: (password: string) => void;
+  onSave: () => Promise<boolean>;
   onDelete: (id: string) => void;
   onConnect: (bookmark: Bookmark) => void;
   onClose: () => void;
+  onCancel: () => void;
   onNewHost: () => void;
 };
 
 export default function ManagerView({
   bookmarks,
   draft,
+  password,
   error,
   onDraft,
+  onPassword,
   onSave,
   onDelete,
   onConnect,
   onClose,
+  onCancel,
   onNewHost,
 }: Props) {
   const [search, setSearch] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [editing, setEditing] = useState(false);
 
   const groups = useMemo(() => {
     const keyword = search.trim().toLowerCase();
@@ -47,7 +54,13 @@ export default function ManagerView({
     <div className="manager-overlay">
       <div className="manager-panel">
         <div className="manager-toolbar">
-          <button className="manager-tool" onClick={onNewHost}>
+          <button
+            className="manager-tool"
+            onClick={() => {
+              onNewHost();
+              setEditing(true);
+            }}
+          >
             + 主机
           </button>
           <button className="manager-tool" disabled title="暂未实现">
@@ -67,7 +80,7 @@ export default function ManagerView({
           />
         </div>
 
-        <div className="manager-body">
+        <div className={`manager-body ${editing ? "editing" : ""}`}>
           <div className="manager-tree">
             {groups.length === 0 && <div className="manager-empty">暂无主机</div>}
             {groups.map(([category, items]) => {
@@ -90,7 +103,10 @@ export default function ManagerView({
                       <div
                         key={bookmark.id}
                         className={`manager-host ${draft.id === bookmark.id ? "selected" : ""}`}
-                        onClick={() => onDraft({ ...bookmark, tags: [...bookmark.tags] })}
+                        onClick={() => {
+                          onDraft({ ...bookmark, tags: [...bookmark.tags] });
+                          setEditing(true);
+                        }}
                         onDoubleClick={() => onConnect(bookmark)}
                       >
                         <HostIcon />
@@ -103,66 +119,68 @@ export default function ManagerView({
             })}
           </div>
 
-          <div className="manager-form">
-            <div className="manager-form-title">{draft.id ? "编辑主机" : "新建主机"}</div>
-            <label>
-              标题
-              <input
-                value={draft.title}
-                onChange={(event) => onDraft({ ...draft, title: event.target.value })}
-              />
-            </label>
-            <label>
-              主机
-              <input
-                value={draft.host}
-                onChange={(event) => onDraft({ ...draft, host: event.target.value })}
-              />
-            </label>
-            <div className="manager-row2">
+          {editing && (
+            <div className="manager-form">
+              <div className="manager-form-title">{draft.id ? "编辑主机" : "新建主机"}</div>
               <label>
-                端口
+                标题
                 <input
-                  value={draft.port}
-                  inputMode="numeric"
-                  onChange={(event) =>
-                    onDraft({ ...draft, port: Number(event.target.value) || 0 })
-                  }
+                  value={draft.title}
+                  onChange={(event) => onDraft({ ...draft, title: event.target.value })}
                 />
               </label>
               <label>
-                用户
+                主机
                 <input
-                  value={draft.username}
-                  onChange={(event) => onDraft({ ...draft, username: event.target.value })}
+                  value={draft.host}
+                  onChange={(event) => onDraft({ ...draft, host: event.target.value })}
                 />
               </label>
-            </div>
-            <label>
-              分类
-              <input
-                value={draft.category}
-                onChange={(event) => onDraft({ ...draft, category: event.target.value })}
-              />
-            </label>
-            <div className="manager-section">
-              <div className="manager-section-title">跳板链</div>
-              <div className="manager-section-hint">暂未实现，当前直连目标机。</div>
-            </div>
-            {error && <div className="modal-error">{error}</div>}
-            <div className="manager-actions">
-              {draft.id && (
-                <button className="danger" onClick={() => onDelete(draft.id)}>
-                  删除
+              <div className="manager-row2">
+                <label>
+                  端口
+                  <input
+                    value={draft.port}
+                    inputMode="numeric"
+                    onChange={(event) =>
+                      onDraft({ ...draft, port: Number(event.target.value) || 0 })
+                    }
+                  />
+                </label>
+                <label>
+                  用户
+                  <input
+                    value={draft.username}
+                    onChange={(event) => onDraft({ ...draft, username: event.target.value })}
+                  />
+                </label>
+              </div>
+              <label>
+                分类
+                <input
+                  value={draft.category}
+                  onChange={(event) => onDraft({ ...draft, category: event.target.value })}
+                />
+              </label>
+              <div className="manager-section">
+                <div className="manager-section-title">跳板链</div>
+                <div className="manager-section-hint">暂未实现，当前直连目标机。</div>
+              </div>
+              {error && <div className="modal-error">{error}</div>}
+              <div className="manager-actions">
+                {draft.id && (
+                  <button className="danger" onClick={() => onDelete(draft.id)}>
+                    删除
+                  </button>
+                )}
+                <span className="spacer" />
+                <button onClick={onClose}>取消</button>
+                <button className="primary" onClick={onSave}>
+                  保存
                 </button>
-              )}
-              <span className="spacer" />
-              <button onClick={onClose}>取消</button>
-              <button className="primary" onClick={onSave}>
-                保存
-              </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         <div className="manager-foot">双击连接</div>

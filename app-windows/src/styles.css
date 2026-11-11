@@ -1401,3 +1401,35 @@ button.danger {
   left: 15px;
   background: #1a1206;
 }
+
+/* 设置抽屉：滚动区独立，底部按钮固定，隐藏滚动条 */
+.drawer {
+  overflow: hidden;
+}
+
+.settings-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.settings-scroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.drawer > .modal-actions {
+  flex: 0 0 auto;
+  padding-top: 8px;
+  border-top: 1px solid #2a3547;
+}
+
+/* 管理器：未编辑时树占满，编辑时右栏 380 */
+.manager-body:not(.editing) {
+  grid-template-columns: 1fr;
+}
+
+.manager-body.editing {
+  grid-template-columns: 1fr 380px;
+}

@@ -49,6 +49,7 @@ export type Bookmark = {
   username: string;
   category: string;
   tags: string[];
+  hasPassword?: boolean;
 };
 
 export type AppSettings = {

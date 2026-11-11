@@ -87,8 +87,20 @@ fn list_bookmarks(store: State<'_, Arc<Store>>) -> Vec<Bookmark> {
 }
 
 #[tauri::command]
-fn save_bookmark(store: State<'_, Arc<Store>>, bookmark: Bookmark) -> Result<Bookmark, String> {
-    store.save_bookmark(bookmark)
+fn save_bookmark(
+    store: State<'_, Arc<Store>>,
+    bookmark: Bookmark,
+    password: Option<String>,
+) -> Result<Bookmark, String> {
+    store.save_bookmark(bookmark, password)
+}
+
+#[tauri::command]
+fn get_bookmark_password(
+    store: State<'_, Arc<Store>>,
+    id: String,
+) -> Result<String, String> {
+    store.bookmark_password(&id)
 }
 
 #[tauri::command]
@@ -174,6 +186,7 @@ pub fn run() {
             close_session,
             list_bookmarks,
             save_bookmark,
+            get_bookmark_password,
             delete_bookmark,
             load_settings,
             save_settings,

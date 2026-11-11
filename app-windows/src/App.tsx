@@ -56,6 +56,7 @@ export default function App() {
   const [showManager, setShowManager] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [managerDraft, setManagerDraft] = useState<Bookmark>(emptyBookmark);
+  const [managerPassword, setManagerPassword] = useState("");
   const [managerError, setManagerError] = useState("");
   const localSeq = useRef(0);
 
@@ -135,9 +136,12 @@ export default function App() {
     );
   }
 
-  async function saveBookmark() {
+  async function saveBookmark(): Promise<boolean> {
     try {
-      const saved = await invoke<Bookmark>("save_bookmark", { bookmark: managerDraft });
+      const saved = await invoke<Bookmark>("save_bookmark", {
+        bookmark: managerDraft,
+        password: managerPassword,
+      });
       setBookmarks((prev) => {
         const index = prev.findIndex((item) => item.id === saved.id);
         if (index < 0) return [...prev, saved];
@@ -146,9 +150,12 @@ export default function App() {
         return next;
       });
       setManagerDraft(emptyBookmark());
+      setManagerPassword("");
       setManagerError("");
+      return true;
     } catch (error) {
       setManagerError(String(error));
+      return false;
     }
   }
 
@@ -162,7 +169,27 @@ export default function App() {
     }
   }
 
-  function connectBookmark(bookmark: Bookmark) {
+  async function connectBookmark(bookmark: Bookmark) {
+    if (bookmark.hasPassword) {
+      try {
+        const password = await invoke<string>("get_bookmark_password", { id: bookmark.id });
+        addTab(
+          {
+            kind: "ssh",
+            host: bookmark.host,
+            port: bookmark.port || 22,
+            username: bookmark.username,
+            password,
+          },
+          bookmark.title || bookmark.host,
+        );
+        setShowManager(false);
+        return;
+      } catch (error) {
+        setManagerError(String(error));
+        return;
+      }
+    }
     setSshHost(bookmark.host);
     setSshPort(String(bookmark.port || 22));
     setSshUser(bookmark.username);
@@ -210,6 +237,8 @@ export default function App() {
             <button
               className="tabbar-btn manager-btn"
               onClick={() => {
+                setManagerDraft(emptyBookmark());
+                setManagerPassword("");
                 setManagerError("");
                 setShowManager(true);
               }}
@@ -291,11 +320,14 @@ export default function App() {
                 onConnect={connectBookmark}
                 onLocal={createLocal}
                 onOpenManager={() => {
+                  setManagerDraft(emptyBookmark());
+                  setManagerPassword("");
                   setManagerError("");
                   setShowManager(true);
                 }}
                 onNewHost={() => {
                   setManagerDraft(emptyBookmark());
+                  setManagerPassword("");
                   setManagerError("");
                   setShowManager(true);
                 }}
@@ -324,13 +356,22 @@ export default function App() {
               <ManagerView
                 bookmarks={bookmarks}
                 draft={managerDraft}
+                password={managerPassword}
                 error={managerError}
-                onDraft={setManagerDraft}
-                onSave={() => void saveBookmark()}
+                onDraft={(bookmark) => {
+                  setManagerDraft(bookmark);
+                  setManagerPassword("");
+                }}
+                onPassword={setManagerPassword}
+                onSave={saveBookmark}
                 onDelete={(id) => void removeBookmark(id)}
-                onConnect={connectBookmark}
+                onConnect={(bookmark) => void connectBookmark(bookmark)}
                 onClose={() => setShowManager(false)}
-                onNewHost={() => setManagerDraft(emptyBookmark())}
+                onCancel={() => setShowManager(false)}
+                onNewHost={() => {
+                  setManagerDraft(emptyBookmark());
+                  setManagerPassword("");
+                }}
               />
             )}
           </div>

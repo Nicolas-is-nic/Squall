@@ -27,6 +27,10 @@ pub struct Bookmark {
     pub category: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    #[serde(default)]
+    pub has_password: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -162,6 +166,7 @@ pub struct Store {
     dir: PathBuf,
     bookmarks: Mutex<Vec<Bookmark>>,
     settings: Mutex<Settings>,
+    secret_ready: bool,
 }
 
 impl Store {
@@ -169,20 +174,30 @@ impl Store {
         let dir = data_dir();
         let bookmarks = load_json(&dir.join("bookmarks.json")).unwrap_or_default();
         let settings = load_json(&dir.join("settings.json")).unwrap_or_default();
+        let secret_ready = init_secret(&dir);
         Self {
             dir,
             bookmarks: Mutex::new(bookmarks),
             settings: Mutex::new(settings),
+            secret_ready,
         }
     }
 
     pub fn list_bookmarks(&self) -> Vec<Bookmark> {
         let mut items = self.bookmarks.lock().unwrap().clone();
+        for item in &mut items {
+            item.has_password = item.secret.is_some();
+            item.secret = None;
+        }
         items.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
         items
     }
 
-    pub fn save_bookmark(&self, mut item: Bookmark) -> Result<Bookmark, String> {
+    pub fn save_bookmark(
+        &self,
+        mut item: Bookmark,
+        password: Option<String>,
+    ) -> Result<Bookmark, String> {
         item.host = item.host.trim().to_string();
         item.username = item.username.trim().to_string();
         item.title = item.title.trim().to_string();
@@ -199,6 +214,27 @@ impl Store {
         if item.id.is_empty() {
             item.id = new_id();
         }
+        let existing_secret = self
+            .bookmarks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|b| b.id == item.id)
+            .and_then(|b| b.secret.clone());
+        if let Some(pw) = password {
+            if pw.trim().is_empty() {
+                item.secret = existing_secret;
+            } else {
+                if !self.secret_ready {
+                    return Err("凭据模块不可用，无法保存密码".into());
+                }
+                let blob = squall_core::secret::encrypt(&pw).map_err(|e| e.message)?;
+                item.secret = Some(blob);
+            }
+        } else {
+            item.secret = existing_secret;
+        }
+        item.has_password = item.secret.is_some();
         {
             let mut items = self.bookmarks.lock().unwrap();
             if let Some(existing) = items.iter_mut().find(|b| b.id == item.id) {
@@ -208,7 +244,23 @@ impl Store {
             }
         }
         self.persist_bookmarks()?;
-        Ok(item)
+        let mut result = item;
+        result.secret = None;
+        Ok(result)
+    }
+
+    pub fn bookmark_password(&self, id: &str) -> Result<String, String> {
+        let items = self.bookmarks.lock().unwrap();
+        let item = items
+            .iter()
+            .find(|b| b.id == id)
+            .ok_or_else(|| "书签不存在".to_string())?;
+        let blob = item
+            .secret
+            .as_ref()
+            .ok_or_else(|| "该主机未保存密码".to_string())?;
+        let plain = squall_core::secret::decrypt(blob).map_err(|e| e.message)?;
+        Ok(plain.as_str().to_string())
     }
 
     pub fn delete_bookmark(&self, id: &str) -> Result<(), String> {
@@ -247,6 +299,31 @@ impl Store {
         let items = self.bookmarks.lock().unwrap().clone();
         write_json(&self.dir.join("bookmarks.json"), &items)
     }
+}
+
+fn init_secret(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let salt_path = dir.join("secret_salt");
+    let salt = fs::read_to_string(&salt_path)
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| {
+            let fresh = squall_core::secret::gen_salt().unwrap_or_default();
+            let _ = fs::write(&salt_path, &fresh);
+            fresh
+        });
+    if salt.is_empty() {
+        return false;
+    }
+    let cfg = serde_json::json!({
+        "salt_b64": salt,
+        "device_dir": dir.to_string_lossy(),
+    })
+    .to_string();
+    squall_core::secret::init(&cfg).is_ok()
 }
 
 fn data_dir() -> PathBuf {
