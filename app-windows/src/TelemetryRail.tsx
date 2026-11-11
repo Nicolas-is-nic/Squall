@@ -92,9 +92,9 @@ export default function TelemetryRail({ sessionId, clientKey }: Props) {
       <div className="rail-caption">TREND</div>
       {error && <div className="rail-error">{error}</div>}
       <div className="rail-metrics">
-        <span>CPU</span>
+        <span style={{ color: "#f5a623" }}>CPU</span>
         <b style={{ color: "#f5a623" }}>{cpu === null ? "--" : `${cpu.toFixed(0)}%`}</b>
-        <span>MEM</span>
+        <span style={{ color: "#5aa9e6" }}>MEM</span>
         <b style={{ color: "#5aa9e6" }}>
           {memUsed === null || memTotal === null
             ? "--"
