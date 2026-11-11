@@ -150,27 +150,17 @@ struct RailView: View {
     }
 }
 
-// MARK: - TREND 区块（M-T3：内存/CPU 双 tab + 当前值 + sparkline；本地窗格整体隐藏）
+// MARK: - TREND 区块（M-T3：CPU/内存同图双线 + 当前值；本地窗格整体隐藏）
 
 /// 独立子视图：@ObservedObject 观察 TelemetryStore（RailView 主体不观察，避免无关刷新）
 struct RailTrendBlock: View {
     @Environment(\.palette) private var palette
     @ObservedObject var store: TelemetryStore
 
-    @State private var tab: TrendTab = .memory
-
-    enum TrendTab { case memory, cpu }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // 标题 + 双 tab
-            HStack(spacing: 10) {
-                capText(L10n.t("rail.trend"))
-                trendTab(.memory, labelKey: "rail.trend.memory")
-                trendTab(.cpu, labelKey: "rail.trend.cpu")
-                Spacer(minLength: 0)
-            }
-            .padding(.bottom, 6)
+            capText(L10n.t("rail.trend"))
+                .padding(.bottom, 6)
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -186,13 +176,13 @@ struct RailTrendBlock: View {
             .foregroundStyle(palette.fog)
     }
 
-    /// 内容区：running=大字+sparkline；unavailable=降级文案；idle=等待
+    /// 内容区：running=当前值+双线 sparkline；unavailable=降级文案；idle=等待
     @ViewBuilder
     private var content: some View {
         switch store.phase {
         case .running:
             VStack(alignment: .leading, spacing: 6) {
-                bigValue
+                metricRows
                 sparkline
             }
             .padding(.bottom, 4)
@@ -207,90 +197,72 @@ struct RailTrendBlock: View {
         }
     }
 
-    /// 当前值：内存 `2.1G / 8.0G`；CPU `37.5%`（13px 与侧栏字号体系对齐，曾 16 过大）
-    private var bigValue: some View {
-        let sample = store.latest
-        return Group {
-            switch tab {
-            case .memory:
-                if let used = sample?.memUsedMb, let total = sample?.memTotalMb {
-                    Text("\(String(format: "%.1f", Double(used) / 1024))G / \(String(format: "%.1f", Double(total) / 1024))G")
-                } else {
-                    Text("—")
-                }
-            case .cpu:
-                if let cpu = sample?.cpuPct {
-                    Text(String(format: "%.1f%%", cpu))
-                } else {
-                    Text("—")
-                }
-            }
+    /// 当前值两行：标签与数值均与曲线同色，不需要额外图例
+    private var metricRows: some View {
+        VStack(spacing: 2) {
+            metricRow(L10n.t("rail.trend.cpu"), color: palette.amber,
+                      value: store.latest?.cpuPct.map { String(format: "%.1f%%", $0) } ?? "—")
+            metricRow(L10n.t("rail.trend.memory"), color: palette.wave, value: memValue)
         }
-        .font(FontAssets.plexMono(13))
-        .foregroundStyle(palette.snow)
     }
 
-    /// sparkline：amber 折线 + 面积填充；固定量程（CPU 0~100%，内存 0~总量）+ Y 轴参考系
-    /// （25/50/75% 网格虚线 + 右上量程标注——曾无量程，无法读出高低水位）
+    /// 内存当前值：GB 为主（与旧版展示口径一致），不足 1G 用 MB
+    private var memValue: String {
+        guard let used = store.latest?.memUsedMb,
+              let total = store.latest?.memTotalMb else { return "—" }
+        if total >= 1024 {
+            return String(format: "%.1fG / %.1fG", Double(used) / 1024, Double(total) / 1024)
+        }
+        return "\(used)M / \(total)M"
+    }
+
+    private func metricRow(_ label: String, color: Color, value: String) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(color)
+                .frame(width: 40, alignment: .leading)
+            Text(value)
+                .font(FontAssets.plexMono(13))
+                .foregroundStyle(color)
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// 双线 sparkline：CPU% 与内存占用% 共用 0~100 量程；25/50/75% 网格虚线
+    /// （2026-11-11：由双 tab 切换改为同图双线，值与线同色；本地窗格隐藏）
     private var sparkline: some View {
-        let series = tab == .memory
-            ? store.memSeries.map { Double($0) }
-            : store.cpuSeries
-        let fixedMax = tab == .memory
-            ? Double(store.latest?.memTotalMb ?? 1)          // MB 量程
-            : 100.0                                          // CPU 百分比量程
-        let maxLabel = tab == .memory
-            ? String(format: "%.1fG", fixedMax / 1024)
-            : "100%"
-        return SparklineShape(values: series, capacity: TelemetryStore.capacity, fixedMax: fixedMax)
-            .stroke(palette.amber, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-            .background(
-                SparklineShape(values: series, capacity: TelemetryStore.capacity,
-                               fixedMax: fixedMax, fill: true)
-                    .foregroundStyle(palette.amber.opacity(0.18))
-            )
-            .frame(height: 34)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .topLeading) {
-                // Y 轴网格：25/50/75% 虚线（fog 15%，不抢折线）
-                GeometryReader { geo in
-                    ForEach([0.25, 0.5, 0.75], id: \.self) { fraction in
-                        Rectangle()
-                            .stroke(style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
-                            .foregroundStyle(palette.fog.opacity(0.15))
-                            .frame(height: 0.5)
-                            .offset(y: geo.size.height * fraction)
-                    }
+        let total = Double(store.latest?.memTotalMb ?? 0)
+        let memPct: [Double] = total > 0
+            ? store.memSeries.map { min(100, max(0, Double($0) / total * 100)) }
+            : []
+        return ZStack {
+            SparklineShape(values: store.cpuSeries, capacity: TelemetryStore.capacity, fixedMax: 100)
+                .stroke(palette.amber, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            SparklineShape(values: memPct, capacity: TelemetryStore.capacity, fixedMax: 100)
+                .stroke(palette.wave, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        }
+        .frame(height: 34)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .topLeading) {
+            GeometryReader { geo in
+                ForEach([0.25, 0.5, 0.75], id: \.self) { fraction in
+                    Rectangle()
+                        .stroke(style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
+                        .foregroundStyle(palette.fog.opacity(0.15))
+                        .frame(height: 0.5)
+                        .offset(y: geo.size.height * fraction)
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                // 量程标注：读到折线高度即知对应值（内存=总量，CPU=100%）
-                Text(maxLabel)
-                    .font(.system(size: 9))
-                    .foregroundStyle(palette.fog.opacity(0.55))
-                    .padding(.top, 1)
-                    .padding(.trailing, 2)
-            }
-            .allowsHitTesting(false)
-    }
-
-    /// 小 tab 按钮：选中 amber 文字 + 底部 2px 指示线
-    private func trendTab(_ value: TrendTab, labelKey: String) -> some View {
-        let selected = tab == value
-        return Button {
-            withAnimation(palette.menuAnimation) { tab = value }
-        } label: {
-            VStack(spacing: 2) {
-                Text(L10n.t(labelKey))
-                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? palette.amber : palette.fog)
-                Rectangle()
-                    .fill(selected ? palette.amber : .clear)
-                    .frame(height: 2)
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            Text("100%")
+                .font(.system(size: 9))
+                .foregroundStyle(palette.fog.opacity(0.55))
+                .padding(.top, 1)
+                .padding(.trailing, 2)
+        }
+        .allowsHitTesting(false)
     }
 }
 
