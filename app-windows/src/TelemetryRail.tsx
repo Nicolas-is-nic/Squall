@@ -64,15 +64,28 @@ export default function TelemetryRail({ sessionId, clientKey }: Props) {
   const cpu = typeof latest?.cpu_pct === "number" ? latest.cpu_pct : null;
   const memUsed = typeof latest?.mem_used_mb === "number" ? latest.mem_used_mb : null;
   const memTotal = typeof latest?.mem_total_mb === "number" ? latest.mem_total_mb : null;
-  const points = samples
-    .filter((item) => typeof item.cpu_pct === "number")
-    .slice(-40)
-    .map((item, index, list) => {
-      const x = list.length <= 1 ? 0 : (index / (list.length - 1)) * 160;
-      const y = 44 - (Math.min(100, Math.max(0, item.cpu_pct ?? 0)) / 100) * 44;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
+  // 同一窗口内按采样点位置生成折线：CPU% 与内存占用% 共用 0-100 量纲，同图双线渲染
+  const recent = samples.slice(-40);
+  const memPercentOf = (item: Sample): number | null => {
+    if (typeof item.mem_used_mb !== "number"
+      || typeof item.mem_total_mb !== "number"
+      || item.mem_total_mb <= 0) return null;
+    return Math.min(100, Math.max(0, (item.mem_used_mb / item.mem_total_mb) * 100));
+  };
+  const toPoints = (value: (item: Sample) => number | null): string =>
+    recent
+      .map((item, index) => {
+        const pct = value(item);
+        if (pct === null) return null;
+        const x = recent.length <= 1 ? 0 : (index / (recent.length - 1)) * 160;
+        const y = 44 - (pct / 100) * 44;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .filter((point): point is string => point !== null)
+      .join(" ");
+  const cpuPoints = toPoints((item) =>
+    typeof item.cpu_pct === "number" ? Math.min(100, Math.max(0, item.cpu_pct)) : null);
+  const memPoints = toPoints(memPercentOf);
 
   return (
     <div className="rail-block">
@@ -80,9 +93,9 @@ export default function TelemetryRail({ sessionId, clientKey }: Props) {
       {error && <div className="rail-error">{error}</div>}
       <div className="rail-metrics">
         <span>CPU</span>
-        <b>{cpu === null ? "--" : `${cpu.toFixed(0)}%`}</b>
+        <b style={{ color: "#f5a623" }}>{cpu === null ? "--" : `${cpu.toFixed(0)}%`}</b>
         <span>MEM</span>
-        <b>
+        <b style={{ color: "#5aa9e6" }}>
           {memUsed === null || memTotal === null
             ? "--"
             : `${Math.round(memUsed)}/${Math.round(memTotal)}M`}
@@ -90,7 +103,8 @@ export default function TelemetryRail({ sessionId, clientKey }: Props) {
       </div>
       <svg className="rail-spark" viewBox="0 0 160 44" preserveAspectRatio="none">
         <line x1="0" y1="44" x2="160" y2="44" stroke="#1f2530" strokeWidth="1" />
-        {points && <polyline points={points} fill="none" stroke="#f5a623" strokeWidth="1.2" />}
+        {cpuPoints && <polyline points={cpuPoints} fill="none" stroke="#f5a623" strokeWidth="1.2" />}
+        {memPoints && <polyline points={memPoints} fill="none" stroke="#5aa9e6" strokeWidth="1.2" />}
       </svg>
       {latest?.err && <div className="rail-error">{latest.err}</div>}
     </div>
