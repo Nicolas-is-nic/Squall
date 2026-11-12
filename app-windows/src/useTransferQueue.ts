@@ -12,7 +12,7 @@ export function useTransferQueue() {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const queueRef = useRef<TransferItem[]>([]);
   /// 完成事件早于 taskId 回填时的缓存
-  const doneCache = useRef<Map<number, { ok: boolean; code?: number; message?: string }>>(new Map());
+  const doneCache = useRef<Map<string, { ok: boolean; code?: number; message?: string }>>(new Map());
   /// 会话完成回调（SftpPanel 注册）：上传完成后刷新远程目录、下载完成后刷新本地目录
   const refreshHooks = useRef<Map<number, (kind: "upload" | "download") => void>>(new Map());
 
@@ -106,9 +106,9 @@ export function useTransferQueue() {
       patchQueue((entries) =>
         entries.map((entry) => (entry.id === item.id ? { ...entry, taskId } : entry)),
       );
-      const cached = doneCache.current.get(taskId);
+      const cached = doneCache.current.get(`${item.sessionId}:${taskId}`);
       if (cached) {
-        doneCache.current.delete(taskId);
+        doneCache.current.delete(`${item.sessionId}:${taskId}`);
         finishTransfer(item.sessionId, taskId, cached.ok, cached.code, cached.message);
       }
     } catch (error) {
@@ -242,7 +242,7 @@ export function useTransferQueue() {
                 const oldest = doneCache.current.keys().next().value;
                 if (oldest !== undefined) doneCache.current.delete(oldest);
               }
-              doneCache.current.set(taskId, {
+              doneCache.current.set(`${sessionId}:${taskId}`, {
                 ok,
                 code: payload.code as number | undefined,
                 message: payload.message as string | undefined,

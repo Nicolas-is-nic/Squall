@@ -21,6 +21,7 @@ const zh: Dict = {
   "ctx.trzszSend": ["trzsz 发送", "Send via trzsz"],
   "ctx.quickCmd": ["快速命令", "Quick commands"],
   "ctx.broadcast": ["广播输入", "Broadcast"],
+  "ctx.cancelXfer": ["取消传输", "Cancel transfer"],
   "xfer.zmodem.start": ["zmodem 传输开始", "zmodem transfer started"],
   "xfer.zmodem.done": ["zmodem 传输完成", "zmodem transfer done"],
   "xfer.zmodem.failed": ["zmodem 传输失败", "zmodem transfer failed"],

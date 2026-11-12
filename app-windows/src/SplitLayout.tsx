@@ -136,6 +136,8 @@ export default function SplitLayout({ node, paneKey, renderPane, onRatio }: Prop
             style={{ position: "absolute", left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
             onPointerDown={(event) => {
               event.preventDefault();
+              // 捕获指针：宿主外松手也能收到 pointerup，避免拖动态滞留
+              event.currentTarget.setPointerCapture(event.pointerId);
               setDrag({ path: divider.path, axis: divider.axis, base: divider.base, delta: 0 });
             }}
           />

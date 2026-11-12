@@ -112,7 +112,43 @@ export default function App() {
   const editSeq = useRef(0);
 
   /// 标签拖动排序与右键重命名
-  const dragTabId = useRef<string | null>(null);
+
+  /// 标签拖动会话（pointer 自实现；dragStartRef 记录起点）
+  const tabDragRef = useRef<{ startX: number; startY: number; id: string; active: boolean } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    function tabAt(x: number, y: number): string | null {
+      const el = document.elementFromPoint(x, y);
+      return (el?.closest(".tab") as HTMLElement | null)?.dataset.tabId ?? null;
+    }
+    function onMove(event: PointerEvent) {
+      const drag = tabDragRef.current;
+      if (!drag) return;
+      if (!drag.active && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) {
+        return;
+      }
+      drag.active = true;
+      const target = tabAt(event.clientX, event.clientY);
+      setDragOverId(target && target !== drag.id ? target : null);
+    }
+    function onUp(event: PointerEvent) {
+      const drag = tabDragRef.current;
+      tabDragRef.current = null;
+      setDragOverId(null);
+      if (!drag?.active) return;
+      const target = tabAt(event.clientX, event.clientY);
+      if (target && target !== drag.id) reorderTabs(drag.id, target);
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; id: string } | null>(null);
@@ -513,14 +549,15 @@ export default function App() {
     }
   }
 
-  const PRESET_LABELS: { key: SplitPresetKey; label: string }[] = [
-    { key: "single", label: "单窗格" },
-    { key: "twoColumns", label: "左右分" },
-    { key: "twoRows", label: "上下分" },
-    { key: "threeColumns", label: "三列" },
-    { key: "threeRows", label: "三行" },
-    { key: "twoTopOneBottom", label: "上二下一" },
-    { key: "oneTopTwoBottom", label: "上一下二" },
+  const PRESET_LABELS: SplitPresetKey[] = [
+    "single",
+    "twoColumns",
+    "twoRows",
+    "threeColumns",
+    "threeRows",
+    "twoTopOneBottom",
+    "oneTopTwoBottom",
+
   ];
 
   function presetCount(preset: SplitPresetKey): number {
@@ -725,7 +762,7 @@ export default function App() {
     <div className="app">
       <div className="titlebar">
         <span className="brand">Squall</span>
-        <span className="sub">疾风终端</span>
+        <span className="sub">{t("app.brand")}</span>
         <span className="spacer" />
       </div>
 
@@ -753,36 +790,22 @@ export default function App() {
                   className={`tab ${tab.id === activeId ? "active" : ""} ${
                     tab.id === dragOverId ? "drag-over" : ""
                   }`}
-                  draggable={renamingId !== tab.id}
+                  onPointerDown={(event) => {
+                    // 标签拖动排序（pointer 自实现：原生拖放开启后 HTML5 dragstart 被拦截）
+                    if (event.button !== 0 || renamingId === tab.id) return;
+                    tabDragRef.current = {
+                      startX: event.clientX,
+                      startY: event.clientY,
+                      id: tab.id,
+                      active: false,
+                    };
+                  }}
+                  data-tab-id={tab.id}
                   onClick={() => setActiveId(tab.id)}
                   onContextMenu={(event) => {
                     // 标签右键：重命名 / 关闭
                     event.preventDefault();
                     setTabMenu({ x: event.clientX, y: event.clientY, id: tab.id });
-                  }}
-                  onDragStart={(event) => {
-                    dragTabId.current = tab.id;
-                    event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData("text/plain", tab.id);
-                  }}
-                  onDragOver={(event) => {
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = "move";
-                    if (dragTabId.current && dragTabId.current !== tab.id) {
-                      setDragOverId(tab.id);
-                    }
-                  }}
-                  onDragLeave={() => setDragOverId((prev) => (prev === tab.id ? null : prev))}
-                  onDrop={(event) => {
-                    event.preventDefault();
-                    const source = dragTabId.current;
-                    setDragOverId(null);
-                    dragTabId.current = null;
-                    if (source && source !== tab.id) reorderTabs(source, tab.id);
-                  }}
-                  onDragEnd={() => {
-                    dragTabId.current = null;
-                    setDragOverId(null);
                   }}
                 >
                   <span className={`tab-dot ${dotClass(tab.status)}`} />
@@ -870,13 +893,13 @@ export default function App() {
               <div className="split-menu">
                 {PRESET_LABELS.map((preset) => (
                   <button
-                    key={preset.key}
+                    key={preset}
                     onClick={() => {
-                      applySplitPreset(activeTab.id, preset.key);
+                      applySplitPreset(activeTab.id, preset);
                       setSplitMenu(false);
                     }}
                   >
-                    {preset.label}
+                    {t(`split.`)}
                   </button>
                 ))}
               </div>
@@ -918,7 +941,7 @@ export default function App() {
                               >
                                 {t("guide.local")}
                               </button>
-                              <button onClick={() => openManagerForPane(tab.id, index)}>连接主机</button>
+                              <button onClick={() => openManagerForPane(tab.id, index)}>{t("guide.connect")}</button>
                               {tab.panes.length > 1 && (
                                 <button
                                   className="danger-text"

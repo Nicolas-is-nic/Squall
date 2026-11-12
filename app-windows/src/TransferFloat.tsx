@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useT } from "./L10n";
 
 /// 传输条目状态
 export type TransferState = "queued" | "running" | "done" | "failed" | "paused" | "cancelled";
@@ -59,7 +60,10 @@ type FloatProps = {
 /// 传输浮窗（窗口级，对齐 macOS TransferFloatView）：切 tab / 回终端仍常驻
 export default function TransferFloat({ items, history, onClearHistory, onPause, onResume, onCancel }: FloatProps) {
   const [expanded, setExpanded] = useState(false);
-  const active = items.find((item) => item.state === "running" || item.state === "paused");
+  const t = useT();
+  // 先展示进行中的任务；全部暂停时才展示首个暂停项
+  const active =
+    items.find((item) => item.state === "running") ?? items.find((item) => item.state === "paused");
   const queued = items.filter((item) => item.state === "queued").length;
   if (!active && !expanded && queued === 0) return null;
   return (
@@ -67,22 +71,22 @@ export default function TransferFloat({ items, history, onClearHistory, onPause,
       {expanded && (
         <div className="transfer-history">
           <div className="transfer-history-head">
-            <span>传输历史</span>
+            <span>{t("transfer.history")}</span>
             <span>
               {onClearHistory && history.length > 0 && (
                 <button className="transfer-clear" onClick={onClearHistory}>
-                  清空
+                  {t("transfer.clear")}
                 </button>
               )}
-              <button onClick={() => setExpanded(false)}>收起</button>
+              <button onClick={() => setExpanded(false)}></button>
             </span>
           </div>
-          {history.length === 0 && <div className="sftp-hint">暂无记录</div>}
+          {history.length === 0 && <div className="sftp-hint">{t("transfer.empty")}</div>}
           {history.slice(0, 20).map((entry, index) => (
             <div className="transfer-history-row" key={`${entry.at}-${index}`}>
               <span>{entry.kind === "upload" ? "↑" : "↓"}</span>
               <span className="transfer-history-name">{entry.name}</span>
-              <span className={entry.ok ? "ok" : "err"}>{entry.ok ? "完成" : entry.message || "失败"}</span>
+              <span className={entry.ok ? "ok" : "err"}>{entry.ok ? t("transfer.done") : entry.message || t("xfer.zmodem.failed")}</span>
             </div>
           ))}
         </div>
@@ -99,7 +103,7 @@ export default function TransferFloat({ items, history, onClearHistory, onPause,
           </div>
           <div className="transfer-card-foot">
             <button onClick={() => (active.state === "paused" ? onResume(active) : onPause(active))}>
-              {active.state === "paused" ? "续传" : "暂停"}
+              {active.state === "paused" ? t("transfer.resume") : t("transfer.pause")}
             </button>
             <button className="danger-text" onClick={() => onCancel(active)}>
               取消
@@ -109,7 +113,7 @@ export default function TransferFloat({ items, history, onClearHistory, onPause,
               {active.speed > 0 ? ` · ${formatSize(active.speed)}/s` : ""}
             </span>
             <button className="transfer-expand" onClick={() => setExpanded((value) => !value)}>
-              {expanded ? "收起" : "历史"}
+              {expanded ? "-" : t("transfer.history")}
             </button>
           </div>
         </div>

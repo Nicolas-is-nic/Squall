@@ -336,28 +336,28 @@ export default function TerminalPane({
             setAuthPrompt({ ...prompt, session_id: sessionId });
             setAuthAnswers(new Array(prompt.prompts?.length ?? 0).fill(""));
           } else if (envelope.type === "zmodem_start") {
-            onToastRef.current("info", "zmodem 传输开始");
+            onToastRef.current("info", t("xfer.zmodem.start"));
           } else if (envelope.type === "zmodem_end") {
             if (payload.ok === true) {
               const file = typeof payload.file === "string" ? payload.file : "";
-              onToastRef.current("ok", file ? `已保存 ${file}` : "zmodem 传输完成");
+              onToastRef.current("ok", file ? `${t("xfer.saved")} ${file}` : t("xfer.zmodem.done"));
             } else {
               const text =
                 typeof payload.message === "string" && payload.message
                   ? payload.message
-                  : "zmodem 传输失败";
+                  : t("xfer.zmodem.failed");
               onToastRef.current("err", text);
             }
           } else if (envelope.type === "trzsz_start") {
-            onToastRef.current("info", "trzsz 传输开始");
+            onToastRef.current("info", t("xfer.trzsz.start"));
           } else if (envelope.type === "trzsz_end") {
             if (payload.ok === true) {
-              onToastRef.current("ok", "trzsz 传输完成");
+              onToastRef.current("ok", t("xfer.trzsz.done"));
             } else {
               const text =
                 typeof payload.message === "string" && payload.message
                   ? payload.message
-                  : "trzsz 传输失败";
+                  : t("xfer.trzsz.failed");
               onToastRef.current("err", text);
             }
           }
@@ -396,6 +396,18 @@ export default function TerminalPane({
   }, []);
 
 
+
+  // 字号热应用（快捷键与设置抽屉即时生效，对齐 macOS updateNSView）
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.fontSize = fontSize;
+    try {
+      fitRef.current?.fit();
+    } catch {
+      // 忽略未布局
+    }
+  }, [fontSize]);
   // 主题热切换：UI 与终端配色同时换（勿需重建终端）
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = terminalThemeFor(theme);
@@ -442,7 +454,7 @@ export default function TerminalPane({
     if (!picked || picked.length === 0) return;
     const paths = Array.isArray(picked) ? picked : [picked];
     await invoke(zmodem ? "zmodem_send" : "trzsz_send", { sessionId: id, paths }).catch((error) => {
-      onToastRef.current("err", `发送失败：${String(error)}`);
+      onToastRef.current("err", `${t("xfer.sendFailed")}: ${String(error)}`);
     });
   }
   return (
@@ -533,6 +545,17 @@ export default function TerminalPane({
               }}
             >
               {t("ctx.broadcast")}
+            </button>
+            <button
+              onClick={() => {
+                setCtxMenu(null);
+                const id = sessionRef.current;
+                if (id === null) return;
+                void invoke("xfer_cancel", { sessionId: id, zmodem: true }).catch(() => {});
+                void invoke("xfer_cancel", { sessionId: id, zmodem: false }).catch(() => {});
+              }}
+            >
+              {t("ctx.cancelXfer")}
             </button>
           </div>
         </>

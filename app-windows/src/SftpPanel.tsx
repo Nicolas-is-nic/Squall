@@ -110,6 +110,34 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 分屏换焦后 sessionId 变化：清旧会话的等待者与缓存，按新会话重载远端
+  // （task_id 仅会话内唯一，旧缓存跨会话会脏命中）
+  useEffect(() => {
+    listWaiters.current.clear();
+    earlyDone.current.clear();
+    doneCache.current.clear();
+    let disposed = false;
+    void (async () => {
+      try {
+        const out = await remoteCall({ op: "realpath", path: "." });
+        if (disposed) return;
+        const home = typeof out.path === "string" ? out.path : "/";
+        setRemotePath(home);
+        await refreshRemote(home);
+      } catch (error) {
+        if (!disposed) {
+          setRemoteError(String(error));
+          setRemotePath("/");
+          await refreshRemote("/").catch(() => {});
+        }
+      }
+    })();
+    return () => {
+      disposed = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
+
   // 切到 SFTP 面板时按设置自动刷新
   useEffect(() => {
     if (!visible || !settings.sftpAutoRefresh) return;
