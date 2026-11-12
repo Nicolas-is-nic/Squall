@@ -24,10 +24,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: 安装 Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -58,7 +58,7 @@ jobs:
         run: npm run tauri build -- --target aarch64-pc-windows-msvc --bundles nsis
 
       - name: 上传安装包
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: squall-windows-arm64
           path: app-windows/src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/*.exe
@@ -71,10 +71,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: 安装 Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -105,7 +105,7 @@ jobs:
         run: npm run tauri build -- --target x86_64-pc-windows-msvc --bundles nsis
 
       - name: 上传安装包
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: squall-windows-x64
           path: app-windows/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
