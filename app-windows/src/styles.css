@@ -560,9 +560,10 @@ button.danger {
   color: #ff6b6b;
 }
 
-/* 传输浮窗：固定在面板右下角 */
+/* 传输浮窗：挂窗口级（App 根下），fixed 定位跨 tab 常驻 */
 .transfer-float {
-  position: absolute;
+  position: fixed;
+  z-index: 160;
   right: 14px;
   bottom: 14px;
   display: flex;
@@ -2007,4 +2008,9 @@ mark {
 
 .settings-row-top {
   align-items: start;
+}
+
+.toast.info {
+  border-color: #5c8dff;
+  color: #8ab4ff;
 }

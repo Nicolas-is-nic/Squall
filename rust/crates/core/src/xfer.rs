@@ -11,6 +11,7 @@
 use crate::error::codes;
 use crate::error::ScError;
 use crate::session::Session;
+use std::sync::Arc;
 use std::sync::mpsc;
 
 /// 嗅探窗口上限（触发串极短，超窗未命中即回放）
@@ -304,16 +305,56 @@ fn finish_trzsz(session: &Session, ok: bool, message: &str, _dir: &str) {
 
 /// 本地发起 zmodem 发送（sc_zmodem_send 后端）：spawn 驱动线程逐块推文件
 pub(crate) fn zmodem_send(session: &'static Session, paths: &[String]) -> Result<(), ScError> {
-    {
-        let state = session.xfer.lock().unwrap();
-        if !matches!(state.mode, XferMode::Idle) {
-            return Err(ScError::new(codes::INVALID_ARG, "已有传输在进行"));
-        }
+    let tx = arm_send_channel(session, true)?;
+    let files = read_files(paths);
+    if files.is_empty() {
+        send_abort(session);
+        finish_zmodem(session, false, "无可发送文件", "");
+        return Ok(());
     }
-    let (tx, rx) = mpsc::channel::<DriverMsg>();
-    session.xfer.lock().unwrap().mode = XferMode::ZmodemSend { rx };
+    emit_zmodem_start(session, &files);
+    std::thread::Builder::new()
+        .name("squall-zm-send".into())
+        .spawn(move || zmodem_send_drive(session, files, tx))
+        .map_err(spawn_err)?;
+    Ok(())
+}
 
-    let files: Vec<(String, Vec<u8>)> = paths
+/// Arc 共享版（Tauri 等宿主直接调用）：驱动线程持有 Arc 保活，行为与 FFI 版一致
+pub fn zmodem_send_shared(session: Arc<Session>, paths: Vec<String>) -> Result<(), ScError> {
+    let tx = arm_send_channel(&session, true)?;
+    let files = read_files(&paths);
+    if files.is_empty() {
+        send_abort(&session);
+        finish_zmodem(&session, false, "无可发送文件", "");
+        return Ok(());
+    }
+    emit_zmodem_start(&session, &files);
+    std::thread::Builder::new()
+        .name("squall-zm-send".into())
+        .spawn(move || zmodem_send_drive(&session, files, tx))
+        .map_err(spawn_err)?;
+    Ok(())
+}
+
+/// 发送前置：Idle 检查 + 驱动通道挂载（zmodem=true 挂 ZmodemSend，否则 TrzszSend）
+fn arm_send_channel(session: &Session, zmodem: bool) -> Result<mpsc::Sender<DriverMsg>, ScError> {
+    let (tx, rx) = mpsc::channel::<DriverMsg>();
+    let mut state = session.xfer.lock().unwrap();
+    if !matches!(state.mode, XferMode::Idle) {
+        return Err(ScError::new(codes::INVALID_ARG, "已有传输在进行"));
+    }
+    state.mode = if zmodem {
+        XferMode::ZmodemSend { rx }
+    } else {
+        XferMode::TrzszSend { rx }
+    };
+    Ok(tx)
+}
+
+/// 读取待发文件（读不到的路径跳过，返回（文件名，内容））
+fn read_files(paths: &[String]) -> Vec<(String, Vec<u8>)> {
+    paths
         .iter()
         .filter_map(|p| {
             std::fs::read(p).ok().map(|data| {
@@ -321,96 +362,120 @@ pub(crate) fn zmodem_send(session: &'static Session, paths: &[String]) -> Result
                 (name, data)
             })
         })
-        .collect();
-    if files.is_empty() {
-        send_abort(session);
-        finish_zmodem(session, false, "无可发送文件", "");
-        return Ok(());
-    }
+        .collect()
+}
+
+fn emit_zmodem_start(session: &Session, files: &[(String, Vec<u8>)]) {
     session.emit_event("zmodem_start", &serde_json::json!({
         "direction": "send", "files": files.iter().map(|(n, d)| serde_json::json!({
             "name": n, "size": d.len(),
         })).collect::<Vec<_>>(),
     }));
+}
 
-    std::thread::Builder::new()
-        .name("squall-zm-send".into())
-        .spawn(move || {
-            let mut sender = squall_zmodem::Sender::new(true);
-            let mut pending: Vec<(String, Vec<u8>)> = files;
-            pending.reverse();
-            let mut sending: Option<(String, Vec<u8>)> = None;
-            if let Some((name, data)) = pending.pop() {
-                let _ = sender.start_file(&name, data.len() as u64, 0);
-                sending = Some((name, data));
-            } else {
-                let _ = sender.finish_session();
+fn spawn_err(e: std::io::Error) -> ScError {
+    ScError::new(codes::LOCAL_IO, format!("发送线程启动失败: {e}"))
+}
+
+/// zmodem 发送驱动线程体（借用 Session；由 'static 引用或 Arc 保活）
+fn zmodem_send_drive(session: &Session, files: Vec<(String, Vec<u8>)>, tx: mpsc::Sender<DriverMsg>) {
+    let mut sender = squall_zmodem::Sender::new(true);
+    let mut pending: Vec<(String, Vec<u8>)> = files;
+    pending.reverse();
+    let mut sending: Option<(String, Vec<u8>)> = None;
+    if let Some((name, data)) = pending.pop() {
+        let _ = sender.start_file(&name, data.len() as u64, 0);
+        sending = Some((name, data));
+    } else {
+        let _ = sender.finish_session();
+    }
+    let mut ok = false;
+    let mut msg = String::new();
+    for _ in 0..2_000_000 {
+        let out = sender.drain_outgoing();
+        if !out.is_empty() && session.write(&out).is_err() {
+            msg = "会话写入失败".into();
+            break;
+        }
+        let incoming = session.bridge_take();
+        if !incoming.is_empty() && let Err(e) = sender.feed_incoming(&incoming) {
+            msg = format!("{e}");
+            break;
+        }
+        if let Some((offset, len)) = sender.poll_file()
+            && let Some((_, data)) = &sending
+        {
+            let start = offset as usize;
+            let end = (start + len).min(data.len());
+            if end > start && sender.feed_file(&data[start..end]).is_err() {
+                msg = "文件数据喂入失败".into();
+                break;
             }
-            let mut ok = false;
-            let mut msg = String::new();
-            for _ in 0..2_000_000 {
-                let out = sender.drain_outgoing();
-                if !out.is_empty() && session.write(&out).is_err() {
-                    msg = "会话写入失败".into();
-                    break;
-                }
-                let incoming = session.bridge_take();
-                if !incoming.is_empty() && let Err(e) = sender.feed_incoming(&incoming) {
-                    msg = format!("{e}");
-                    break;
-                }
-                if let Some((offset, len)) = sender.poll_file()
-                    && let Some((_, data)) = &sending
-                {
-                    let start = offset as usize;
-                    let end = (start + len).min(data.len());
-                    if end > start && sender.feed_file(&data[start..end]).is_err() {
-                        msg = "文件数据喂入失败".into();
-                        break;
+        }
+        while let Some(ev) = sender.poll_event() {
+            use squall_zmodem::transmission::SenderEvent::*;
+            match ev {
+                FileComplete => {
+                    sending = None;
+                    if let Some((name, data)) = pending.pop() {
+                        let _ = sender.start_file(&name, data.len() as u64, 0);
+                        sending = Some((name, data));
+                    } else {
+                        let _ = sender.finish_session();
                     }
                 }
-                while let Some(ev) = sender.poll_event() {
-                    use squall_zmodem::transmission::SenderEvent::*;
-                    match ev {
-                        FileComplete => {
-                            sending = None;
-                            if let Some((name, data)) = pending.pop() {
-                                let _ = sender.start_file(&name, data.len() as u64, 0);
-                                sending = Some((name, data));
-                            } else {
-                                let _ = sender.finish_session();
-                            }
-                        }
-                        SessionComplete => {
-                            ok = true;
-                        }
-                    }
-                }
-                if ok {
-                    break;
-                }
-                if incoming.is_empty() && out.is_empty() {
-                    std::thread::sleep(std::time::Duration::from_millis(2));
+                SessionComplete => {
+                    ok = true;
                 }
             }
-            let _ = tx.send(DriverMsg::Done(ok, msg));
-        })
-        .map_err(|e| ScError::new(codes::LOCAL_IO, format!("发送线程启动失败: {e}")))?;
-    Ok(())
+        }
+        if ok {
+            break;
+        }
+        if incoming.is_empty() && out.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    let _ = tx.send(DriverMsg::Done(ok, msg));
 }
 
 /// 本地发起 trzsz 发送（sc_trzsz_send 后端）
 pub(crate) fn trzsz_send(session: &'static Session, paths: &[String]) -> Result<(), ScError> {
-    {
-        let state = session.xfer.lock().unwrap();
-        if !matches!(state.mode, XferMode::Idle) {
-            return Err(ScError::new(codes::INVALID_ARG, "已有传输在进行"));
-        }
+    let tx = arm_send_channel(session, false)?;
+    let items = read_trzsz_items(paths);
+    if items.is_empty() {
+        trzsz_abort(session);
+        finish_trzsz(session, false, "无可发送文件", "");
+        return Ok(());
     }
-    let (tx, rx) = mpsc::channel::<DriverMsg>();
-    session.xfer.lock().unwrap().mode = XferMode::TrzszSend { rx };
+    emit_trzsz_start(session, items.len());
+    std::thread::Builder::new()
+        .name("squall-tz-send".into())
+        .spawn(move || trzsz_send_drive(session, items, tx))
+        .map_err(spawn_err)?;
+    Ok(())
+}
 
-    let items: Vec<squall_trzsz::TrzszSendItem> = paths
+/// Arc 共享版（Tauri 等宿主直接调用）：驱动线程持有 Arc 保活，行为与 FFI 版一致
+pub fn trzsz_send_shared(session: Arc<Session>, paths: Vec<String>) -> Result<(), ScError> {
+    let tx = arm_send_channel(&session, false)?;
+    let items = read_trzsz_items(&paths);
+    if items.is_empty() {
+        trzsz_abort(&session);
+        finish_trzsz(&session, false, "无可发送文件", "");
+        return Ok(());
+    }
+    emit_trzsz_start(&session, items.len());
+    std::thread::Builder::new()
+        .name("squall-tz-send".into())
+        .spawn(move || trzsz_send_drive(&session, items, tx))
+        .map_err(spawn_err)?;
+    Ok(())
+}
+
+/// 读取 trzsz 待发条目（读不到的路径跳过）
+fn read_trzsz_items(paths: &[String]) -> Vec<squall_trzsz::TrzszSendItem> {
+    paths
         .iter()
         .filter_map(|p| {
             std::fs::read(p).ok().map(|data| squall_trzsz::TrzszSendItem {
@@ -420,45 +485,45 @@ pub(crate) fn trzsz_send(session: &'static Session, paths: &[String]) -> Result<
                 data,
             })
         })
-        .collect();
-    session.emit_event("trzsz_start", &serde_json::json!({
-        "direction": "send", "count": items.len(),
-    }));
+        .collect()
+}
 
-    std::thread::Builder::new()
-        .name("squall-tz-send".into())
-        .spawn(move || {
-            let mut tz = squall_trzsz::TrzszSender::new(items, Default::default());
-            tz.start();
-            let mut ok = false;
-            let mut msg = String::new();
-            for _ in 0..2_000_000 {
-                let out = tz.drain_outgoing();
-                if !out.is_empty() && session.write(&out).is_err() {
-                    msg = "会话写入失败".into();
-                    break;
-                }
-                let incoming = session.bridge_take();
-                if !incoming.is_empty() && let Err(e) = tz.feed_incoming(&incoming) {
-                    msg = format!("{e}");
-                    break;
-                }
-                if tz.is_done() {
-                    ok = true;
-                    break;
-                }
-                if incoming.is_empty() && out.is_empty() {
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-            }
-            let _ = tx.send(DriverMsg::Done(ok, msg));
-        })
-        .map_err(|e| ScError::new(codes::LOCAL_IO, format!("发送线程启动失败: {e}")))?;
-    Ok(())
+fn emit_trzsz_start(session: &Session, count: usize) {
+    session.emit_event("trzsz_start", &serde_json::json!({
+        "direction": "send", "count": count,
+    }));
+}
+
+/// trzsz 发送驱动线程体（借用 Session；由 'static 引用或 Arc 保活）
+fn trzsz_send_drive(session: &Session, items: Vec<squall_trzsz::TrzszSendItem>, tx: mpsc::Sender<DriverMsg>) {
+    let mut tz = squall_trzsz::TrzszSender::new(items, Default::default());
+    tz.start();
+    let mut ok = false;
+    let mut msg = String::new();
+    for _ in 0..2_000_000 {
+        let out = tz.drain_outgoing();
+        if !out.is_empty() && session.write(&out).is_err() {
+            msg = "会话写入失败".into();
+            break;
+        }
+        let incoming = session.bridge_take();
+        if !incoming.is_empty() && let Err(e) = tz.feed_incoming(&incoming) {
+            msg = format!("{e}");
+            break;
+        }
+        if tz.is_done() {
+            ok = true;
+            break;
+        }
+        if incoming.is_empty() && out.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    let _ = tx.send(DriverMsg::Done(ok, msg));
 }
 
 /// 会话级取消（sc_zmodem_cancel / sc_trzsz_cancel 共用入口）
-pub(crate) fn cancel(session: &Session, _kind: &str) -> Result<(), ScError> {
+pub fn cancel(session: &Session, _kind: &str) -> Result<(), ScError> {
     let mut state = session.xfer.lock().unwrap();
     match &mut state.mode {
         XferMode::Idle => Ok(()),

@@ -7,6 +7,8 @@ import SettingsDrawer from "./SettingsDrawer";
 import { ExportDialog, ImportDialog } from "./BookmarkTransfer";
 import SftpPanel from "./SftpPanel";
 import TerminalPane from "./TerminalPane";
+import TransferFloat from "./TransferFloat";
+import { useTransferQueue } from "./useTransferQueue";
 import type { AppSettings, Bookmark, Tab } from "./types";
 import "./styles.css";
 
@@ -88,8 +90,10 @@ export default function App() {
   const [managerStartNew, setManagerStartNew] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  /// 窗口级传输队列：SFTP 各 tab 派发任务，浮窗跨 tab 常驻
+  const transfers = useTransferQueue();
   const localSeq = useRef(0);
-  const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [toast, setToast] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   /// 编辑装载序号：防止快速切换主机时旧密码回填到新表单
   const editSeq = useRef(0);
@@ -166,7 +170,7 @@ export default function App() {
   }
 
   /// 轻提示：3 秒自动消失
-  function showToast(kind: "ok" | "err", text: string) {
+  function showToast(kind: "ok" | "err" | "info", text: string) {
     setToast({ kind, text });
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 3000);
@@ -545,6 +549,7 @@ export default function App() {
                       clientKey={tab.clientKey}
                       onStatus={setStatus}
                       onSession={setSession}
+                      onToast={showToast}
                     />
                   </div>
                 </div>
@@ -594,6 +599,7 @@ export default function App() {
                     clientKey={tab.clientKey}
                     visible={tab.id === activeId && tab.view === "sftp"}
                     settings={settings}
+                    transfers={transfers}
                     onToast={showToast}
                   />
                 </div>
@@ -712,6 +718,15 @@ export default function App() {
           onToast={showToast}
         />
       )}
+
+      <TransferFloat
+        items={transfers.items}
+        history={transfers.history}
+        onClearHistory={transfers.clearHistory}
+        onPause={(item) => void transfers.pauseTransfer(item)}
+        onResume={(item) => void transfers.resumeTransfer(item)}
+        onCancel={(item) => void transfers.cancelTransfer(item)}
+      />
 
       {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}
       {tabMenu && (

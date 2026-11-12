@@ -1,28 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useRef, useState } from "react";
+import TransferFloat, { formatSize } from "./TransferFloat";
+import type { TransferQueueApi } from "./useTransferQueue";
 import type { AppSettings, LocalEntry } from "./types";
 
 type Entry = LocalEntry;
 
 type PaneSide = "local" | "remote";
 
-type TransferState = "queued" | "running" | "done" | "failed" | "paused" | "cancelled";
-
-type TransferItem = {
-  id: string;
-  taskId?: number;
-  kind: "upload" | "download";
-  name: string;
-  localPath: string;
-  remotePath: string;
-  total: number;
-  offset: number;
-  transferred: number;
-  speed: number;
-  state: TransferState;
-  message: string;
-};
 
 type ConflictDecision =
   | { type: "merge" }
@@ -39,14 +25,6 @@ type ConflictRequest = {
   resolve: (decision: ConflictDecision) => void;
 };
 
-type HistoryEntry = {
-  kind: "upload" | "download";
-  name: string;
-  size: number;
-  ok: boolean;
-  message: string;
-  at: number;
-};
 
 type RenameTarget = { side: PaneSide; entry: Entry; name: string };
 type PermTarget = { entry: Entry };
@@ -56,14 +34,14 @@ type Props = {
   clientKey: string;
   visible: boolean;
   settings: AppSettings;
+  transfers: TransferQueueApi;
   onToast: (kind: "ok" | "err", text: string) => void;
 };
 
-const HISTORY_KEY = "squall.transferHistory";
 const DRAG_TYPE = "application/x-squall-entry";
 
 /// SFTP 双栏面板（对齐 macOS SftpPanelView）：左本地右远程，导航/表头/右键/拖拽/冲突/传输浮窗
-export default function SftpPanel({ sessionId, clientKey, visible, settings, onToast }: Props) {
+export default function SftpPanel({ sessionId, clientKey, visible, settings, transfers, onToast }: Props) {
   const [remotePath, setRemotePath] = useState("");
   const [remoteEntries, setRemoteEntries] = useState<Entry[]>([]);
   const [remoteLoading, setRemoteLoading] = useState(false);
@@ -74,10 +52,7 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, onT
   const [showHiddenLocal, setShowHiddenLocal] = useState(settings.sftpShowHidden);
   const [showHiddenRemote, setShowHiddenRemote] = useState(settings.sftpShowHidden);
   const [selection, setSelection] = useState<{ side: PaneSide; name: string } | null>(null);
-  const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [conflict, setConflict] = useState<ConflictRequest | null>(null);
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [floatExpanded, setFloatExpanded] = useState(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [newFolderSide, setNewFolderSide] = useState<PaneSide | null>(null);
   const [permTarget, setPermTarget] = useState<PermTarget | null>(null);
@@ -90,7 +65,6 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, onT
 
   const remoteBackRef = useRef<string[]>([]);
   const localBackRef = useRef<string[]>([]);
-  const queueRef = useRef<TransferItem[]>([]);
   const listWaiters = useRef<Map<number, { resolve: (e: Entry[]) => void; reject: (e: unknown) => void }>>(
     new Map(),
   );
@@ -101,14 +75,6 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, onT
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
-  function setQueue(next: TransferItem[]) {
-    queueRef.current = next;
-    setTransfers(next);
-  }
-
-  function patchQueue(fn: (items: TransferItem[]) => TransferItem[]) {
-    setQueue(fn(queueRef.current));
-  }
 
   // MARK: 初始装载
 
@@ -167,22 +133,7 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, onT
             payload?: Record<string, unknown>;
           };
           const payload = envelope.payload ?? {};
-          if (envelope.type === "sftp_task_progress") {
-            const taskId = payload.task_id as number | undefined;
-            if (typeof taskId !== "number") return;
-            patchQueue((items) =>
-              items.map((item) =>
-                item.taskId === taskId
-                  ? {
-                      ...item,
-                      transferred: (payload.transferred as number) ?? item.transferred,
-                      total: Math.max(item.total, (payload.total as number) ?? 0),
-                      speed: (payload.speed_bps as number) ?? item.speed,
-                    }
-                  : item,
-              ),
-            );
-          } else if (envelope.type === "sftp_task_done") {
+          if (envelope.type === "sftp_task_done") {
             const taskId = payload.task_id as number | undefined;
             if (typeof taskId !== "number") return;
             const ok = payload.ok === true;
@@ -202,19 +153,14 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, onT
                 message: payload.message as string | undefined,
               });
             } else {
-              const known = queueRef.current.some((item) => item.taskId === taskId);
+              // 队列结算在窗口级 useTransferQueue；此处仅缓存列表任务早到的失败事件
               const code = payload.code as number | undefined;
               const message = payload.message as string | undefined;
-              if (known) {
-                finishTransfer(taskId, ok, code, message);
-              } else {
-                // 缓存早到的完成事件；上限清理防取消任务无限堆积
-                if (doneCache.current.size > 128) {
-                  const oldest = doneCache.current.keys().next().value;
-                  if (oldest !== undefined) doneCache.current.delete(oldest);
-                }
-                doneCache.current.set(taskId, { ok, code, message });
+              if (doneCache.current.size > 128) {
+                const oldest = doneCache.current.keys().next().value;
+                if (oldest !== undefined) doneCache.current.delete(oldest);
               }
+              doneCache.current.set(taskId, { ok, code, message });
             }
           }
         } catch {
@@ -232,15 +178,6 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, onT
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientKey]);
 
-  // 历史持久化
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(HISTORY_KEY);
-      if (raw) setHistory(JSON.parse(raw) as HistoryEntry[]);
-    } catch {
-      // 忽略损坏的历史
-    }
-  }, []);
 
   // MARK: 远程调用与列目录
 
@@ -354,154 +291,6 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, onT
     await refreshLocal(localPath);
   }
 
-  // MARK: 传输队列
-
-  function historyPush(item: TransferItem, ok: boolean, message: string) {
-    const entry: HistoryEntry = {
-      kind: item.kind,
-      name: item.name,
-      size: item.total,
-      ok,
-      message,
-      at: Math.floor(Date.now() / 1000),
-    };
-    setHistory((prev) => {
-      const next = [entry, ...prev].slice(0, 200);
-      try {
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
-      } catch {
-        // 忽略存储失败
-      }
-      return next;
-    });
-  }
-
-  function enqueue(
-    kind: "upload" | "download",
-    localPathValue: string,
-    remotePathValue: string,
-    total: number,
-    offset: number,
-  ) {
-    const item: TransferItem = {
-      id: crypto.randomUUID(),
-      kind,
-      name: kind === "upload" ? baseName(localPathValue) : baseName(remotePathValue),
-      localPath: localPathValue,
-      remotePath: remotePathValue,
-      total,
-      offset,
-      transferred: offset,
-      speed: 0,
-      state: "queued",
-      message: "",
-    };
-    setQueue([...queueRef.current, item]);
-    void pump();
-  }
-
-  async function pump() {
-    if (queueRef.current.some((item) => item.state === "running")) return;
-    const item = queueRef.current.find((entry) => entry.state === "queued");
-    if (!item) return;
-    patchQueue((items) =>
-      items.map((entry) => (entry.id === item.id ? { ...entry, state: "running" } : entry)),
-    );
-    try {
-      const taskId = await invoke<number>("sftp_task_new", {
-        sessionId,
-        taskJson: JSON.stringify({
-          kind: item.kind,
-          local: item.localPath,
-          remote: item.remotePath,
-          offset: item.offset,
-        }),
-      });
-      // 任务受理期间用户已暂停/取消：立即撤销刚创建的任务
-      const current = queueRef.current.find((entry) => entry.id === item.id);
-      if (!current || current.state !== "running") {
-        await invoke("transfer_cancel", { sessionId, taskId }).catch(() => {});
-        return;
-      }
-      patchQueue((items) =>
-        items.map((entry) => (entry.id === item.id ? { ...entry, taskId } : entry)),
-      );
-      const cached = doneCache.current.get(taskId);
-      if (cached) {
-        doneCache.current.delete(taskId);
-        finishTransfer(taskId, cached.ok, cached.code, cached.message);
-      }
-    } catch (error) {
-      patchQueue((items) => items.filter((entry) => entry.id !== item.id));
-      onToast("err", `传输失败：${String(error)}`);
-      void pump();
-    }
-  }
-
-  function finishTransfer(taskId: number, ok: boolean, code?: number, message?: string) {
-    const item = queueRef.current.find((entry) => entry.taskId === taskId);
-    if (!item) return;
-    if (ok) {
-      patchQueue((items) =>
-        items.filter((entry) => entry.id !== item.id),
-      );
-      historyPush(item, true, "");
-      if (item.kind === "upload" && remotePath) void refreshRemote(remotePath);
-      if (item.kind === "download" && localPath) void refreshLocal(localPath);
-      void pump();
-      return;
-    }
-    if (code === 4004 && item.state === "paused") {
-      patchQueue((items) =>
-        items.map((entry) =>
-          entry.id === item.id ? { ...entry, taskId: undefined } : entry,
-        ),
-      );
-      return;
-    }
-    if (code === 4004) {
-      patchQueue((items) => items.filter((entry) => entry.id !== item.id));
-      historyPush(item, false, "已取消");
-      void pump();
-      return;
-    }
-    const text = message || "传输失败";
-    patchQueue((items) => items.filter((entry) => entry.id !== item.id));
-    historyPush({ ...item, state: "failed", message: text }, false, text);
-    onToast("err", `传输失败：${item.name} · ${text}`);
-    void pump();
-  }
-
-  async function pauseTransfer(item: TransferItem) {
-    const taskId = item.taskId;
-    patchQueue((items) =>
-      items.map((entry) =>
-        entry.id === item.id
-          ? { ...entry, state: "paused", offset: entry.transferred, taskId: undefined }
-          : entry,
-      ),
-    );
-    if (taskId !== undefined) {
-      await invoke("transfer_cancel", { sessionId, taskId }).catch(() => {});
-    }
-    // 暂停不阻塞队列：立即驱动下一个 queued 任务
-    void pump();
-  }
-
-  async function resumeTransfer(item: TransferItem) {
-    patchQueue((items) =>
-      items.map((entry) => (entry.id === item.id ? { ...entry, state: "queued" } : entry)),
-    );
-    void pump();
-  }
-
-  async function cancelTransfer(item: TransferItem) {
-    if (item.taskId !== undefined) {
-      await invoke("transfer_cancel", { sessionId, taskId: item.taskId }).catch(() => {});
-    }
-    patchQueue((items) => items.filter((entry) => entry.id !== item.id));
-    void pump();
-  }
 
 
   
@@ -582,8 +371,8 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, onT
       if (decision.type === "skip") return;
       if (decision.type === "merge") {
         if (dest.size >= size) {
-          historyPush(
-            { id: "", kind: "upload", name: baseName(fullLocal), localPath: fullLocal,
+          transfers.pushHistory(
+            { id: "", sessionId, kind: "upload", name: baseName(fullLocal), localPath: fullLocal,
               remotePath: fullRemote, total: size, offset: 0, transferred: size, speed: 0,
               state: "done", message: "" },
             true,
@@ -591,19 +380,19 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, onT
           );
           return;
         }
-        enqueue("upload", fullLocal, fullRemote, size, dest.size);
+        transfers.enqueue(sessionId, "upload", fullLocal, fullRemote, size, dest.size);
         return;
       }
       if (decision.type === "rename") {
         const dir = remoteParent(fullRemote);
         const unique = await uniqueRemoteName(dir, decision.name);
-        enqueue("upload", fullLocal, remoteJoin(dir, unique), size, 0);
+        transfers.enqueue(sessionId, "upload", fullLocal, remoteJoin(dir, unique), size, 0);
         return;
       }
-      enqueue("upload", fullLocal, fullRemote, size, 0);
+      transfers.enqueue(sessionId, "upload", fullLocal, fullRemote, size, 0);
       return;
     }
-    enqueue("upload", fullLocal, fullRemote, size, 0);
+    transfers.enqueue(sessionId, "upload", fullLocal, fullRemote, size, 0);
   }
 
   async function downloadFile(fullRemote: string, fullLocal: string) {
@@ -615,19 +404,19 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, onT
       if (decision.type === "skip") return;
       if (decision.type === "merge") {
         if (localDest.size >= size) return;
-        enqueue("download", fullLocal, fullRemote, size, localDest.size);
+        transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, localDest.size);
         return;
       }
       if (decision.type === "rename") {
         const dir = localParent(fullLocal);
         const unique = await uniqueLocalName(dir, decision.name);
-        enqueue("download", localJoin(dir, unique), fullRemote, size, 0);
+        transfers.enqueue(sessionId, "download", localJoin(dir, unique), fullRemote, size, 0);
         return;
       }
-      enqueue("download", fullLocal, fullRemote, size, 0);
+      transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
       return;
     }
-    enqueue("download", fullLocal, fullRemote, size, 0);
+    transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
   }
 
   async function uploadEntry(entry: Entry, panePath: string) {
@@ -737,10 +526,14 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, onT
 
   // MARK: 渲染
 
-  const active = queueRef.current.find(
-    (item) => item.state === "running" || item.state === "paused",
-  );
-
+  // 传输完成后由窗口级队列回调刷新当前目录（remotePath/localPath 变化时重注册最新闭包）
+  useEffect(() => {
+    const unregister = transfers.registerRefresh(sessionId, (kind) => {
+      if (kind === "upload" && remotePath) void refreshRemote(remotePath);
+      if (kind === "download" && localPath) void refreshLocal(localPath);
+    });
+    return unregister;
+  }, [sessionId, remotePath, localPath, transfers]);
 
   return (
     <div className={`sftp-panel ${visible ? "" : "hidden"}`} onClick={() => setMenu(null)}>
@@ -1009,16 +802,6 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, onT
         />
       )}
 
-      <TransferFloat
-        items={queueRef.current}
-        active={active}
-        history={history}
-        expanded={floatExpanded}
-        onToggle={() => setFloatExpanded((value) => !value)}
-        onPause={(item) => void pauseTransfer(item)}
-        onResume={(item) => void resumeTransfer(item)}
-        onCancel={(item) => void cancelTransfer(item)}
-      />
     </div>
   );
 }
@@ -1198,85 +981,6 @@ function FilePane({
   );
 }
 
-// MARK: 传输浮窗
-
-function TransferFloat({
-  items,
-  active,
-  history,
-  expanded,
-  onToggle,
-  onPause,
-  onResume,
-  onCancel,
-}: {
-  items: TransferItem[];
-  active?: TransferItem;
-  history: HistoryEntry[];
-  expanded: boolean;
-  onToggle: () => void;
-  onPause: (item: TransferItem) => void;
-  onResume: (item: TransferItem) => void;
-  onCancel: (item: TransferItem) => void;
-}) {
-  const queued = items.filter((item) => item.state === "queued").length;
-  if (!active && !expanded && queued === 0) return null;
-  return (
-    <div className="transfer-float">
-      {expanded && (
-        <div className="transfer-history">
-          <div className="transfer-history-head">
-            <span>传输历史</span>
-            <button onClick={onToggle}>收起</button>
-          </div>
-          {history.length === 0 && <div className="sftp-hint">暂无记录</div>}
-          {history.slice(0, 20).map((entry, index) => (
-            <div className="transfer-history-row" key={`${entry.at}-${index}`}>
-              <span>{entry.kind === "upload" ? "↑" : "↓"}</span>
-              <span className="transfer-history-name">{entry.name}</span>
-              <span className={entry.ok ? "ok" : "err"}>
-                {entry.ok ? "完成" : entry.message || "失败"}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-      {active ? (
-        <div className="transfer-card">
-          <div className="transfer-card-head">
-            <span className="transfer-kind">{active.kind === "upload" ? "↑" : "↓"}</span>
-            <span className="transfer-name">{active.name}</span>
-            <span className="transfer-percent">{percent(active)}%</span>
-          </div>
-          <div className="transfer-bar">
-            <div style={{ width: `${percent(active)}%` }} />
-          </div>
-          <div className="transfer-card-foot">
-            <button
-              onClick={() => (active.state === "paused" ? onResume(active) : onPause(active))}
-            >
-              {active.state === "paused" ? "续传" : "暂停"}
-            </button>
-            <button className="danger-text" onClick={() => onCancel(active)}>
-              取消
-            </button>
-            <span className="transfer-meta">
-              {formatSize(active.transferred)} / {formatSize(active.total)}
-              {active.speed > 0 ? ` · ${formatSize(active.speed)}/s` : ""}
-            </span>
-            <button className="transfer-expand" onClick={onToggle}>
-              {expanded ? "收起" : "历史"}
-            </button>
-          </div>
-        </div>
-      ) : (
-        <button className="transfer-idle" onClick={onToggle}>
-          传输列表（{queued}）
-        </button>
-      )}
-    </div>
-  );
-}
 
 // MARK: 对话框
 
@@ -1499,22 +1203,6 @@ function bumpedName(name: string, n: number): string {
   return `${stem}-${n}${ext}`;
 }
 
-function percent(item: TransferItem): number {
-  if (!item.total) return 0;
-  return Math.min(100, Math.floor((item.transferred / item.total) * 100));
-}
-
-function formatSize(size: number): string {
-  if (!size) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = size;
-  let index = 0;
-  while (value >= 1024 && index < units.length - 1) {
-    value /= 1024;
-    index += 1;
-  }
-  return index === 0 ? `${value} B` : `${value.toFixed(1)} ${units[index]}`;
-}
 
 function formatDate(mtime: number): string {
   if (!mtime) return "-";

@@ -496,11 +496,11 @@ impl Store {
     ) {
         for id in ids {
             if !visited.insert(id.clone()) {
-                eprintln!("[Squall] 跳板引用成环，已跳过: {id}");
+                crate::logging::log(&format!("[Squall] 跳板引用成环，已跳过: {id}"));
                 continue;
             }
             let Some(hop) = all.iter().find(|b| &b.id == id) else {
-                eprintln!("[Squall] 跳板引用失效，已跳过: {id}");
+                crate::logging::log(&format!("[Squall] 跳板引用失效，已跳过: {id}"));
                 continue;
             };
             // 被引用书签自身的跳板先展开（流量依次经过）
@@ -532,10 +532,10 @@ impl Store {
                         serde_json::json!({ "Key": dict })
                     }
                     Err(err) => {
-                        eprintln!(
+                        crate::logging::log(&format!(
                             "[Squall] 私钥读取失败，回退 agent 认证: {} ({err})",
                             bookmark.title
-                        );
+                        ));
                         serde_json::json!("Agent")
                     }
                 }
@@ -873,7 +873,7 @@ fn init_secret(dir: &Path) -> bool {
     squall_core::secret::init(&cfg).is_ok()
 }
 
-fn data_dir() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     #[cfg(windows)]
     {
         if let Ok(base) = std::env::var("LOCALAPPDATA") {

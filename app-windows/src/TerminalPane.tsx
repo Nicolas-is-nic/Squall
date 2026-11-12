@@ -1,3 +1,4 @@
+import { open } from "@tauri-apps/plugin-dialog";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { FitAddon } from "@xterm/addon-fit";
@@ -46,6 +47,7 @@ type Props = {
   keepaliveCount: number;
   localShell: string;
   clientKey: string;
+  onToast: (kind: "ok" | "err" | "info", text: string) => void;
   onStatus: (tabId: string, status: string) => void;
   onSession: (tabId: string, sessionId: number | null) => void;
 };
@@ -66,6 +68,7 @@ export default function TerminalPane({
   clientKey,
   onStatus,
   onSession,
+  onToast,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -83,6 +86,8 @@ export default function TerminalPane({
   activeRef.current = active;
   onStatusRef.current = onStatus;
 
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
   function report(status: string) {
     onStatusRef.current(tabId, status);
   }
@@ -265,6 +270,31 @@ export default function TerminalPane({
             const prompt = payload as unknown as Omit<AuthPrompt, "session_id">;
             setAuthPrompt({ ...prompt, session_id: sessionId });
             setAuthAnswers(new Array(prompt.prompts?.length ?? 0).fill(""));
+          } else if (envelope.type === "zmodem_start") {
+            onToastRef.current("info", "zmodem 传输开始");
+          } else if (envelope.type === "zmodem_end") {
+            if (payload.ok === true) {
+              const file = typeof payload.file === "string" ? payload.file : "";
+              onToastRef.current("ok", file ? `已保存 ${file}` : "zmodem 传输完成");
+            } else {
+              const text =
+                typeof payload.message === "string" && payload.message
+                  ? payload.message
+                  : "zmodem 传输失败";
+              onToastRef.current("err", text);
+            }
+          } else if (envelope.type === "trzsz_start") {
+            onToastRef.current("info", "trzsz 传输开始");
+          } else if (envelope.type === "trzsz_end") {
+            if (payload.ok === true) {
+              onToastRef.current("ok", "trzsz 传输完成");
+            } else {
+              const text =
+                typeof payload.message === "string" && payload.message
+                  ? payload.message
+                  : "trzsz 传输失败";
+              onToastRef.current("err", text);
+            }
           }
         } catch {
           // 事件格式异常时忽略。
@@ -333,6 +363,18 @@ export default function TerminalPane({
     }).catch((error) => report(`认证应答失败：${String(error)}`));
   }
 
+
+  /// 文件选择并发起 zmodem/trzsz 发送（远端需先运行 rz/trz）
+  async function pickAndSend(zmodem: boolean) {
+    const id = sessionRef.current;
+    if (id === null) return;
+    const picked = await open({ multiple: true, directory: false }).catch(() => null);
+    if (!picked || picked.length === 0) return;
+    const paths = Array.isArray(picked) ? picked : [picked];
+    await invoke(zmodem ? "zmodem_send" : "trzsz_send", { sessionId: id, paths }).catch((error) => {
+      onToastRef.current("err", `发送失败：${String(error)}`);
+    });
+  }
   return (
     <>
       <div
@@ -389,6 +431,22 @@ export default function TerminalPane({
               }}
             >
               清屏
+            </button>
+            <button
+              onClick={() => {
+                setCtxMenu(null);
+                void pickAndSend(true);
+              }}
+            >
+              zmodem 发送
+            </button>
+            <button
+              onClick={() => {
+                setCtxMenu(null);
+                void pickAndSend(false);
+              }}
+            >
+              trzsz 发送
             </button>
           </div>
         </>

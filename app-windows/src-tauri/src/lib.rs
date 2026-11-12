@@ -1,4 +1,5 @@
 mod localfs;
+mod logging;
 mod session_hub;
 mod store;
 
@@ -81,6 +82,33 @@ fn answer_auth_prompt(
     answers: Vec<String>,
 ) -> Result<(), String> {
     hub.answer(session_id, answers).map_err(err_text)
+}
+
+#[tauri::command]
+fn zmodem_send(
+    hub: State<'_, Arc<SessionHub>>,
+    session_id: u64,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    hub.zmodem_send(session_id, paths).map_err(err_text)
+}
+
+#[tauri::command]
+fn trzsz_send(
+    hub: State<'_, Arc<SessionHub>>,
+    session_id: u64,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    hub.trzsz_send(session_id, paths).map_err(err_text)
+}
+
+#[tauri::command]
+fn xfer_cancel(
+    hub: State<'_, Arc<SessionHub>>,
+    session_id: u64,
+    zmodem: bool,
+) -> Result<(), String> {
+    hub.xfer_cancel(session_id, zmodem).map_err(err_text)
 }
 
 #[tauri::command]
@@ -272,6 +300,8 @@ fn base64_encode(data: &[u8]) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 日志最先初始化：后续所有错误与事件可落盘
+    crate::logging::init(&store::data_dir());
     tauri::Builder::default()
         // 单实例锁必须最先注册：二次启动时取消最小化并聚焦已有窗口
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -290,6 +320,9 @@ pub fn run() {
             confirm_host_key,
             answer_auth_prompt,
             write_session,
+            zmodem_send,
+            trzsz_send,
+            xfer_cancel,
             resize_session,
             close_session,
             list_bookmarks,

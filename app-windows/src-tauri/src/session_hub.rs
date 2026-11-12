@@ -212,6 +212,24 @@ impl SessionHub {
         self.get(id)?.session.answer_interactive(answers)
     }
 
+    /// 本地发起 zmodem 发送（远端已运行 rz）：驱动线程持有 Arc 保活
+    pub fn zmodem_send(&self, id: u64, paths: Vec<String>) -> Result<(), ScError> {
+        let entry = self.get(id)?;
+        squall_core::xfer::zmodem_send_shared(entry.session.clone(), paths)
+    }
+
+    /// 本地发起 trzsz 发送（远端已运行 trz）
+    pub fn trzsz_send(&self, id: u64, paths: Vec<String>) -> Result<(), ScError> {
+        let entry = self.get(id)?;
+        squall_core::xfer::trzsz_send_shared(entry.session.clone(), paths)
+    }
+
+    /// 会话级取消（zmodem 发恢复序列；trzsz 发 fail 行）
+    pub fn xfer_cancel(&self, id: u64, zmodem: bool) -> Result<(), ScError> {
+        let entry = self.get(id)?;
+        squall_core::xfer::cancel(&entry.session, if zmodem { "zmodem" } else { "trzsz" })
+    }
+
     pub fn sftp_call(&self, id: u64, op_json: String) -> Result<String, ScError> {
         let entry = self.get(id)?;
         let op: serde_json::Value = serde_json::from_str(&op_json)
@@ -335,6 +353,10 @@ extern "C" fn event_trampoline(user: *mut c_void, json: *const std::ffi::c_char,
     let ctx = unsafe { &*(user as *const EventCtx) };
     let bytes = unsafe { std::slice::from_raw_parts(json as *const u8, len) };
     let event = String::from_utf8_lossy(bytes).into_owned();
+    // 断线事件落盘（含原因，排障刚需）；其余事件高频不写
+    if event.contains("\"session_closed\"") {
+        crate::logging::log(&format!("[event] session={} {event}", ctx.session_id));
+    }
     let _ = ctx.app.emit(
         "squall://event",
         EventPayload {
