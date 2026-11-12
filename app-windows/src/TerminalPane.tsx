@@ -9,29 +9,59 @@ import { useEffect, useRef, useState } from "react";
 import type { AuthPrompt, Connection, Envelope, HostKeyPrompt } from "./types";
 import "@xterm/xterm/css/xterm.css";
 
-const TERMINAL_THEME = {
-  background: "#0f141d",
-  foreground: "#dce1f0",
-  cursor: "#ffb454",
-  cursorAccent: "#0f141d",
-  selectionBackground: "rgba(255,180,84,0.48)",
-  black: "#3a3d52",
-  red: "#ff6b6b",
-  green: "#3fd68f",
-  yellow: "#ffd483",
-  blue: "#5c8dff",
-  magenta: "#c792ea",
-  cyan: "#7fdbca",
-  white: "#e8ebf4",
-  brightBlack: "#565a7a",
-  brightRed: "#ff8b8b",
-  brightGreen: "#6ee7a8",
-  brightYellow: "#ffe3a3",
-  brightBlue: "#8ab4ff",
-  brightMagenta: "#ddb3f5",
-  brightCyan: "#a8e8d8",
-  brightWhite: "#f5f7fc",
+/// 终端主题两套（取值对齐 macOS TerminalTheme：琥珀暗 / 纸白，勿手改数值）
+const TERMINAL_THEMES: Record<string, { [key: string]: string }> = {
+  dark: {
+    background: "#0f141d",
+    foreground: "#dce1f0",
+    cursor: "#ffb454",
+    cursorAccent: "#0f141d",
+    selectionBackground: "rgba(255,180,84,0.48)",
+    black: "#3a3d52",
+    red: "#ff6b6b",
+    green: "#3fd68f",
+    yellow: "#ffd483",
+    blue: "#5c8dff",
+    magenta: "#c792ea",
+    cyan: "#7fdbca",
+    white: "#e8ebf4",
+    brightBlack: "#565a7a",
+    brightRed: "#ff8b8b",
+    brightGreen: "#6ee7a8",
+    brightYellow: "#ffe3a3",
+    brightBlue: "#8ab4ff",
+    brightMagenta: "#ddb3f5",
+    brightCyan: "#a8e8d8",
+    brightWhite: "#f5f7fc",
+  },
+  light: {
+    background: "#ffffff",
+    foreground: "#1c2634",
+    cursor: "#b26a00",
+    cursorAccent: "#ffffff",
+    selectionBackground: "rgba(178,106,0,0.45)",
+    black: "#3a4356",
+    red: "#c04343",
+    green: "#177a4c",
+    yellow: "#9a5b00",
+    blue: "#20599e",
+    magenta: "#7a3f9e",
+    cyan: "#0c6a74",
+    white: "#77839a",
+    brightBlack: "#5d6b7e",
+    brightRed: "#d43741",
+    brightGreen: "#1e9e63",
+    brightYellow: "#b26a00",
+    brightBlue: "#2f6fc4",
+    brightMagenta: "#9350bd",
+    brightCyan: "#128391",
+    brightWhite: "#4a5568",
+  },
 };
+
+function terminalThemeFor(theme: string): { [key: string]: string } {
+  return TERMINAL_THEMES[theme] ?? TERMINAL_THEMES.dark;
+}
 
 type Props = {
   tabId: string;
@@ -40,6 +70,7 @@ type Props = {
   fontSize: number;
   scrollback: number;
   cursorBlink: boolean;
+  theme: string;
   cursorStyle: "block" | "underline" | "bar";
   terminalType: string;
   sshReadyTimeout: number;
@@ -59,6 +90,7 @@ export default function TerminalPane({
   fontSize,
   scrollback,
   cursorBlink,
+  theme,
   cursorStyle,
   terminalType,
   sshReadyTimeout,
@@ -85,6 +117,8 @@ export default function TerminalPane({
 
   activeRef.current = active;
   onStatusRef.current = onStatus;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
 
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
@@ -104,7 +138,7 @@ export default function TerminalPane({
       cursorBlink,
       cursorStyle,
       scrollback,
-      theme: TERMINAL_THEME,
+      theme: terminalThemeFor(themeRef.current),
       allowProposedApi: true,
     });
     const fit = new FitAddon();
@@ -330,6 +364,11 @@ export default function TerminalPane({
     };
   }, []);
 
+
+  // 主题热切换：UI 与终端配色同时换（勿需重建终端）
+  useEffect(() => {
+    if (termRef.current) termRef.current.options.theme = terminalThemeFor(theme);
+  }, [theme]);
   useEffect(() => {
     if (!active) return;
     requestAnimationFrame(() => {

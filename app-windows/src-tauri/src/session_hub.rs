@@ -230,6 +230,20 @@ impl SessionHub {
         squall_core::xfer::cancel(&entry.session, if zmodem { "zmodem" } else { "trzsz" })
     }
 
+    /// 建立隧道（L/R/D）：cfg_json 为 {kind,bind_host,bind_port,dest_host,dest_port}
+    pub fn tunnel_new(&self, id: u64, cfg_json: String) -> Result<u64, ScError> {
+        let entry = self.get(id)?;
+        let cfg: serde_json::Value = serde_json::from_str(&cfg_json)
+            .map_err(|e| ScError::new(codes::INVALID_ARG, format!("隧道参数解析失败: {e}")))?;
+        squall_core::tunnel::tunnel_new_shared(entry.session.clone(), cfg)
+    }
+
+    /// 关闭隧道（幂等）
+    pub fn tunnel_close(&self, id: u64, tunnel_id: u64) -> Result<(), ScError> {
+        let entry = self.get(id)?;
+        squall_core::tunnel::tunnel_close_shared(entry.session.clone(), tunnel_id)
+    }
+
     pub fn sftp_call(&self, id: u64, op_json: String) -> Result<String, ScError> {
         let entry = self.get(id)?;
         let op: serde_json::Value = serde_json::from_str(&op_json)

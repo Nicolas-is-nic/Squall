@@ -6,6 +6,7 @@ mod store;
 use session_hub::SessionHub;
 use store::Bookmark;
 use store::Settings;
+use store::TunnelConfig;
 use store::Store;
 use std::sync::Arc;
 use tauri::ipc::Channel;
@@ -109,6 +110,35 @@ fn xfer_cancel(
     zmodem: bool,
 ) -> Result<(), String> {
     hub.xfer_cancel(session_id, zmodem).map_err(err_text)
+}
+
+#[tauri::command]
+fn tunnel_new(
+    hub: State<'_, Arc<SessionHub>>,
+    session_id: u64,
+    cfg_json: String,
+) -> Result<u64, String> {
+    hub.tunnel_new(session_id, cfg_json).map_err(err_text)
+}
+
+#[tauri::command]
+fn tunnel_close(hub: State<'_, Arc<SessionHub>>, session_id: u64, tunnel_id: u64) -> Result<(), String> {
+    hub.tunnel_close(session_id, tunnel_id).map_err(err_text)
+}
+
+#[tauri::command]
+fn list_tunnels(store: State<'_, Arc<Store>>) -> Vec<TunnelConfig> {
+    store.list_tunnels()
+}
+
+#[tauri::command]
+fn save_tunnel(store: State<'_, Arc<Store>>, config: TunnelConfig) -> Vec<TunnelConfig> {
+    store.save_tunnel(config)
+}
+
+#[tauri::command]
+fn delete_tunnel(store: State<'_, Arc<Store>>, id: String) -> Vec<TunnelConfig> {
+    store.delete_tunnel(id)
 }
 
 #[tauri::command]
@@ -323,6 +353,11 @@ pub fn run() {
             zmodem_send,
             trzsz_send,
             xfer_cancel,
+            tunnel_new,
+            tunnel_close,
+            list_tunnels,
+            save_tunnel,
+            delete_tunnel,
             resize_session,
             close_session,
             list_bookmarks,

@@ -197,12 +197,44 @@ pub struct ImportOutcome {
     pub dropped_hops: usize,
 }
 
+/// 隧道配置（持久化形态；serde 字段对齐 macOS TunnelConfig 的 CodingKeys）
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TunnelConfig {
+    pub id: String,
+    /// L / R / D
+    pub kind: String,
+    pub name: String,
+    pub bind_host: String,
+    pub bind_port: u16,
+    pub dest_host: String,
+    pub dest_port: u16,
+    /// 绑定的书签 host（保留字段，两端一致）
+    pub bookmark_host: Option<String>,
+}
+
+impl Default for TunnelConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            kind: "L".into(),
+            name: String::new(),
+            bind_host: "127.0.0.1".into(),
+            bind_port: 0,
+            dest_host: String::new(),
+            dest_port: 22,
+            bookmark_host: None,
+        }
+    }
+}
 
 pub struct Store {
     dir: PathBuf,
     bookmarks: Mutex<Vec<Bookmark>>,
     folders: Mutex<Vec<String>>,
     settings: Mutex<Settings>,
+    /// 隧道配置（tunnels.json，格式对齐 macOS TunnelConfig）
+    tunnels: Mutex<Vec<TunnelConfig>>,
     secret_ready: bool,
 }
 
@@ -212,14 +244,39 @@ impl Store {
         let bookmarks = load_json(&dir.join("bookmarks.json")).unwrap_or_default();
         let folders: Vec<String> = load_json(&dir.join("folders.json")).unwrap_or_default();
         let settings = load_json(&dir.join("settings.json")).unwrap_or_default();
+        let tunnels: Vec<TunnelConfig> = load_json(&dir.join("tunnels.json")).unwrap_or_default();
         let secret_ready = init_secret(&dir);
         Self {
             dir,
             bookmarks: Mutex::new(bookmarks),
             folders: Mutex::new(normalize_folders(folders)),
             settings: Mutex::new(settings),
+            tunnels: Mutex::new(tunnels),
             secret_ready,
         }
+    }
+
+    pub fn list_tunnels(&self) -> Vec<TunnelConfig> {
+        self.tunnels.lock().unwrap().clone()
+    }
+
+    pub fn save_tunnel(&self, config: TunnelConfig) -> Vec<TunnelConfig> {
+        let mut list = self.tunnels.lock().unwrap();
+        match list.iter().position(|item| item.id == config.id) {
+            Some(idx) => list[idx] = config,
+            None => list.push(config),
+        }
+        let out = list.clone();
+        let _ = write_json(&self.dir.join("tunnels.json"), &out);
+        out
+    }
+
+    pub fn delete_tunnel(&self, id: String) -> Vec<TunnelConfig> {
+        let mut list = self.tunnels.lock().unwrap();
+        list.retain(|item| item.id != id);
+        let out = list.clone();
+        let _ = write_json(&self.dir.join("tunnels.json"), &out);
+        out
     }
 
     pub fn list_bookmarks(&self) -> Vec<Bookmark> {

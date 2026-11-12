@@ -134,6 +134,19 @@ fn invalid(msg: &str) -> ScError {
 
 /// 建立隧道入口（sc_tunnel_new 后端）
 pub(crate) fn tunnel_new(session: &'static Session, cfg: &serde_json::Value) -> Result<u64, ScError> {
+    tunnel_start(session, cfg)
+}
+
+/// Arc 共享版（Tauri 等宿主直接调用）：转发任务持有 Arc 保活
+pub fn tunnel_new_shared(session: std::sync::Arc<Session>, cfg: serde_json::Value) -> Result<u64, ScError> {
+    tunnel_start(session, &cfg)
+}
+
+/// 隧道建立主体（S 兼容 &'static Session 与 Arc<Session>，两版入口共用）
+fn tunnel_start<S>(session: S, cfg: &serde_json::Value) -> Result<u64, ScError>
+where
+    S: std::ops::Deref<Target = Session> + Clone + Send + 'static,
+{
     let kind_str = cfg.get("kind").and_then(|v| v.as_str()).ok_or_else(|| invalid("缺少 kind 字段"))?;
     let kind = TunnelKind::parse(kind_str).ok_or_else(|| invalid("kind 需为 L/R/D"))?;
     let bind_host = cfg
@@ -178,10 +191,10 @@ pub(crate) fn tunnel_new(session: &'static Session, cfg: &serde_json::Value) -> 
 
     match kind {
         TunnelKind::Local => {
-            let session_arc = session;
+            let session_arc = session.clone();
             let state_arc = Arc::clone(&state);
             crate::ssh::runtime().spawn(async move {
-                if let Err(e) = run_local(session_arc, state_arc, handle, &bind_host, bind_port, &dest_host, dest_port, false).await {
+                if let Err(e) = run_local(session_arc.clone(), state_arc, handle, &bind_host, bind_port, &dest_host, dest_port, false).await {
                     session_arc.emit_event("tunnel_state", &json!({
                         "tunnel_id": id, "state": "failed", "message": e.message,
                     }));
@@ -189,10 +202,10 @@ pub(crate) fn tunnel_new(session: &'static Session, cfg: &serde_json::Value) -> 
             });
         }
         TunnelKind::Dynamic => {
-            let session_arc = session;
+            let session_arc = session.clone();
             let state_arc = Arc::clone(&state);
             crate::ssh::runtime().spawn(async move {
-                if let Err(e) = run_local(session_arc, state_arc, handle, &bind_host, bind_port, &dest_host, dest_port, true).await {
+                if let Err(e) = run_local(session_arc.clone(), state_arc, handle, &bind_host, bind_port, &dest_host, dest_port, true).await {
                     session_arc.emit_event("tunnel_state", &json!({
                         "tunnel_id": id, "state": "failed", "message": e.message,
                     }));
@@ -200,7 +213,7 @@ pub(crate) fn tunnel_new(session: &'static Session, cfg: &serde_json::Value) -> 
             });
         }
         TunnelKind::Remote => {
-            let session_arc = session;
+            let session_arc = session.clone();
             let state_arc = Arc::clone(&state);
             crate::ssh::runtime().spawn(async move {
                 match handle.tcpip_forward(&bind_host, bind_port as u32).await {
@@ -226,7 +239,21 @@ pub(crate) fn tunnel_new(session: &'static Session, cfg: &serde_json::Value) -> 
 }
 
 /// 关闭隧道（sc_tunnel_close 后端；幂等）
+/// 关闭隧道（sc_tunnel_close 后端；幂等）
 pub(crate) fn tunnel_close(session: &'static Session, id: u64) -> Result<(), ScError> {
+    tunnel_shutdown(session, id)
+}
+
+/// Arc 共享版（Tauri 等宿主直接调用）
+pub fn tunnel_close_shared(session: std::sync::Arc<Session>, id: u64) -> Result<(), ScError> {
+    tunnel_shutdown(session, id)
+}
+
+/// 隧道关闭主体（S 兼容 &'static Session 与 Arc<Session>）
+fn tunnel_shutdown<S>(session: S, id: u64) -> Result<(), ScError>
+where
+    S: std::ops::Deref<Target = Session> + Clone + Send + 'static,
+{
     let Some(state) = session.tunnels.remove(id) else {
         return Ok(()); // 不存在视为已关闭（幂等）
     };
@@ -236,9 +263,10 @@ pub(crate) fn tunnel_close(session: &'static Session, id: u64) -> Result<(), ScE
         && let Some(ssh) = session.ssh.lock().unwrap().as_ref()
     {
         let handle = ssh.handle.clone();
+        let session_arc = session.clone();
         crate::ssh::runtime().spawn(async move {
             let _ = handle.cancel_tcpip_forward(&addr, port).await;
-            session.emit_event("tunnel_state", &json!({
+            session_arc.emit_event("tunnel_state", &json!({
                 "tunnel_id": id, "state": "closed",
             }));
         });
@@ -260,8 +288,8 @@ pub(crate) fn tunnel_close(session: &'static Session, id: u64) -> Result<(), ScE
 
 /// L/D 共用主体：本地监听 → 每连接 SSH 通道转发
 #[allow(clippy::too_many_arguments)]
-async fn run_local(
-    session: &'static Session,
+async fn run_local<S>(
+    session: S,
     state: Arc<TunnelState>,
     handle: Arc<russh::client::Handle<crate::ssh::SquallHandler>>,
     bind_host: &str,
@@ -269,7 +297,10 @@ async fn run_local(
     dest_host: &str,
     dest_port: u16,
     socks: bool,
-) -> Result<(), ScError> {
+) -> Result<(), ScError>
+where
+    S: std::ops::Deref<Target = Session> + Clone + Send + 'static,
+{
     let listener = tokio::net::TcpListener::bind((bind_host, bind_port))
         .await
         .map_err(|e| ScError::new(codes::LOCAL_IO, format!("隧道监听失败: {e}")))?;
@@ -290,7 +321,7 @@ async fn run_local(
         }
         let handle = Arc::clone(&handle);
         let state_arc = Arc::clone(&state);
-        let session_ref = session;
+        let session_ref = session.clone();
         let dest_host = dest_host.to_string();
         crate::ssh::runtime().spawn(async move {
             if state_arc.is_cancelled() || session_ref.is_closed() {

@@ -113,3 +113,24 @@ export type AppSettings = {
   defaultProxy: string;
   autoReconnect: boolean;
 };
+
+/// 隧道配置（tunnels.json 持久化形态，字段对齐 macOS）
+export type TunnelConfig = {
+  id: string;
+  kind: "L" | "R" | "D";
+  name: string;
+  bind_host: string;
+  bind_port: number;
+  dest_host: string;
+  dest_port: number;
+  bookmark_host?: string | null;
+};
+
+/// 运行中的隧道实例（会话 id + Rust 隧道号 + 最近状态）
+export type TunnelRun = {
+  configId: string;
+  sessionId: number;
+  tunnelId: number;
+  state: string;
+  message: string;
+};

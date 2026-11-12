@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import RailView, { type RailTarget } from "./RailView";
 import HomeView from "./HomeView";
@@ -8,8 +10,9 @@ import { ExportDialog, ImportDialog } from "./BookmarkTransfer";
 import SftpPanel from "./SftpPanel";
 import TerminalPane from "./TerminalPane";
 import TransferFloat from "./TransferFloat";
+import TunnelPanel from "./TunnelPanel";
 import { useTransferQueue } from "./useTransferQueue";
-import type { AppSettings, Bookmark, Tab } from "./types";
+import type { AppSettings, Bookmark, Tab, TunnelConfig, TunnelRun } from "./types";
 import "./styles.css";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -92,6 +95,10 @@ export default function App() {
   const [showImport, setShowImport] = useState(false);
   /// 窗口级传输队列：SFTP 各 tab 派发任务，浮窗跨 tab 常驻
   const transfers = useTransferQueue();
+  /// 隧道：配置持久化在 tunnels.json，运行表按 (sessionId, tunnelId) 匹配事件
+  const [tunnelConfigs, setTunnelConfigs] = useState<TunnelConfig[]>([]);
+  const [tunnelRuns, setTunnelRuns] = useState<TunnelRun[]>([]);
+  const [showTunnel, setShowTunnel] = useState(false);
   const localSeq = useRef(0);
   const [toast, setToast] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -129,7 +136,63 @@ export default function App() {
     void invoke<AppSettings>("load_settings").then(setSettings).catch(() => {});
     void invoke<string[]>("list_folders").then(setFolders).catch(() => {});
   }, []);
+  useEffect(() => {
+    void invoke<TunnelConfig[]>("list_tunnels").then(setTunnelConfigs).catch(() => {});
+  }, []);
 
+
+  // 主题令牌挂到根元素：styles.css 变量按 data-theme 切换
+  useEffect(() => {
+    document.documentElement.dataset.theme = settings.theme === "light" ? "light" : "dark";
+  }, [settings.theme]);
+
+  // 隧道状态事件回流：active/failed 更新或移除运行表；会话断开清空其运行表
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void listen<{ session_id: number; client_key: string; event: string }>("squall://event", (event) => {
+      try {
+        const envelope = JSON.parse(event.payload.event) as {
+          type?: string;
+          payload?: Record<string, unknown>;
+        };
+        const payload = envelope.payload ?? {};
+        if (envelope.type === "tunnel_state") {
+          const tunnelId = payload.tunnel_id as number | undefined;
+          if (typeof tunnelId !== "number") return;
+          const state = (payload.state as string) ?? "";
+          const message = (payload.message as string) ?? "";
+          const sessionId = event.payload.session_id;
+          setTunnelRuns((prev) => {
+            const idx = prev.findIndex(
+              (run) => run.tunnelId === tunnelId && run.sessionId === sessionId,
+            );
+            if (idx < 0) return prev;
+            const next = [...prev];
+            if (state === "closed" || state === "failed") {
+              next.splice(idx, 1);
+            } else {
+              next[idx] = { ...next[idx], state, message };
+            }
+            return next;
+          });
+        } else if (envelope.type === "session_closed") {
+          setTunnelRuns((prev) => prev.filter((run) => run.sessionId !== event.payload.session_id));
+        }
+      } catch {
+        // 事件格式异常时忽略
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+    // 仅挂载一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   function addTab(connection: Tab["connection"], title: string, hopCount = 0) {
     const id = crypto.randomUUID();
     const clientKey = crypto.randomUUID();
@@ -328,6 +391,48 @@ export default function App() {
     setShowManager(false);
   }
 
+
+  // MARK: 隧道启停（运行表按 (sessionId, tunnelId) 与 tunnel_state 事件匹配）
+
+  async function startTunnel(config: TunnelConfig) {
+    const tab = activeTab;
+    if (!tab || tab.connection.kind !== "ssh" || tab.sessionId === null) return;
+    const sessionId = tab.sessionId;
+    if (tunnelRuns.some((run) => run.configId === config.id && run.state === "active")) return;
+    try {
+      const tunnelId = await invoke<number>("tunnel_new", {
+        sessionId,
+        cfgJson: JSON.stringify({
+          kind: config.kind,
+          bind_host: config.bind_host,
+          bind_port: config.bind_port,
+          dest_host: config.dest_host,
+          dest_port: config.dest_port,
+        }),
+      });
+      setTunnelRuns((prev) => [
+        ...prev,
+        { configId: config.id, sessionId, tunnelId, state: "starting", message: "" },
+      ]);
+    } catch (error) {
+      showToast("err", `隧道启动失败：${String(error)}`);
+    }
+  }
+
+  async function stopTunnel(run: TunnelRun) {
+    if (run.tunnelId <= 0) return;
+    await invoke("tunnel_close", { sessionId: run.sessionId, tunnelId: run.tunnelId }).catch((error) =>
+      showToast("err", `隧道停止失败：${String(error)}`),
+    );
+    setTunnelRuns((prev) => prev.filter((item) => item.configId !== run.configId));
+  }
+
+  async function removeTunnel(config: TunnelConfig) {
+    const run = tunnelRuns.find((item) => item.configId === config.id);
+    if (run) await stopTunnel(run);
+    const next = await invoke<TunnelConfig[]>("delete_tunnel", { id: config.id });
+    setTunnelConfigs(next);
+  }
   /// 设置即时生效（对齐 macOS）：字段变更后防抖落盘，不再有保存按钮
   const settingsDirty = useRef(false);
 
@@ -346,6 +451,14 @@ export default function App() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      // F11 全屏切换（Windows 无绿钮，键盘为唯一全屏入口）
+      if (event.key === "F11") {
+        event.preventDefault();
+        void getCurrentWindow()
+          .isFullscreen()
+          .then((full) => getCurrentWindow().setFullscreen(!full));
+        return;
+      }
       const ctrl = event.ctrlKey || event.metaKey;
       if (!ctrl) return;
       const key = event.key.toLowerCase();
@@ -520,9 +633,26 @@ export default function App() {
             >
               SFTP
             </button>
-            <button className="tabbar-btn pill" disabled>L/R/D 隧道</button>
+            <button
+              className="tabbar-btn pill"
+              disabled={
+                activeTab?.connection.kind !== "ssh" ||
+                activeTab?.sessionId == null ||
+                activeTab.status !== "已连接"
+              }
+              onClick={() => setShowTunnel(true)}
+            >
+              L/R/D 隧道
+            </button>
+            <button
+              className={`tabbar-btn pill ${settings.theme === "light" ? "active" : ""}`}
+              onClick={() =>
+                updateSettings({ ...settings, theme: settings.theme === "light" ? "dark" : "light" })
+              }
+            >
+              {settings.theme === "light" ? "黑夜" : "白天"}
+            </button>
             <button className="tabbar-btn pill" disabled>分屏</button>
-            <button className="tabbar-btn pill" disabled>白天</button>
           </div>
 
           <div className="content">
@@ -550,6 +680,7 @@ export default function App() {
                       onStatus={setStatus}
                       onSession={setSession}
                       onToast={showToast}
+                      theme={settings.theme}
                     />
                   </div>
                 </div>
@@ -691,6 +822,22 @@ export default function App() {
           </form>
         </div>
       )}
+
+      {showTunnel &&
+        activeTab &&
+        activeTab.connection.kind === "ssh" &&
+        activeTab.sessionId !== null && (
+          <TunnelPanel
+            sessionId={activeTab.sessionId}
+            configs={tunnelConfigs}
+            runs={tunnelRuns}
+            onStart={(config) => void startTunnel(config)}
+            onStop={(run) => void stopTunnel(run)}
+            onRemove={(config) => void removeTunnel(config)}
+            onConfigs={setTunnelConfigs}
+            onClose={() => setShowTunnel(false)}
+          />
+        )}
 
       {showSettings && (
         <SettingsDrawer

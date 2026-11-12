@@ -12,6 +12,65 @@
   font-style: normal;
 }
 
+
+/* 主题令牌：暗色默认，亮色经 html[data-theme="light"] 覆盖（取值对齐 macOS DesignTokens） */
+:root {
+  --ink0: #0f141d;
+  --ink1: #151c28;
+  --ink2: #1c2534;
+  --line: #2a3547;
+  --fog: #8b98ab;
+  --snow: #e6edf5;
+  --faint: #4d5b72;
+  --amber: #ffb454;
+  --amber-soft: #ffd483;
+  --amber-strong: #ffc472;
+  --on-amber: #1a1206;
+  --signal: #3fd68f;
+  --alert: #f2555a;
+  --alert-deep: #6b2b30;
+  --red: #ff6b6b;
+  --red-soft: #ff8b8b;
+  --wave: #5aa9e6;
+  --wave-deep: #5c8dff;
+  --wave-soft: #8ab4ff;
+  --rail: #232d3e;
+  --dot: #3a465a;
+  --yellow: #e5c07b;
+  --hover: rgba(28, 37, 52, 0.6);
+  --line-soft: rgba(42, 53, 71, 0.45);
+  --amber-veil: rgba(255, 180, 84, 0.25);
+  --veil: rgba(5, 8, 13, 0.45);
+}
+
+[data-theme="light"] {
+  --ink0: #eef1f5;
+  --ink1: #f7f9fb;
+  --ink2: #ffffff;
+  --line: #d4dbe4;
+  --fog: #5d6b7e;
+  --snow: #1c2634;
+  --faint: #8b98ab;
+  --amber: #b26a00;
+  --amber-soft: #9a5b00;
+  --amber-strong: #d07800;
+  --on-amber: #ffffff;
+  --signal: #1e9e63;
+  --alert: #d43741;
+  --alert-deep: #e8a1a5;
+  --red: #c04343;
+  --red-soft: #d43741;
+  --wave: #2563c4;
+  --wave-deep: #2563c4;
+  --wave-soft: #5c8dff;
+  --rail: #d9e0e8;
+  --dot: #c3ccd8;
+  --yellow: #9a5b00;
+  --hover: rgba(20, 30, 45, 0.06);
+  --line-soft: rgba(212, 219, 228, 0.6);
+  --amber-veil: rgba(178, 106, 0, 0.18);
+  --veil: rgba(20, 30, 45, 0.25);
+}
 html,
 body,
 #root {
@@ -20,8 +79,8 @@ body,
 }
 
 body {
-  background: #0f141d;
-  color: #e6edf5;
+  background: var(--ink0);
+  color: var(--snow);
   font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
   overflow: hidden;
   user-select: none;
@@ -39,8 +98,8 @@ body {
   gap: 10px;
   height: 40px;
   padding: 0 14px;
-  background: #151c28;
-  border-bottom: 1px solid #2a3547;
+  background: var(--ink1);
+  border-bottom: 1px solid var(--line);
   flex: 0 0 40px;
 }
 
@@ -49,12 +108,12 @@ body {
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 2px;
-  color: #ffb454;
+  color: var(--amber);
 }
 
 .sub {
   font-size: 11px;
-  color: #8b98ab;
+  color: var(--fog);
 }
 
 .spacer {
@@ -63,7 +122,7 @@ body {
 
 .status {
   font-size: 12px;
-  color: #8b98ab;
+  color: var(--fog);
   max-width: 360px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -73,18 +132,18 @@ body {
 button {
   height: 28px;
   padding: 0 12px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: #1c2534;
-  color: #e6edf5;
+  background: var(--ink2);
+  color: var(--snow);
   font-family: inherit;
   font-size: 12px;
   cursor: pointer;
 }
 
 button:hover:not(:disabled) {
-  border-color: #ffb454;
-  color: #ffb454;
+  border-color: var(--amber);
+  color: var(--amber);
 }
 
 button:disabled {
@@ -100,7 +159,7 @@ button.ghost {
   flex: 1;
   min-height: 0;
   padding: 8px 10px 10px;
-  background: #0f141d;
+  background: var(--ink0);
 }
 
 .terminal-host {
@@ -109,7 +168,7 @@ button.ghost {
 }
 
 .xterm .xterm-viewport {
-  background-color: #0f141d !important;
+  background-color: var(--ink0) !important;
 }
 
 .modal-backdrop {
@@ -130,15 +189,15 @@ button.ghost {
   max-height: 86vh;
   overflow: auto;
   padding: 18px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 10px;
-  background: #151c28;
+  background: var(--ink1);
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
 }
 
 .modal h2 {
   margin: 0;
-  color: #ffb454;
+  color: var(--amber);
   font-size: 15px;
   font-weight: 600;
 }
@@ -147,25 +206,25 @@ button.ghost {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
 }
 
 .modal input {
   height: 30px;
   padding: 0 9px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
   outline: none;
-  background: #0f141d;
-  color: #e6edf5;
+  background: var(--ink0);
+  color: var(--snow);
   font-family: inherit;
   font-size: 13px;
   user-select: text;
 }
 
 .modal input:focus {
-  border-color: #ffb454;
+  border-color: var(--amber);
 }
 
 .modal .split {
@@ -185,24 +244,24 @@ button.ghost {
 }
 
 .modal-actions button.primary {
-  border-color: #ffb454;
-  background: #ffb454;
-  color: #0f141d;
+  border-color: var(--amber);
+  background: var(--amber);
+  color: var(--ink0);
 }
 
 .modal-actions button.primary:hover {
-  background: #ffc472;
-  color: #0f141d;
+  background: var(--amber-strong);
+  color: var(--ink0);
 }
 
 .modal-error {
-  color: #f2555a;
+  color: var(--alert);
   font-size: 12px;
 }
 
 .hint {
   margin: 0;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -210,10 +269,10 @@ button.ghost {
 .fingerprint {
   margin: 0;
   padding: 10px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: #0f141d;
-  color: #e6edf5;
+  background: var(--ink0);
+  color: var(--snow);
   font-family: "Maple Mono", monospace;
   font-size: 12px;
   line-height: 1.5;
@@ -228,8 +287,8 @@ button.ghost {
   align-items: stretch;
   overflow-x: auto;
   overflow-y: hidden;
-  background: #151c28;
-  border-bottom: 1px solid #2a3547;
+  background: var(--ink1);
+  border-bottom: 1px solid var(--line);
 }
 
 .tab {
@@ -238,17 +297,17 @@ button.ghost {
   gap: 8px;
   max-width: 220px;
   padding: 0 12px;
-  border-right: 1px solid #2a3547;
-  color: #8b98ab;
+  border-right: 1px solid var(--line);
+  color: var(--fog);
   font-size: 12px;
   cursor: pointer;
   user-select: none;
 }
 
 .tab.active {
-  background: #0f141d;
-  color: #e6edf5;
-  box-shadow: inset 0 -2px 0 #ffb454;
+  background: var(--ink0);
+  color: var(--snow);
+  box-shadow: inset 0 -2px 0 var(--amber);
 }
 
 .tab-title {
@@ -257,16 +316,16 @@ button.ghost {
   white-space: nowrap;
 }
 .tab.drag-over {
-  box-shadow: inset 0 0 0 1px #5aa9e6;
+  box-shadow: inset 0 0 0 1px var(--wave);
 }
 
 .tab-rename-input {
   width: 120px;
   padding: 1px 4px;
-  border: 1px solid #5aa9e6;
+  border: 1px solid var(--wave);
   border-radius: 3px;
-  background: #0f141d;
-  color: #e6edf5;
+  background: var(--ink0);
+  color: var(--snow);
   font-size: 12px;
   outline: none;
 }
@@ -276,14 +335,14 @@ button.ghost {
   width: 16px;
   height: 16px;
   border-radius: 4px;
-  color: #4d5b72;
+  color: var(--faint);
   line-height: 16px;
   text-align: center;
 }
 
 .tab-close:hover {
-  background: #2a3547;
-  color: #f2555a;
+  background: var(--line);
+  color: var(--alert);
 }
 
 .panes {
@@ -315,18 +374,18 @@ button.ghost {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  color: #8b98ab;
+  color: var(--fog);
 }
 
 .empty-brand {
-  color: #ffb454;
+  color: var(--amber);
   font-family: "IBM Plex Mono", monospace;
   font-size: 28px;
   letter-spacing: 6px;
 }
 
 .empty-title {
-  color: #e6edf5;
+  color: var(--snow);
   font-size: 18px;
 }
 
@@ -341,20 +400,20 @@ button.ghost {
 }
 
 button.primary {
-  border-color: #ffb454;
-  background: #ffb454;
-  color: #0f141d;
+  border-color: var(--amber);
+  background: var(--amber);
+  color: var(--ink0);
 }
 
 button.primary:hover:not(:disabled) {
-  background: #ffc472;
-  color: #0f141d;
+  background: var(--amber-strong);
+  color: var(--ink0);
 }
 
 
 button.danger {
-  border-color: #6b2b30;
-  color: #f2555a;
+  border-color: var(--alert-deep);
+  color: var(--alert);
 }
 
 /* SFTP 双栏（对齐 macOS）：导航条 + 表头 + 行 + 传输浮窗 */
@@ -374,7 +433,7 @@ button.danger {
   flex: 1;
   min-width: 0;
   flex-direction: column;
-  background: #0f141d;
+  background: var(--ink0);
 }
 
 .sftp-panes {
@@ -391,13 +450,13 @@ button.danger {
 }
 
 .sftp-pane.drag-over {
-  outline: 1px dashed #ffb454;
+  outline: 1px dashed var(--amber);
   outline-offset: -4px;
 }
 
 .sftp-divider {
   width: 1px;
-  background: #2a3547;
+  background: var(--line);
 }
 
 .sftp-nav {
@@ -406,32 +465,32 @@ button.danger {
   align-items: center;
   gap: 6px;
   padding: 0 10px;
-  border-bottom: 1px solid #2a3547;
-  background: #151c28;
+  border-bottom: 1px solid var(--line);
+  background: var(--ink1);
 }
 
 .sftp-nav button {
   height: 22px;
   padding: 0 8px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 4px;
   background: transparent;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
   cursor: pointer;
 }
 
 .sftp-nav button:hover:not(:disabled) {
-  border-color: #ffb454;
-  color: #ffb454;
+  border-color: var(--amber);
+  color: var(--amber);
 }
 
 .sftp-nav button:disabled {
-  color: #3a465a;
+  color: var(--dot);
 }
 
 .sftp-cap {
-  color: #8b98ab;
+  color: var(--fog);
   font-family: "IBM Plex Mono", monospace;
   font-size: 11px;
   letter-spacing: 2px;
@@ -441,7 +500,7 @@ button.danger {
   margin-left: auto;
   max-width: 220px;
   overflow: hidden;
-  color: #8b98ab;
+  color: var(--fog);
   font-family: "IBM Plex Mono", monospace;
   font-size: 11px;
   text-overflow: ellipsis;
@@ -457,7 +516,7 @@ button.danger {
 
 .sftp-head {
   height: 24px;
-  color: #8b98ab;
+  color: var(--fog);
   font-family: "IBM Plex Mono", monospace;
   font-size: 10px;
   letter-spacing: 1px;
@@ -492,30 +551,30 @@ button.danger {
 .sftp-row {
   height: 26px;
   border-radius: 4px;
-  color: #e6edf5;
+  color: var(--snow);
   font-size: 12.5px;
   cursor: default;
 }
 
 .sftp-row:hover {
-  background: #151c28;
+  background: var(--ink1);
 }
 
 .sftp-row.selected {
-  background: #1c2534;
-  box-shadow: inset 0 0 0 1px #5aa9e6;
+  background: var(--ink2);
+  box-shadow: inset 0 0 0 1px var(--wave);
 }
 
 .sftp-icon {
   width: 14px;
   flex: 0 0 14px;
-  color: #8b98ab;
+  color: var(--fog);
   font-family: "IBM Plex Mono", monospace;
   font-size: 10px;
 }
 
 .sftp-icon.dir {
-  color: #ffb454;
+  color: var(--amber);
 }
 
 .sftp-name {
@@ -528,7 +587,7 @@ button.danger {
 
 .sftp-size {
   width: 80px;
-  color: #8b98ab;
+  color: var(--fog);
   font-family: "IBM Plex Mono", monospace;
   font-size: 11.5px;
   text-align: right;
@@ -537,14 +596,14 @@ button.danger {
 .sftp-date {
   width: 120px;
   padding-left: 10px;
-  color: #8b98ab;
+  color: var(--fog);
   font-family: "IBM Plex Mono", monospace;
   font-size: 11px;
 }
 
 .sftp-mode {
   width: 78px;
-  color: #8b98ab;
+  color: var(--fog);
   font-family: "IBM Plex Mono", monospace;
   font-size: 11px;
 }
@@ -552,12 +611,12 @@ button.danger {
 .sftp-hint,
 .sftp-error {
   padding: 6px 12px;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
 }
 
 .sftp-error {
-  color: #ff6b6b;
+  color: var(--red);
 }
 
 /* 传输浮窗：挂窗口级（App 根下），fixed 定位跨 tab 常驻 */
@@ -579,14 +638,14 @@ button.danger {
   width: 264px;
   box-sizing: border-box;
   padding: 8px 10px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: #151c28;
+  background: var(--ink1);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
 }
 
 .transfer-idle {
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
   cursor: pointer;
 }
@@ -598,13 +657,13 @@ button.danger {
 }
 
 .transfer-kind {
-  color: #ffb454;
+  color: var(--amber);
   font-family: "IBM Plex Mono", monospace;
   font-size: 12px;
 }
 
 .transfer-percent {
-  color: #ffb454;
+  color: var(--amber);
   font-family: "IBM Plex Mono", monospace;
   font-size: 11px;
 }
@@ -614,12 +673,12 @@ button.danger {
   margin-top: 7px;
   overflow: hidden;
   border-radius: 2px;
-  background: #1c2534;
+  background: var(--ink2);
 }
 
 .transfer-bar > div {
   height: 100%;
-  background: #ffb454;
+  background: var(--amber);
   transition: width 0.15s linear;
 }
 
@@ -634,23 +693,23 @@ button.danger {
   padding: 0;
   border: none;
   background: transparent;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 10px;
   cursor: pointer;
 }
 
 .transfer-card-foot button:hover {
-  color: #ffb454;
+  color: var(--amber);
 }
 
 .danger-text {
-  color: #ff6b6b;
+  color: var(--red);
 }
 
 .transfer-meta {
   flex: 1;
   overflow: hidden;
-  color: #8b98ab;
+  color: var(--fog);
   font-family: "IBM Plex Mono", monospace;
   font-size: 10px;
   text-overflow: ellipsis;
@@ -667,7 +726,7 @@ button.danger {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 6px;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
 }
 
@@ -675,7 +734,7 @@ button.danger {
   padding: 0;
   border: none;
   background: transparent;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 10px;
   cursor: pointer;
 }
@@ -685,24 +744,24 @@ button.danger {
   align-items: center;
   gap: 6px;
   padding: 2px 0;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
 }
 
 .transfer-history-name {
   flex: 1;
   overflow: hidden;
-  color: #e6edf5;
+  color: var(--snow);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .transfer-history-row .ok {
-  color: #3fd68f;
+  color: var(--signal);
 }
 
 .transfer-history-row .err {
-  color: #ff6b6b;
+  color: var(--red);
 }
 
 /* 冲突与权限弹窗 */
@@ -718,12 +777,12 @@ button.danger {
 }
 
 .conflict-sizes span {
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
 }
 
 .conflict-sizes b {
-  color: #e6edf5;
+  color: var(--snow);
   font-family: "IBM Plex Mono", monospace;
   font-size: 12.5px;
 }
@@ -732,7 +791,7 @@ button.danger {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
 }
 
@@ -748,7 +807,7 @@ button.danger {
   grid-template-columns: 72px 1fr 1fr 1fr;
   align-items: center;
   justify-items: center;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
 }
 
@@ -758,17 +817,17 @@ button.danger {
 }
 
 .perm-row span {
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
 }
 
 .perm-octal {
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
 }
 
 .perm-octal b {
-  color: #ffb454;
+  color: var(--amber);
   font-family: "IBM Plex Mono", monospace;
   font-size: 13px;
 }
@@ -788,18 +847,18 @@ button.danger {
   flex-direction: column;
   gap: 4px;
   padding: 10px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: #0f141d;
+  background: var(--ink0);
 }
 
 .metric-label {
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
 }
 
 .metric-value {
-  color: #e6edf5;
+  color: var(--snow);
   font-family: "Maple Mono", monospace;
   font-size: 15px;
 }
@@ -811,28 +870,28 @@ button.danger {
 }
 
 .telemetry-caption {
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
 }
 
 .sparkline {
   width: 100%;
   height: 80px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: #0f141d;
+  background: var(--ink0);
 }
 
 .mem-bar {
   height: 8px;
   overflow: hidden;
   border-radius: 4px;
-  background: #2a3547;
+  background: var(--line);
 }
 
 .mem-fill {
   height: 100%;
-  background: #ffb454;
+  background: var(--amber);
 }
 
 /* macOS 结构对齐：brand 条 + rail 212 + tabbar 40 + 内容区 */
@@ -863,8 +922,8 @@ button.danger {
   flex-direction: column;
   gap: 14px;
   padding: 12px;
-  border-right: 1px solid #2a3547;
-  background: #151c28;
+  border-right: 1px solid var(--line);
+  background: var(--ink1);
 }
 
 .rail-block {
@@ -877,7 +936,7 @@ button.danger {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #4d5b72;
+  color: var(--faint);
   font-family: "IBM Plex Mono", monospace;
   font-size: 10px;
   letter-spacing: 1.5px;
@@ -890,12 +949,12 @@ button.danger {
 }
 
 .phase-dot.connected {
-  background: #3fd68f;
-  box-shadow: 0 0 6px #3fd68f;
+  background: var(--signal);
+  box-shadow: 0 0 6px var(--signal);
 }
 
 .phase-dot.connecting {
-  background: #e5c07b;
+  background: var(--yellow);
 }
 
 .rail-kv,
@@ -903,14 +962,14 @@ button.danger {
   display: grid;
   grid-template-columns: 42px 1fr;
   gap: 4px 8px;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
 }
 
 .rail-kv b,
 .rail-metrics b {
   overflow: hidden;
-  color: #e6edf5;
+  color: var(--snow);
   font-family: "Maple Mono", monospace;
   font-size: 11.5px;
   font-weight: 400;
@@ -919,12 +978,12 @@ button.danger {
 }
 
 .rail-kv .accent {
-  color: #ffb454;
+  color: var(--amber);
 }
 
 .rail-empty,
 .rail-footer {
-  color: #4d5b72;
+  color: var(--faint);
   font-size: 10px;
 }
 
@@ -935,29 +994,29 @@ button.danger {
 .rail-spark {
   width: 100%;
   height: 44px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 4px;
-  background: #0f141d;
+  background: var(--ink0);
 }
 
 .rail-error {
-  color: #f2555a;
+  color: var(--alert);
   font-size: 10px;
 }
 
 .rail-settings {
   width: 100%;
   height: 30px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
   background: transparent;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
 }
 
 .rail-settings:hover {
-  border-color: #ffb454;
-  color: #ffb454;
+  border-color: var(--amber);
+  color: var(--amber);
 }
 
 .tabbar {
@@ -980,21 +1039,21 @@ button.danger {
   height: 26px;
   padding: 0 10px;
   flex: 0 0 auto;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
   background: transparent;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
 }
 
 .tabbar-btn:hover:not(:disabled) {
-  border-color: #ffb454;
-  color: #ffb454;
+  border-color: var(--amber);
+  color: var(--amber);
 }
 
 .tabbar-btn.active {
-  border-color: #ffb454;
-  color: #ffb454;
+  border-color: var(--amber);
+  color: var(--amber);
 }
 
 .tabbar-btn:disabled {
@@ -1011,9 +1070,9 @@ button.danger {
 }
 
 .tabbar .tab.active {
-  border-color: #2a3547;
-  background: #0f141d;
-  box-shadow: inset 0 -2px 0 #ffb454;
+  border-color: var(--line);
+  background: var(--ink0);
+  box-shadow: inset 0 -2px 0 var(--amber);
 }
 
 .panes {
@@ -1063,8 +1122,8 @@ button.danger {
   gap: 12px;
   overflow: auto;
   padding: 18px;
-  border-left: 1px solid #2a3547;
-  background: #151c28;
+  border-left: 1px solid var(--line);
+  background: var(--ink1);
 }
 
 .drawer-head {
@@ -1075,7 +1134,7 @@ button.danger {
 
 .drawer-head h2 {
   margin: 0;
-  color: #ffb454;
+  color: var(--amber);
   font-size: 15px;
 }
 
@@ -1085,7 +1144,7 @@ button.danger {
   position: absolute;
   inset: 0;
   overflow: auto;
-  background: #0f141d;
+  background: var(--ink0);
 }
 
 .home-inner {
@@ -1099,23 +1158,23 @@ button.danger {
 
 .home-head h1 {
   margin: 0;
-  color: #e6edf5;
+  color: var(--snow);
   font-size: 19px;
   font-weight: 600;
 }
 
 .home-head p {
   margin: 4px 0 0;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
 }
 
 .qc-panel {
   margin-top: 18px;
   overflow: hidden;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: #151c28;
+  background: var(--ink1);
 }
 
 .qc-toolbar {
@@ -1125,18 +1184,18 @@ button.danger {
   box-sizing: border-box;
   height: 36px;
   padding: 0 14px;
-  border-bottom: 1px solid #2a3547;
+  border-bottom: 1px solid var(--line);
 }
 
 .qc-cap {
-  color: #8b98ab;
+  color: var(--fog);
   font-family: "IBM Plex Mono", monospace;
   font-size: 11px;
   letter-spacing: 2px;
 }
 
 .qc-count {
-  color: #ffb454;
+  color: var(--amber);
   font-family: "IBM Plex Mono", monospace;
   font-size: 11px;
 }
@@ -1147,13 +1206,13 @@ button.danger {
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
 }
 
 .hint-btn:hover {
-  background: #1c2534;
-  color: #e6edf5;
+  background: var(--ink2);
+  color: var(--snow);
 }
 
 .qc-quick {
@@ -1163,13 +1222,13 @@ button.danger {
   height: 30px;
   margin: 10px 14px;
   padding: 0 12px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 15px;
-  background: #0f141d;
+  background: var(--ink0);
 }
 
 .qc-arrow {
-  color: #8b98ab;
+  color: var(--fog);
   font-family: "IBM Plex Mono", monospace;
   font-size: 12px;
 }
@@ -1179,14 +1238,14 @@ button.danger {
   border: 0;
   outline: 0;
   background: transparent;
-  color: #e6edf5;
+  color: var(--snow);
   font-family: inherit;
   font-size: 12px;
   user-select: text;
 }
 
 .qc-quick input::placeholder {
-  color: #8b98ab;
+  color: var(--fog);
 }
 
 .qc-list {
@@ -1198,8 +1257,8 @@ button.danger {
   align-items: center;
   gap: 14px;
   padding: 9px 14px;
-  border-bottom: 1px solid rgba(42, 53, 71, 0.45);
-  color: #e6edf5;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--snow);
   font-size: 12px;
   cursor: pointer;
 }
@@ -1209,7 +1268,7 @@ button.danger {
 }
 
 .qc-row:hover {
-  background: #1c2534;
+  background: var(--ink2);
 }
 
 .qc-dot {
@@ -1217,7 +1276,7 @@ button.danger {
   height: 7px;
   flex: 0 0 7px;
   border-radius: 50%;
-  background: #3a465a;
+  background: var(--dot);
 }
 
 .qc-name {
@@ -1232,7 +1291,7 @@ button.danger {
   width: 140px;
   flex: 0 0 140px;
   overflow: hidden;
-  color: #8b98ab;
+  color: var(--fog);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1241,7 +1300,7 @@ button.danger {
   width: 80px;
   flex: 0 0 80px;
   overflow: hidden;
-  color: #8b98ab;
+  color: var(--fog);
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1256,12 +1315,12 @@ button.danger {
 }
 
 .qc-empty-title {
-  color: #e6edf5;
+  color: var(--snow);
   font-size: 15px;
 }
 
 .qc-empty-sub {
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
 }
 
@@ -1273,12 +1332,12 @@ button.danger {
 
 .modal,
 .drawer {
-  background: #1c2534;
+  background: var(--ink2);
 }
 
 .modal-backdrop,
 .drawer-backdrop {
-  background: rgba(5, 8, 13, 0.45);
+  background: var(--veil);
 }
 
 .tabbar .tab {
@@ -1302,16 +1361,16 @@ button.danger {
   height: 7px;
   flex: 0 0 7px;
   border-radius: 50%;
-  background: #3a465a;
+  background: var(--dot);
 }
 
 .tab-dot.connected {
-  background: #3fd68f;
-  box-shadow: 0 0 6px #3fd68f;
+  background: var(--signal);
+  box-shadow: 0 0 6px var(--signal);
 }
 
 .tab-dot.connecting {
-  background: #5aa9e6;
+  background: var(--wave);
 }
 
 .tabbar-btn.icon-btn {
@@ -1333,7 +1392,7 @@ button.danger {
 }
 
 .pane-inner {
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 2px;
 }
 
@@ -1345,7 +1404,7 @@ button.danger {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(5, 8, 13, 0.45);
+  background: var(--veil);
 }
 
 .manager-panel {
@@ -1356,9 +1415,9 @@ button.danger {
   min-height: 420px;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: #1c2534;
+  background: var(--ink2);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 
@@ -1367,34 +1426,34 @@ button.danger {
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
-  border-bottom: 1px solid #2a3547;
+  border-bottom: 1px solid var(--line);
 }
 
 .manager-tool {
   height: 26px;
   padding: 0 9px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 5px;
   background: transparent;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
   cursor: pointer;
 }
 
 .manager-tool:hover:not(:disabled) {
-  border-color: #ffb454;
-  color: #ffb454;
+  border-color: var(--amber);
+  color: var(--amber);
 }
 
 .manager-search {
   flex: 1;
   height: 26px;
   padding: 0 12px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 13px;
   outline: none;
-  background: #0f141d;
-  color: #e6edf5;
+  background: var(--ink0);
+  color: var(--snow);
   font-family: inherit;
   font-size: 12px;
   user-select: text;
@@ -1412,9 +1471,9 @@ button.danger {
   margin: 10px 14px;
   padding: 8px;
   overflow: auto;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: #0f141d;
+  background: var(--ink0);
 }
 
 .manager-group {
@@ -1437,25 +1496,25 @@ button.danger {
 }
 
 .manager-folder {
-  color: #ffb454;
+  color: var(--amber);
   font-size: 12.5px;
 }
 
 .manager-folder:hover,
 .manager-host:hover {
-  background: rgba(28, 37, 52, 0.6);
+  background: var(--hover);
 }
 
 .manager-folder.selected,
 .manager-host.selected {
-  background: #1c2534;
-  box-shadow: inset 0 0 0 1px #5aa9e6;
+  background: var(--ink2);
+  box-shadow: inset 0 0 0 1px var(--wave);
 }
 
 .manager-caret {
   display: inline-block;
   width: 12px;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 9px;
   transition: transform 0.15s ease;
 }
@@ -1472,13 +1531,13 @@ button.danger {
 }
 
 .manager-folder-count {
-  color: #4d5b72;
+  color: var(--faint);
   font-family: "IBM Plex Mono", monospace;
   font-size: 11px;
 }
 
 .manager-host {
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12.5px;
 }
 
@@ -1495,7 +1554,7 @@ button.danger {
 .manager-host-name {
   flex: 1;
   overflow: hidden;
-  color: #e6edf5;
+  color: var(--snow);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1503,7 +1562,7 @@ button.danger {
 .manager-host-user {
   max-width: 90px;
   overflow: hidden;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1531,17 +1590,17 @@ button.danger {
   padding: 0 4px;
   border: none;
   background: transparent;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
   cursor: pointer;
 }
 
 .row-action:hover {
-  color: #ffb454;
+  color: var(--amber);
 }
 
 .row-action.danger:hover {
-  color: #ff6b6b;
+  color: var(--red);
 }
 
 .manager-empty {
@@ -1551,13 +1610,13 @@ button.danger {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
 }
 
 mark {
-  background: rgba(255, 180, 84, 0.25);
-  color: #ffd483;
+  background: var(--amber-veil);
+  color: var(--amber-soft);
 }
 
 .manager-form {
@@ -1568,7 +1627,7 @@ mark {
   gap: 8px;
   overflow: hidden;
   padding: 12px;
-  border-left: 1px solid #2a3547;
+  border-left: 1px solid var(--line);
 }
 
 /* 表单字段区独立滚动，底部取消/保存常驻（对齐 macOS） */
@@ -1596,7 +1655,7 @@ mark {
 
 .manager-field > span {
   overflow: hidden;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
   text-align: right;
   text-overflow: ellipsis;
@@ -1611,11 +1670,11 @@ mark {
   height: 26px;
   min-width: 0;
   padding: 0 8px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 5px;
   outline: none;
-  background: #0f141d;
-  color: #e6edf5;
+  background: var(--ink0);
+  color: var(--snow);
   font-family: inherit;
   font-size: 12px;
   user-select: text;
@@ -1626,7 +1685,7 @@ mark {
 .hop-row select:focus,
 .dialog-field input:focus,
 .dialog-input:focus {
-  border-color: #5aa9e6;
+  border-color: var(--wave);
 }
 
 .field-inline {
@@ -1640,15 +1699,15 @@ mark {
 }
 
 .form-hint {
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
   line-height: 1.5;
 }
 
 .form-collapse {
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: #151c28;
+  background: var(--ink1);
 }
 
 .form-collapse-head {
@@ -1660,13 +1719,13 @@ mark {
   padding: 0 12px;
   border: none;
   background: transparent;
-  color: #e6edf5;
+  color: var(--snow);
   font-size: 12.5px;
   cursor: pointer;
 }
 
 .form-collapse-head:hover {
-  color: #ffb454;
+  color: var(--amber);
 }
 
 .form-collapse-body {
@@ -1684,7 +1743,7 @@ mark {
 
 .hop-index {
   width: 12px;
-  color: #8b98ab;
+  color: var(--fog);
   font-family: "IBM Plex Mono", monospace;
   font-size: 11px;
 }
@@ -1698,7 +1757,7 @@ mark {
   padding: 0;
   border: none;
   background: transparent;
-  color: #ffb454;
+  color: var(--amber);
   font-size: 11px;
   cursor: pointer;
 }
@@ -1709,7 +1768,7 @@ mark {
   gap: 8px;
   margin-top: auto;
   padding-top: 8px;
-  border-top: 1px solid #2a3547;
+  border-top: 1px solid var(--line);
 }
 
 .manager-foot {
@@ -1717,8 +1776,8 @@ mark {
   height: 32px;
   align-items: center;
   padding: 0 14px;
-  border-top: 1px solid #2a3547;
-  color: #4d5b72;
+  border-top: 1px solid var(--line);
+  color: var(--faint);
   font-size: 11px;
 }
 
@@ -1729,7 +1788,7 @@ mark {
 
 .dialog-text {
   margin: 0;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -1739,7 +1798,7 @@ mark {
   grid-template-columns: 72px 1fr;
   align-items: center;
   gap: 8px;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 12px;
 }
 
@@ -1748,16 +1807,16 @@ mark {
 }
 
 .dialog-field input[readonly] {
-  color: #8b98ab;
+  color: var(--fog);
 }
 
 .dialog-error {
-  color: #ff6b6b;
+  color: var(--red);
   font-size: 11px;
 }
 
 .dialog-hint {
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
 }
 
@@ -1778,9 +1837,9 @@ mark {
   z-index: 201;
   min-width: 120px;
   padding: 4px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: #151c28;
+  background: var(--ink1);
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
 }
 
@@ -1791,15 +1850,15 @@ mark {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #e6edf5;
+  color: var(--snow);
   font-size: 12px;
   text-align: left;
   cursor: pointer;
 }
 
 .context-menu button:hover {
-  background: #1c2534;
-  color: #ffb454;
+  background: var(--ink2);
+  color: var(--amber);
 }
 
 .toast {
@@ -1809,21 +1868,21 @@ mark {
   z-index: 300;
   max-width: 420px;
   padding: 9px 14px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: #151c28;
-  color: #e6edf5;
+  background: var(--ink1);
+  color: var(--snow);
   font-size: 12px;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
 }
 
 .toast.ok {
-  border-color: #3fd68f;
+  border-color: var(--signal);
 }
 
 .toast.err {
-  border-color: #ff6b6b;
-  color: #ff8b8b;
+  border-color: var(--red);
+  color: var(--red-soft);
 }
 
 .settings-scroll {
@@ -1839,14 +1898,14 @@ mark {
   flex-direction: column;
   gap: 8px;
   padding: 10px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: #151c28;
+  background: var(--ink1);
 }
 
 .settings-section h3 {
   margin: 0;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
   font-weight: 500;
 }
@@ -1856,7 +1915,7 @@ mark {
   grid-template-columns: 120px 1fr;
   align-items: center;
   gap: 10px;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
 }
 
@@ -1864,11 +1923,11 @@ mark {
 .settings-row select {
   height: 26px;
   padding: 0 8px;
-  border: 1px solid #2a3547;
+  border: 1px solid var(--line);
   border-radius: 5px;
   outline: none;
-  background: #0f141d;
-  color: #e6edf5;
+  background: var(--ink0);
+  color: var(--snow);
   font-family: inherit;
   font-size: 12px;
 }
@@ -1887,12 +1946,12 @@ mark {
   height: 15px;
   border-radius: 8px;
   appearance: none;
-  background: #2a3547;
+  background: var(--line);
   cursor: pointer;
 }
 
 .toggle:checked {
-  background: #ffb454;
+  background: var(--amber);
 }
 
 .toggle::after {
@@ -1902,14 +1961,14 @@ mark {
   width: 11px;
   height: 11px;
   border-radius: 50%;
-  background: #e6edf5;
+  background: var(--snow);
   content: "";
   transition: left 0.12s ease;
 }
 
 .toggle:checked::after {
   left: 15px;
-  background: #1a1206;
+  background: var(--on-amber);
 }
 
 /* 设置抽屉：无底部按钮，滚动区独立，细滚动条常显 */
@@ -1923,7 +1982,7 @@ mark {
   overflow-x: hidden;
   padding-right: 4px;
   scrollbar-width: thin;
-  scrollbar-color: #3a465a transparent;
+  scrollbar-color: var(--dot) transparent;
 }
 
 .settings-scroll::-webkit-scrollbar {
@@ -1934,12 +1993,12 @@ mark {
 .settings-scroll::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   border-radius: 4px;
-  background: #3a465a;
+  background: var(--dot);
   background-clip: content-box;
 }
 
 .settings-scroll::-webkit-scrollbar-thumb:hover {
-  background: #4d5b72;
+  background: var(--faint);
   background-clip: content-box;
 }
 
@@ -1951,13 +2010,13 @@ mark {
   border: none;
   border-radius: 5px;
   background: transparent;
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 15px;
   cursor: pointer;
 }
 
 .drawer-close:hover {
-  color: #ffb454;
+  color: var(--amber);
 }
 
 .settings-number {
@@ -1972,22 +2031,22 @@ mark {
   padding: 0;
   border: none;
   border-radius: 4px;
-  background: #0f141d;
-  color: #8b98ab;
+  background: var(--ink0);
+  color: var(--fog);
   font-size: 12px;
   cursor: pointer;
 }
 
 .settings-number button:hover {
-  color: #ffb454;
+  color: var(--amber);
 }
 
 .settings-number span {
   min-width: 52px;
   padding: 4px 0;
   border-radius: 5px;
-  background: #0f141d;
-  color: #e6edf5;
+  background: var(--ink0);
+  color: var(--snow);
   font-family: "IBM Plex Mono", monospace;
   font-size: 12px;
   text-align: center;
@@ -1995,7 +2054,7 @@ mark {
 
 .settings-number em,
 .settings-hint {
-  color: #8b98ab;
+  color: var(--fog);
   font-size: 11px;
   font-style: normal;
 }
@@ -2011,6 +2070,111 @@ mark {
 }
 
 .toast.info {
-  border-color: #5c8dff;
-  color: #8ab4ff;
+  border-color: var(--wave-deep);
+  color: var(--wave-soft);
+}
+
+/* 隧道面板 */
+.tunnel-panel {
+  width: 520px;
+}
+
+.tunnel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tunnel-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.tunnel-close {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fog);
+  font-size: 15px;
+}
+
+.tunnel-close:hover {
+  background: var(--ink2);
+  color: var(--snow);
+}
+
+.tunnel-list {
+  display: flex;
+  max-height: 320px;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  overflow-y: auto;
+}
+
+.tunnel-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--ink1);
+}
+
+.tunnel-kind {
+  width: 20px;
+  color: var(--amber);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+}
+
+.tunnel-info {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tunnel-name {
+  overflow: hidden;
+  color: var(--snow);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tunnel-summary {
+  overflow: hidden;
+  color: var(--fog);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tunnel-summary.ok {
+  color: var(--signal);
+}
+
+.tunnel-state {
+  flex-shrink: 0;
+  color: var(--fog);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+}
+
+.tunnel-state.ok {
+  color: var(--signal);
+}
+
+.tunnel-state.err {
+  color: var(--alert);
+}
+
+.tunnel-empty {
+  padding: 24px 0;
+  text-align: center;
 }
