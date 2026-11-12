@@ -94,6 +94,12 @@ export default function App() {
   /// 编辑装载序号：防止快速切换主机时旧密码回填到新表单
   const editSeq = useRef(0);
 
+  /// 标签拖动排序与右键重命名
+  const dragTabId = useRef<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; id: string } | null>(null);
+
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
   const showHome = activeTab === null;
   const showSftp = activeTab?.view === "sftp";
@@ -182,6 +188,23 @@ export default function App() {
     if (activeId === id) {
       setActiveId(next[Math.min(index, next.length - 1)]?.id ?? null);
     }
+  }
+
+  function renameTab(id: string, title: string) {
+    setTabs((prev) => prev.map((tab) => (tab.id === id ? { ...tab, title } : tab)));
+  }
+
+  /// 拖动排序：把源标签移动到目标标签的位置
+  function reorderTabs(sourceId: string, targetId: string) {
+    setTabs((prev) => {
+      const from = prev.findIndex((tab) => tab.id === sourceId);
+      const to = prev.findIndex((tab) => tab.id === targetId);
+      if (from < 0 || to < 0 || from === to) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved);
+      return next;
+    });
   }
 
   function setStatus(tabId: string, status: string) {
@@ -319,15 +342,60 @@ export default function App() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) return;
-      if (event.key.toLowerCase() === "t") {
+      const ctrl = event.ctrlKey || event.metaKey;
+      if (!ctrl) return;
+      const key = event.key.toLowerCase();
+      // Ctrl+Shift 系：T 新标签 / W 关标签 / M 管理器 / 1..9 切标签
+      if (event.shiftKey) {
+        if (key === "t") {
+          event.preventDefault();
+          createLocal();
+          return;
+        }
+        if (key === "w") {
+          event.preventDefault();
+          if (activeId) closeTab(activeId);
+          return;
+        }
+        if (key === "m") {
+          event.preventDefault();
+          setManagerDraft(emptyBookmark());
+          setManagerPassword("");
+          setManagerError("");
+          setManagerStartNew(false);
+          setShowManager(true);
+          return;
+        }
+        const digit = /^Digit([1-9])$/.exec(event.code);
+        if (digit) {
+          const target = tabs[Number(digit[1]) - 1];
+          if (target) {
+            event.preventDefault();
+            setActiveId(target.id);
+          }
+          return;
+        }
+        return;
+      }
+      // 字号缩放：Ctrl+= 放大 / Ctrl+- 缩小 / Ctrl+0 重置（范围与设置抽屉一致 12..24）
+      const clamp = (value: number) => Math.min(24, Math.max(12, value));
+      if (key === "=" || key === "+") {
         event.preventDefault();
-        createLocal();
+        settingsDirty.current = true;
+        setSettings((prev) => ({ ...prev, fontSize: clamp(prev.fontSize + 1) }));
+      } else if (key === "-") {
+        event.preventDefault();
+        settingsDirty.current = true;
+        setSettings((prev) => ({ ...prev, fontSize: clamp(prev.fontSize - 1) }));
+      } else if (key === "0") {
+        event.preventDefault();
+        settingsDirty.current = true;
+        setSettings((prev) => ({ ...prev, fontSize: DEFAULT_SETTINGS.fontSize }));
       }
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [tabs]);
+  }, [tabs, activeId]);
 
   return (
     <div className="app">
@@ -358,11 +426,67 @@ export default function App() {
               {tabs.map((tab) => (
                 <div
                   key={tab.id}
-                  className={`tab ${tab.id === activeId ? "active" : ""}`}
+                  className={`tab ${tab.id === activeId ? "active" : ""} ${
+                    tab.id === dragOverId ? "drag-over" : ""
+                  }`}
+                  draggable={renamingId !== tab.id}
                   onClick={() => setActiveId(tab.id)}
+                  onContextMenu={(event) => {
+                    // 标签右键：重命名 / 关闭
+                    event.preventDefault();
+                    setTabMenu({ x: event.clientX, y: event.clientY, id: tab.id });
+                  }}
+                  onDragStart={(event) => {
+                    dragTabId.current = tab.id;
+                    event.dataTransfer.effectAllowed = "move";
+                    event.dataTransfer.setData("text/plain", tab.id);
+                  }}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = "move";
+                    if (dragTabId.current && dragTabId.current !== tab.id) {
+                      setDragOverId(tab.id);
+                    }
+                  }}
+                  onDragLeave={() => setDragOverId((prev) => (prev === tab.id ? null : prev))}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    const source = dragTabId.current;
+                    setDragOverId(null);
+                    dragTabId.current = null;
+                    if (source && source !== tab.id) reorderTabs(source, tab.id);
+                  }}
+                  onDragEnd={() => {
+                    dragTabId.current = null;
+                    setDragOverId(null);
+                  }}
                 >
                   <span className={`tab-dot ${dotClass(tab.status)}`} />
-                  <span className="tab-title">{tab.title}</span>
+                  {renamingId === tab.id ? (
+                    <input
+                      className="tab-rename-input"
+                      autoFocus
+                      defaultValue={tab.title}
+                      onClick={(event) => event.stopPropagation()}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          const value = event.currentTarget.value.trim();
+                          if (value) renameTab(tab.id, value);
+                          setRenamingId(null);
+                        } else if (event.key === "Escape") {
+                          setRenamingId(null);
+                        }
+                      }}
+                      onBlur={(event) => {
+                        const value = event.currentTarget.value.trim();
+                        if (value) renameTab(tab.id, value);
+                        setRenamingId(null);
+                      }}
+                    />
+                  ) : (
+                    <span className="tab-title">{tab.title}</span>
+                  )}
                   <span
                     className="tab-close"
                     role="button"
@@ -590,6 +714,37 @@ export default function App() {
       )}
 
       {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}
+      {tabMenu && (
+        <>
+          <div
+            className="menu-backdrop"
+            onClick={() => setTabMenu(null)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setTabMenu(null);
+            }}
+          />
+          <div className="context-menu" style={{ left: tabMenu.x, top: tabMenu.y }}>
+            <button
+              onClick={() => {
+                setRenamingId(tabMenu.id);
+                setTabMenu(null);
+              }}
+            >
+              重命名
+            </button>
+            <button
+              onClick={() => {
+                closeTab(tabMenu.id);
+                setTabMenu(null);
+              }}
+            >
+              关闭标签
+            </button>
+          </div>
+        </>
+      )}
+
     </div>
   );
 }

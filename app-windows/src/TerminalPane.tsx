@@ -77,6 +77,7 @@ export default function TerminalPane({
   const connectionRef = useRef(connection);
   const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyPrompt | null>(null);
   const [authPrompt, setAuthPrompt] = useState<AuthPrompt | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [authAnswers, setAuthAnswers] = useState<string[]>([]);
 
   activeRef.current = active;
@@ -111,6 +112,30 @@ export default function TerminalPane({
       // WebGL 不可用时退回 xterm 默认渲染。
     }
     fit.fit();
+    // Windows 惯例快捷键：Ctrl+Shift+C 复制（有选区时）、Ctrl+Shift+V 粘贴、Ctrl+Shift+K 清屏
+    // 返回 false 阻止 xterm 把按键写入终端
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== "keydown") return true;
+      if (!event.ctrlKey || !event.shiftKey) return true;
+      if (event.code === "KeyC" && term.hasSelection()) {
+        void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+        return false;
+      }
+      if (event.code === "KeyV") {
+        void navigator.clipboard
+          .readText()
+          .then((text) => {
+            if (text) term.paste(text);
+          })
+          .catch(() => {});
+        return false;
+      }
+      if (event.code === "KeyK") {
+        term.clear();
+        return false;
+      }
+      return true;
+    });
     termRef.current = term;
     fitRef.current = fit;
 
@@ -310,7 +335,64 @@ export default function TerminalPane({
 
   return (
     <>
-      <div className="terminal-host" ref={hostRef} />
+      <div
+        className="terminal-host"
+        ref={hostRef}
+        onContextMenu={(event) => {
+          // 终端右键菜单：复制/粘贴/清屏（对齐 macOS baseEntries，搜索与快速命令后续批次）
+          event.preventDefault();
+          setCtxMenu({ x: event.clientX, y: event.clientY });
+        }}
+      />
+
+      {ctxMenu && (
+        <>
+          <div
+            className="menu-backdrop"
+            onClick={() => setCtxMenu(null)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setCtxMenu(null);
+            }}
+          />
+          <div className="context-menu" style={{ left: ctxMenu.x, top: ctxMenu.y }}>
+            <button
+              disabled={!termRef.current?.hasSelection()}
+              onClick={() => {
+                const term = termRef.current;
+                const selection = term?.getSelection() ?? "";
+                if (selection) void navigator.clipboard.writeText(selection).catch(() => {});
+                setCtxMenu(null);
+              }}
+            >
+              复制
+            </button>
+            <button
+              onClick={() => {
+                const term = termRef.current;
+                setCtxMenu(null);
+                if (!term) return;
+                void navigator.clipboard
+                  .readText()
+                  .then((text) => {
+                    if (text) term.paste(text);
+                  })
+                  .catch(() => {});
+              }}
+            >
+              粘贴
+            </button>
+            <button
+              onClick={() => {
+                termRef.current?.clear();
+                setCtxMenu(null);
+              }}
+            >
+              清屏
+            </button>
+          </div>
+        </>
+      )}
 
       {hostKeyPrompt && (
         <div className="modal-backdrop">

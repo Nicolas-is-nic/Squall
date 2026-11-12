@@ -11,6 +11,7 @@ use tauri::ipc::Channel;
 use tauri::ipc::InvokeResponseBody;
 use tauri::AppHandle;
 use tauri::State;
+use tauri::Manager;
 
 fn err_text(e: squall_core::error::ScError) -> String {
     format!("{}: {}", e.code, e.message)
@@ -272,6 +273,13 @@ fn base64_encode(data: &[u8]) -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 单实例锁必须最先注册：二次启动时取消最小化并聚焦已有窗口
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(SessionHub::new()))
         .manage(Arc::new(Store::new()))

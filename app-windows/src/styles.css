@@ -256,6 +256,21 @@ button.ghost {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tab.drag-over {
+  box-shadow: inset 0 0 0 1px #5aa9e6;
+}
+
+.tab-rename-input {
+  width: 120px;
+  padding: 1px 4px;
+  border: 1px solid #5aa9e6;
+  border-radius: 3px;
+  background: #0f141d;
+  color: #e6edf5;
+  font-size: 12px;
+  outline: none;
+}
+
 
 .tab-close {
   width: 16px;
