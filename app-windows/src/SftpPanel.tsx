@@ -38,7 +38,6 @@ type Props = {
   onToast: (kind: "ok" | "err", text: string) => void;
 };
 
-const DRAG_TYPE = "application/x-squall-entry";
 
 /// SFTP 双栏面板（对齐 macOS SftpPanelView）：左本地右远程，导航/表头/右键/拖拽/冲突/传输浮窗
 export default function SftpPanel({ sessionId, clientKey, visible, settings, transfers, onToast }: Props) {
@@ -535,6 +534,43 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
     return unregister;
   }, [sessionId, remotePath, localPath, transfers]);
 
+
+  // 外部文件拖入（原生拖放开启后经 webview onDragDrop 事件）：落到远程栏即上传
+  useEffect(() => {
+    if (!visible) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    // 原生拖放事件（dragDropEnabled 开启后走 tauri://drag-drop）
+    void listen<{
+      type: "enter" | "over" | "drop" | "leave";
+      paths: string[];
+      position: { x: number; y: number };
+    }>("tauri://drag-drop", (event) => {
+      const payload = event.payload;
+      if (payload.type !== "drop") return;
+      const paths = payload.paths;
+      if (!paths || paths.length === 0) return;
+      // position 为物理像素，换算 CSS 坐标后做落点命中
+      const scale = window.devicePixelRatio || 1;
+      const x = payload.position.x / scale;
+      const y = payload.position.y / scale;
+      const el = document.elementFromPoint(x, y);
+      const pane = el?.closest(".sftp-pane") as HTMLElement | null;
+      if (pane?.dataset.side !== "remote") return;
+      for (const item of paths) {
+        void uploadFile(item, remoteJoin(remotePath, baseName(item)));
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+    // remotePath 变化即重挂（上传目标目录取最新值）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, remotePath]);
   return (
     <div className={`sftp-panel ${visible ? "" : "hidden"}`} onClick={() => setMenu(null)}>
       <div className="sftp-panes">
@@ -814,6 +850,32 @@ type DropPayload = {
   items: { name: string; isDir: boolean }[];
 };
 
+
+/// 页内拖动源栏标记（两栏实例共享，目标栏高亮判定用）
+let paneDragFrom: PaneSide | null = null;
+
+/// 拖动浮签（跟随指针的 ghost）
+let dragGhost: HTMLDivElement | null = null;
+
+function ensureGhost(drag: { entry: Entry }) {
+  if (dragGhost) return;
+  const ghost = document.createElement("div");
+  ghost.className = "drag-ghost";
+  ghost.textContent = drag.entry.name;
+  document.body.appendChild(ghost);
+  dragGhost = ghost;
+}
+
+function moveGhost(x: number, y: number) {
+  if (!dragGhost) return;
+  dragGhost.style.left = `${x + 10}px`;
+  dragGhost.style.top = `${y + 10}px`;
+}
+
+function removeGhost() {
+  dragGhost?.remove();
+  dragGhost = null;
+}
 function FilePane({
   title,
   path,
@@ -880,28 +942,71 @@ function FilePane({
     [entries, showHidden, useHiddenFlag],
   );
   const [dragOver, setDragOver] = useState(false);
+  const ownSide: PaneSide = title === "本地" ? "local" : "remote";
+  /// 页内拖拽自实现（dragDropEnabled 开启后 HTML5 dragstart 被原生拖放拦截）：
+  /// 模块级：页内拖动源栏标记（两栏实例共享，目标栏高亮用）
+  /// pointerdown 记录起点，move 超阈值激活 ghost，up 时按落点栏派发
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    entry: Entry;
+    active: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    function paneSideAt(x: number, y: number): PaneSide | null {
+      const el = document.elementFromPoint(x, y);
+      const pane = el?.closest(".sftp-pane") as HTMLElement | null;
+      return (pane?.dataset.side as PaneSide | undefined) ?? null;
+    }
+    function onMove(event: PointerEvent) {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if (!drag.active && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) {
+        return;
+      }
+      drag.active = true;
+      paneDragFrom = ownSide;
+      ensureGhost(drag);
+      moveGhost(event.clientX, event.clientY);
+    }
+    function onUp(event: PointerEvent) {
+      const drag = dragRef.current;
+      dragRef.current = null;
+      paneDragFrom = null;
+      removeGhost();
+      setDragOver(false);
+      if (!drag?.active) return;
+      const side = paneSideAt(event.clientX, event.clientY);
+      if (side && side !== ownSide) {
+        onDropEntry({
+          side: ownSide,
+          panePath: path,
+          items: [{ name: drag.entry.name, isDir: drag.entry.isDir }],
+        });
+      }
+    }
+    // 目标栏高亮：两栏共享的 move 监听按落点亮自己
+    function onHover(event: PointerEvent) {
+      if (!paneDragFrom) return;
+      const side = paneSideAt(event.clientX, event.clientY);
+      setDragOver(paneDragFrom !== ownSide && side === ownSide);
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointermove", onHover);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointermove", onHover);
+      window.removeEventListener("pointerup", onUp);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ownSide, path, onDropEntry]);
 
   return (
     <div
       className={`sftp-pane ${dragOver ? "drag-over" : ""}`}
-      onDragOver={(event) => {
-        event.preventDefault();
-        setDragOver(true);
-      }}
-      onDragLeave={() => setDragOver(false)}
-      onDrop={(event) => {
-        event.preventDefault();
-        setDragOver(false);
-        const raw = event.dataTransfer.getData(DRAG_TYPE);
-        if (!raw) return;
-        try {
-          const payload = JSON.parse(raw) as DropPayload;
-          if (payload.side !== (title === "本地" ? "remote" : "local")) return;
-          onDropEntry(payload);
-        } catch {
-          // 忽略非法载荷
-        }
-      }}
+      data-side={ownSide}
     >
       <div className="sftp-nav">
         <span className="sftp-cap">{title}</span>
@@ -950,15 +1055,15 @@ function FilePane({
               onSelect(entry.name);
               onMenu(entry, event.clientX, event.clientY);
             }}
-            draggable
-            onDragStart={(event) => {
-              const payload: DropPayload = {
-                side: title === "本地" ? "local" : "remote",
-                panePath: path,
-                items: [{ name: entry.name, isDir: entry.isDir }],
+            onPointerDown={(event) => {
+              // 左键记录拖动起点（move 超阈值激活；点击/双击不受影响）
+              if (event.button !== 0) return;
+              dragRef.current = {
+                startX: event.clientX,
+                startY: event.clientY,
+                entry,
+                active: false,
               };
-              event.dataTransfer.setData(DRAG_TYPE, JSON.stringify(payload));
-              event.dataTransfer.effectAllowed = "copy";
             }}
           >
             <span className={`sftp-icon ${entry.isDir ? "dir" : ""}`}>

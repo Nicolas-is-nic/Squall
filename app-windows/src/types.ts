@@ -25,11 +25,15 @@ export type SshConfigEntry = {
 };
 export type Tab = {
   id: string;
-  clientKey: string;
   title: string;
-  connection: Connection;
+  /// 窗格槽位（单窗格 = 1 项；空槽 connection 为 null 渲染引导页）
+  panes: PaneSlot[];
+  /// 分屏布局树（pane.index 对应 panes 下标）
+  split: SplitNode;
+  /// 聚焦窗格下标（点击窗格切换；SFTP/遥测/发送以它为准）
+  focusedPane: number;
+  /// 首窗格状态（tab 标签圆点用）
   status: string;
-  sessionId: number | null;
   view: "terminal" | "sftp";
   /// 是否已打开过 SFTP（打开后常驻，切视图不销毁）
   sftpOpened: boolean;
@@ -147,3 +151,30 @@ export type TunnelRun = {
   state: string;
   message: string;
 };
+
+/// 分屏布局树（对齐 macOS SplitNode：递归 split，pane 引用窗格下标）
+export type SplitAxis = "horizontal" | "vertical";
+
+export type SplitNode =
+  | { kind: "pane"; index: number }
+  | { kind: "split"; axis: SplitAxis; ratio: number; top: SplitNode; bottom: SplitNode };
+
+/// 窗格槽位（session 可空 = 空窗格引导页；id 为稳定渲染键，布局变化不重建终端）
+export type PaneSlot = {
+  id: string;
+  /// 窗格级事件通道键（每窗格独立订阅，避免多窗格事件互串）
+  clientKey: string;
+  connection: Connection | null;
+  status: string;
+  sessionId: number | null;
+};
+
+/// 分屏预设（对齐 macOS 七种）
+export type SplitPresetKey =
+  | "single"
+  | "twoColumns"
+  | "twoRows"
+  | "threeColumns"
+  | "threeRows"
+  | "twoTopOneBottom"
+  | "oneTopTwoBottom";

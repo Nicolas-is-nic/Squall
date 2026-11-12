@@ -13,7 +13,8 @@ import QuickCommandPanel from "./QuickCommands";
 import TransferFloat from "./TransferFloat";
 import TunnelPanel from "./TunnelPanel";
 import { useTransferQueue } from "./useTransferQueue";
-import type { AppSettings, Bookmark, SshConfigEntry, Tab, TunnelConfig, TunnelRun } from "./types";
+import SplitLayout, { updateRatio } from "./SplitLayout";
+import type { AppSettings, Bookmark, Connection, SshConfigEntry, SplitNode, SplitPresetKey, Tab, TunnelConfig, TunnelRun } from "./types";
 import "./styles.css";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -102,6 +103,7 @@ export default function App() {
   const [showTunnel, setShowTunnel] = useState(false);
   const [sshConfig, setSshConfig] = useState<SshConfigEntry[]>([]);
   const [quickCmd, setQuickCmd] = useState<"normal" | "broadcast" | null>(null);
+  const [splitMenu, setSplitMenu] = useState(false);
   const localSeq = useRef(0);
   const [toast, setToast] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -115,23 +117,27 @@ export default function App() {
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; id: string } | null>(null);
 
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
+  /// 聚焦窗格（SFTP/遥测/发送以它为准）
+  const activePane = activeTab?.panes[activeTab.focusedPane] ?? null;
+  const activeConnection = activePane?.connection ?? null;
   const showHome = activeTab === null;
   const showSftp = activeTab?.view === "sftp";
-  const railTarget: RailTarget | null = activeTab
+  const railTarget: RailTarget | null = activeConnection
     ? {
-        username: activeTab.connection.kind === "ssh" ? activeTab.connection.username : "local",
-        host: activeTab.connection.kind === "ssh" ? activeTab.connection.host : "本地",
-        port: activeTab.connection.kind === "ssh" ? activeTab.connection.port : 0,
-        isLocal: activeTab.connection.kind === "local",
-        status: activeTab.status,
-        hopCount: activeTab.hopCount,
+        username: activeConnection.kind === "ssh" ? activeConnection.username : "local",
+        host: activeConnection.kind === "ssh" ? activeConnection.host : "本地",
+        port: activeConnection.kind === "ssh" ? activeConnection.port : 0,
+        isLocal: activeConnection.kind === "local",
+        status: activePane?.status ?? "",
+        hopCount: activeTab?.hopCount ?? 0,
       }
     : null;
   const telemetry =
-    activeTab?.connection.kind === "ssh" &&
-    activeTab.sessionId !== null &&
-    activeTab.status === "已连接"
-      ? { sessionId: activeTab.sessionId, clientKey: activeTab.clientKey }
+    activeConnection?.kind === "ssh" &&
+    activePane &&
+    activePane.sessionId !== null &&
+    activePane.status === "已连接"
+      ? { sessionId: activePane.sessionId, clientKey: activePane.clientKey }
       : null;
 
   useEffect(() => {
@@ -197,24 +203,42 @@ export default function App() {
     // 仅挂载一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  function addTab(connection: Tab["connection"], title: string, hopCount = 0) {
+  function addTab(connection: Connection, title: string, hopCount = 0) {
     const id = crypto.randomUUID();
-    const clientKey = crypto.randomUUID();
     setTabs((prev) => [
       ...prev,
       {
         id,
-        clientKey,
         title,
-        connection,
+        panes: [
+          {
+            id: crypto.randomUUID(),
+            clientKey: crypto.randomUUID(),
+            connection,
+            status: "正在连接...",
+            sessionId: null,
+          },
+        ],
+        split: { kind: "pane", index: 0 },
+        focusedPane: 0,
         status: "正在连接...",
-        sessionId: null,
         view: "terminal",
         sftpOpened: false,
         hopCount,
       },
     ]);
     setActiveId(id);
+  }
+
+  /// 窗格级状态更新（paneId 由 TerminalPane 上报）
+  function setStatus(paneId: string, status: string) {
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (!tab.panes.some((pane) => pane.id === paneId)) return tab;
+        const panes = tab.panes.map((pane) => (pane.id === paneId ? { ...pane, status } : pane));
+        return { ...tab, panes, status: panes[0]?.status ?? tab.status };
+      }),
+    );
   }
 
   function createLocal() {
@@ -278,14 +302,16 @@ export default function App() {
     });
   }
 
-  function setStatus(tabId: string, status: string) {
-    setTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, status } : tab)));
+  function setSession(paneId: string, sessionId: number | null) {
+    // TerminalPane 卸载时上报 null：仅清对应窗格，不动其他窗格
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (!tab.panes.some((pane) => pane.id === paneId)) return tab;
+        const panes = tab.panes.map((pane) => (pane.id === paneId ? { ...pane, sessionId } : pane));
+        return { ...tab, panes };
+      }),
+    );
   }
-
-  function setSession(tabId: string, sessionId: number | null) {
-    setTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, sessionId } : tab)));
-  }
-
   function toggleSftp(tabId: string) {
     setTabs((prev) =>
       prev.map((tab) =>
@@ -377,19 +403,23 @@ export default function App() {
   }
 
   function connectBookmark(bookmark: Bookmark) {
-    // 凭据与跳板由后端按书签解析，密码不经过前端
-    addTab(
-      {
-        kind: "ssh",
-        host: bookmark.host,
-        port: bookmark.port || 22,
-        username: bookmark.username,
-        password: "",
-        bookmarkId: bookmark.id,
-      },
-      bookmark.title || bookmark.host,
-      hopCountOf(bookmarks, bookmark.id, new Set()),
-    );
+    const connection: Connection = {
+      kind: "ssh",
+      host: bookmark.host,
+      port: bookmark.port || 22,
+      username: bookmark.username,
+      password: "",
+      bookmarkId: bookmark.id,
+    };
+    const hopCount = hopCountOf(bookmarks, bookmark.id, new Set());
+    // 空窗格引导页发起的连接：填入目标窗格而非新开 tab
+    const pending = pendingPaneRef.current;
+    if (pending) {
+      pendingPaneRef.current = null;
+      fillPane(pending.tabId, pending.paneIndex, connection, bookmark.title || bookmark.host);
+    } else {
+      addTab(connection, bookmark.title || bookmark.host, hopCount);
+    }
     setManagerError("");
     setModalError("");
     setShowManager(false);
@@ -400,8 +430,10 @@ export default function App() {
 
   async function startTunnel(config: TunnelConfig) {
     const tab = activeTab;
-    if (!tab || tab.connection.kind !== "ssh" || tab.sessionId === null) return;
-    const sessionId = tab.sessionId;
+    if (!tab) return;
+    const pane = tab.panes[tab.focusedPane];
+    if (!pane || pane.connection?.kind !== "ssh" || pane.sessionId === null) return;
+    const sessionId = pane.sessionId;
     if (tunnelRuns.some((run) => run.configId === config.id && run.state === "active")) return;
     try {
       const tunnelId = await invoke<number>("tunnel_new", {
@@ -455,12 +487,152 @@ export default function App() {
     setShowManager(false);
   }
 
+  // MARK: 分屏窗格操作（预设布局 + 空窗格引导 + 焦格切换）
+
+  /// 管理器「连接主机」的目标窗格（空窗格引导页打开管理器时记录）
+  const pendingPaneRef = useRef<{ tabId: string; paneIndex: number } | null>(null);
+
+  /// 七种预设 → 布局树（对齐 macOS SplitPreset.build）
+  function presetNode(preset: SplitPresetKey): SplitNode {
+    switch (preset) {
+      case "single":
+        return { kind: "pane", index: 0 };
+      case "twoColumns":
+        return { kind: "split", axis: "horizontal", ratio: 0.5, top: { kind: "pane", index: 0 }, bottom: { kind: "pane", index: 1 } };
+      case "twoRows":
+        return { kind: "split", axis: "vertical", ratio: 0.5, top: { kind: "pane", index: 0 }, bottom: { kind: "pane", index: 1 } };
+      case "threeColumns":
+        return { kind: "split", axis: "horizontal", ratio: 0.666, top: { kind: "pane", index: 0 }, bottom: { kind: "split", axis: "horizontal", ratio: 0.5, top: { kind: "pane", index: 1 }, bottom: { kind: "pane", index: 2 } } };
+      case "threeRows":
+        return { kind: "split", axis: "vertical", ratio: 0.666, top: { kind: "pane", index: 0 }, bottom: { kind: "split", axis: "vertical", ratio: 0.5, top: { kind: "pane", index: 1 }, bottom: { kind: "pane", index: 2 } } };
+      case "twoTopOneBottom":
+        return { kind: "split", axis: "vertical", ratio: 0.5, top: { kind: "split", axis: "horizontal", ratio: 0.5, top: { kind: "pane", index: 0 }, bottom: { kind: "pane", index: 1 } }, bottom: { kind: "pane", index: 2 } };
+      case "oneTopTwoBottom":
+        return { kind: "split", axis: "vertical", ratio: 0.5, top: { kind: "pane", index: 0 }, bottom: { kind: "split", axis: "horizontal", ratio: 0.5, top: { kind: "pane", index: 1 }, bottom: { kind: "pane", index: 2 } } };
+    }
+  }
+
+  const PRESET_LABELS: { key: SplitPresetKey; label: string }[] = [
+    { key: "single", label: "单窗格" },
+    { key: "twoColumns", label: "左右分" },
+    { key: "twoRows", label: "上下分" },
+    { key: "threeColumns", label: "三列" },
+    { key: "threeRows", label: "三行" },
+    { key: "twoTopOneBottom", label: "上二下一" },
+    { key: "oneTopTwoBottom", label: "上一下二" },
+  ];
+
+  function presetCount(preset: SplitPresetKey): number {
+    return preset === "single" ? 1 : preset === "twoColumns" || preset === "twoRows" ? 2 : 3;
+  }
+
+  /// 应用预设：窗格不足补空槽，超出保留前 N 个
+  function applySplitPreset(tabId: string, preset: SplitPresetKey) {
+    const count = presetCount(preset);
+    // 收缩确认：被裁掉的窗格若仍有会话，切换即断开（对齐 macOS 预设收缩确认）
+    const current = tabs.find((item) => item.id === tabId);
+    if (current && current.panes.length > count) {
+      const dropped = current.panes.slice(count).filter((pane) => pane.connection);
+      if (dropped.length > 0) {
+        const ok = window.confirm(`切换布局将断开 ${dropped.length} 个窗格的会话，是否继续？`);
+        if (!ok) return;
+      }
+    }
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (tab.id !== tabId) return tab;
+        let panes = [...tab.panes];
+        while (panes.length < count) {
+          panes.push({
+            id: crypto.randomUUID(),
+            clientKey: crypto.randomUUID(),
+            connection: null,
+            status: "",
+            sessionId: null,
+          });
+        }
+        panes = panes.slice(0, count);
+        return {
+          ...tab,
+          panes,
+          split: presetNode(preset),
+          focusedPane: Math.min(tab.focusedPane, count - 1),
+        };
+      }),
+    );
+  }
+
+  /// 空窗格填入连接（本地终端或书签/快速连接）
+  function fillPane(tabId: string, paneIndex: number, connection: Connection, title?: string) {
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (tab.id !== tabId) return tab;
+        const panes = tab.panes.map((pane, index) =>
+          index === paneIndex
+            ? {
+                ...pane,
+                connection,
+                status: "正在连接...",
+                sessionId: null,
+                clientKey: crypto.randomUUID(),
+              }
+            : pane,
+        );
+        return {
+          ...tab,
+          panes,
+          focusedPane: paneIndex,
+          title: title ?? tab.title,
+          hopCount:
+            connection.kind === "ssh" && connection.sshConfig
+              ? connection.sshConfig.hops.length
+              : tab.hopCount,
+        };
+      }),
+    );
+  }
+
+  /// 关闭窗格：断开（TerminalPane 卸载自清理）+ 移除槽位 + 布局收缩
+  function closePane(tabId: string, paneIndex: number) {
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (tab.id !== tabId || tab.panes.length <= 1) return tab;
+        const panes = tab.panes
+          .filter((_, index) => index !== paneIndex)
+          .map((pane) => ({ ...pane }));
+        const count = panes.length;
+        const preset: SplitPresetKey =
+          count === 1 ? "single" : count === 2 ? "twoColumns" : "threeColumns";
+        return {
+          ...tab,
+          panes,
+          split: presetNode(preset),
+          focusedPane: Math.min(tab.focusedPane, count - 1),
+        };
+      }),
+    );
+  }
+
+  /// 空窗格引导页打开管理器：记录目标窗格，连接时填入
+  function openManagerForPane(tabId: string, paneIndex: number) {
+    pendingPaneRef.current = { tabId, paneIndex };
+    setManagerDraft(emptyBookmark());
+    setManagerPassword("");
+    setManagerError("");
+    setManagerStartNew(false);
+    setShowManager(true);
+  }
+
   /// 快速命令发送：普通发当前会话，广播发全部已连接会话
   async function sendQuickCommand(text: string, broadcast: boolean) {
-    const targets = broadcast ? tabs : activeTab ? [activeTab] : [];
-    for (const tab of targets) {
-      if (tab.sessionId === null) continue;
-      await invoke("write_session", { sessionId: tab.sessionId, data: `${text}\n` }).catch(() => {});
+    const targetPanes = broadcast
+      ? tabs.flatMap((tab) => tab.panes)
+      : activePane
+        ? [activePane]
+        : [];
+    for (const pane of targetPanes) {
+      if (pane.sessionId === null) continue;
+      await invoke("write_session", { sessionId: pane.sessionId, data: `${text}\n` }).catch(() => {});
     }
   }
   /// 设置即时生效（对齐 macOS）：字段变更后防抖落盘，不再有保存按钮
@@ -655,9 +827,9 @@ export default function App() {
             <button
               className={`tabbar-btn pill ${showSftp ? "active" : ""}`}
               disabled={
-                activeTab?.connection.kind !== "ssh" ||
-                activeTab?.sessionId == null ||
-                activeTab.status !== "已连接"
+                activeConnection?.kind !== "ssh" ||
+                activePane?.sessionId == null ||
+                activePane.status !== "已连接"
               }
               onClick={() => activeTab && toggleSftp(activeTab.id)}
             >
@@ -666,9 +838,9 @@ export default function App() {
             <button
               className="tabbar-btn pill"
               disabled={
-                activeTab?.connection.kind !== "ssh" ||
-                activeTab?.sessionId == null ||
-                activeTab.status !== "已连接"
+                activeConnection?.kind !== "ssh" ||
+                activePane?.sessionId == null ||
+                activePane.status !== "已连接"
               }
               onClick={() => setShowTunnel(true)}
             >
@@ -682,7 +854,28 @@ export default function App() {
             >
               {settings.theme === "light" ? "黑夜" : "白天"}
             </button>
-            <button className="tabbar-btn pill" disabled>分屏</button>
+            <button
+              className="tabbar-btn pill"
+              disabled={!activeTab}
+              onClick={() => setSplitMenu((value) => !value)}
+            >
+              分屏
+            </button>
+            {splitMenu && activeTab && (
+              <div className="split-menu">
+                {PRESET_LABELS.map((preset) => (
+                  <button
+                    key={preset.key}
+                    onClick={() => {
+                      applySplitPreset(activeTab.id, preset.key);
+                      setSplitMenu(false);
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="content">
@@ -693,25 +886,98 @@ export default function App() {
                   className={`pane ${tab.id === activeId && tab.view === "terminal" ? "active" : ""}`}
                 >
                   <div className="pane-inner">
-                    <TerminalPane
-                      tabId={tab.id}
-                      connection={tab.connection}
-                      active={tab.id === activeId && tab.view === "terminal"}
-                      fontSize={settings.fontSize}
-                      scrollback={settings.scrollback}
-                      cursorBlink={settings.cursorBlink}
-                      cursorStyle={settings.cursorStyle as "block" | "underline" | "bar"}
-                      terminalType={settings.terminalType}
-                      sshReadyTimeout={settings.sshReadyTimeout}
-                      keepaliveInterval={settings.keepaliveInterval}
-                      keepaliveCount={settings.keepaliveCount}
-                      localShell={settings.localShell}
-                      clientKey={tab.clientKey}
-                      onStatus={setStatus}
-                      onSession={setSession}
-                      onToast={showToast}
-                      onOpenQuickCommands={(broadcast) => setQuickCmd(broadcast ? "broadcast" : "normal")}
-                      theme={settings.theme}
+                    <SplitLayout
+                      paneKey={(index) => tab.panes[index]?.id ?? String(index)}
+                      node={tab.split}
+                      onRatio={(path, ratio) =>
+                        setTabs((prev) =>
+                          prev.map((item) =>
+                            item.id === tab.id ? { ...item, split: updateRatio(item.split, path, ratio) } : item,
+                          ),
+                        )
+                      }
+                      renderPane={(index) => {
+                        const pane = tab.panes[index];
+                        if (!pane) return null;
+                        if (!pane.connection) {
+                          // 空窗格引导页（对齐 macOS PaneGuideView）
+                          return (
+                            <div className="pane-guide">
+                              <p>此窗格未连接</p>
+                              <button
+                                className="primary"
+                                onClick={() => {
+                                  localSeq.current += 1;
+                                  fillPane(tab.id, index, { kind: "local" }, `本地终端 ${localSeq.current}`);
+                                }}
+                              >
+                                本地终端
+                              </button>
+                              <button onClick={() => openManagerForPane(tab.id, index)}>连接主机</button>
+                              {tab.panes.length > 1 && (
+                                <button
+                                  className="danger-text"
+                                  onClick={() => closePane(tab.id, index)}
+                                >
+                                  关闭窗格
+                                </button>
+                              )}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div
+                            className="pane-term"
+                            onClick={() =>
+                              setTabs((prev) =>
+                                prev.map((item) =>
+                                  item.id === tab.id ? { ...item, focusedPane: index } : item,
+                                ),
+                              )
+                            }
+                          >
+                            <TerminalPane
+                              key={pane.id}
+                              tabId={pane.id}
+                              connection={pane.connection}
+                              active={
+                                tab.id === activeId &&
+                                tab.view === "terminal" &&
+                                tab.focusedPane === index
+                              }
+                              fontSize={settings.fontSize}
+                              scrollback={settings.scrollback}
+                              cursorBlink={settings.cursorBlink}
+                              cursorStyle={settings.cursorStyle as "block" | "underline" | "bar"}
+                              terminalType={settings.terminalType}
+                              sshReadyTimeout={settings.sshReadyTimeout}
+                              keepaliveInterval={settings.keepaliveInterval}
+                              keepaliveCount={settings.keepaliveCount}
+                              localShell={settings.localShell}
+                              clientKey={pane.clientKey}
+                              onStatus={setStatus}
+                              onSession={setSession}
+                              onToast={showToast}
+                              onOpenQuickCommands={(broadcast) =>
+                                setQuickCmd(broadcast ? "broadcast" : "normal")
+                              }
+                              theme={settings.theme}
+                            />
+                            {tab.panes.length > 1 && (
+                              <button
+                                className="pane-close"
+                                aria-label="关闭窗格"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  closePane(tab.id, index);
+                                }}
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+                        );
+                      }}
                     />
                   </div>
                 </div>
@@ -748,8 +1014,15 @@ export default function App() {
               />
             )}
 
-            {tabs.map((tab) =>
-              tab.sftpOpened && tab.connection.kind === "ssh" && tab.sessionId !== null ? (
+            {tabs.map((tab) => {
+              /// SFTP 挂聚焦窗格的 SSH 会话（分屏后每窗格独立会话）
+              const sftpPane = tab.panes[tab.focusedPane];
+              const sftpSessionId = sftpPane?.sessionId ?? null;
+              const sftpReady =
+                tab.sftpOpened &&
+                sftpPane?.connection?.kind === "ssh" &&
+                sftpSessionId !== null;
+              return sftpReady && sftpPane ? (
                 <div
                   key={`sftp-${tab.id}`}
                   className={`sftp-layer ${
@@ -757,16 +1030,16 @@ export default function App() {
                   }`}
                 >
                   <SftpPanel
-                    sessionId={tab.sessionId}
-                    clientKey={tab.clientKey}
+                    sessionId={sftpSessionId}
+                    clientKey={sftpPane.clientKey}
                     visible={tab.id === activeId && tab.view === "sftp"}
                     settings={settings}
                     transfers={transfers}
                     onToast={showToast}
                   />
                 </div>
-              ) : null,
-            )}
+              ) : null;
+            })}
 
             {showManager && (
               <ManagerView
@@ -866,10 +1139,11 @@ export default function App() {
 
       {showTunnel &&
         activeTab &&
-        activeTab.connection.kind === "ssh" &&
-        activeTab.sessionId !== null && (
+        activeConnection?.kind === "ssh" &&
+        activePane &&
+        activePane.sessionId !== null && (
           <TunnelPanel
-            sessionId={activeTab.sessionId}
+            sessionId={activePane.sessionId}
             configs={tunnelConfigs}
             runs={tunnelRuns}
             onStart={(config) => void startTunnel(config)}
