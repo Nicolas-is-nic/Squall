@@ -502,6 +502,7 @@ export default function App() {
                   setManagerError("");
                 }}
                 onExport={() => setShowExport(true)}
+                escSuspended={showExport || showImport}
                 onImport={() => setShowImport(true)}
                 onClose={() => setShowManager(false)}
                 startInNewMode={managerStartNew}

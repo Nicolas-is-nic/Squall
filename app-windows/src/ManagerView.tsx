@@ -19,6 +19,8 @@ type Props = {
   onNewHost: (category?: string) => void;
   onExport: () => void;
   onImport: () => void;
+  /// App 级模态（导出/导入对话框）挂起时 Esc 只关对话框，不冒泡关管理器
+  escSuspended?: boolean;
   onClose: () => void;
   /// 从「新建主机」入口打开时直接进表单
   startInNewMode?: boolean;
@@ -62,6 +64,7 @@ export default function ManagerView({
   onImport,
   onClose,
   startInNewMode = false,
+  escSuspended = false,
 }: Props) {
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Selection>(null);
@@ -86,6 +89,22 @@ export default function ManagerView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+
+  /// Esc 关闭：右键菜单打开时先关菜单；子模态（删除确认/新建文件夹/新建分类）自带 Esc 监听，这里跳过避免双重关闭；全关时关闭管理器
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      if (menu) {
+        setMenu(null);
+        return;
+      }
+      if (escSuspended) return;
+      if (deleteRequest || newFolderOpen || newCategoryOpen) return;
+      onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menu, deleteRequest, newFolderOpen, newCategoryOpen, escSuspended, onClose]);
   const allCategories = useMemo(() => {
     const names = new Set<string>(folders);
     for (const bookmark of bookmarks) {

@@ -98,16 +98,39 @@ export default function HomeView({ bookmarks, onConnect, onLocal, onOpenManager,
   );
 }
 
+/// 快速连接解析（对齐 macOS QuickConnectParser：user@host:port / ssh:// 前缀 / 尾部路径剥离 / IPv6 按原样）
 function parseQuickConnect(raw: string): QuickTarget | null {
-  const text = raw.trim();
+  let text = raw.trim();
+  if (!text) return null;
+  // ssh:// 前缀剥离（大小写不敏感）
+  if (text.toLowerCase().startsWith("ssh://")) {
+    text = text.slice(6);
+  }
+  // 尾部路径剥离（ssh://host/path）
+  const slash = text.indexOf("/");
+  if (slash >= 0) {
+    text = text.slice(0, slash);
+  }
   if (!text) return null;
   const at = text.lastIndexOf("@");
   const username = at >= 0 ? text.slice(0, at).trim() : "";
-  const rest = at >= 0 ? text.slice(at + 1).trim() : text;
-  if (!rest) return null;
-  const colon = rest.lastIndexOf(":");
-  const host = colon > 0 ? rest.slice(0, colon) : rest;
-  const port = colon > 0 ? Number(rest.slice(colon + 1)) || 22 : 22;
+  const hostPort = at >= 0 ? text.slice(at + 1).trim() : text;
+  if (!hostPort) return null;
+  // IPv6 字面量（括号包裹）按原样处理；其余最后一个冒号后是有效端口才拆分
+  let host = hostPort;
+  let port = 22;
+  if (!hostPort.startsWith("[")) {
+    const colon = hostPort.lastIndexOf(":");
+    if (colon >= 0) {
+      const maybePort = hostPort.slice(colon + 1);
+      // 严格纯数字校验（对齐 Swift UInt16 语义：拒绝空白、科学计数、十六进制、空串）
+      if (!/^\d{1,5}$/.test(maybePort)) return null;
+      const parsed = Number(maybePort);
+      if (parsed < 1 || parsed > 65535) return null;
+      port = parsed;
+      host = hostPort.slice(0, colon);
+    }
+  }
   if (!host) return null;
   return { host, port, username };
 }
