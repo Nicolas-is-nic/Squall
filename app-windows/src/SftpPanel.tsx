@@ -35,7 +35,7 @@ type Props = {
   visible: boolean;
   settings: AppSettings;
   transfers: TransferQueueApi;
-  onToast: (kind: "ok" | "err", text: string) => void;
+  onToast: (kind: "ok" | "err" | "info", text: string) => void;
 };
 
 
@@ -52,6 +52,8 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
   const [showHiddenRemote, setShowHiddenRemote] = useState(settings.sftpShowHidden);
   const [selection, setSelection] = useState<{ side: PaneSide; name: string } | null>(null);
   const [conflict, setConflict] = useState<ConflictRequest | null>(null);
+  /// 外部文件拖入窗口时高亮远程栏（视觉反馈；坐标命不中也照常上传）
+  const [externalDrag, setExternalDrag] = useState(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [newFolderSide, setNewFolderSide] = useState<PaneSide | null>(null);
   const [permTarget, setPermTarget] = useState<PermTarget | null>(null);
@@ -563,30 +565,49 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
   }, [sessionId, remotePath, localPath, transfers]);
 
 
-  // 外部文件拖入（原生拖放开启后经 webview onDragDrop 事件）：落到远程栏即上传
+  // 外部文件拖入（原生拖放开启后走 tauri://drag-drop）：落到远程栏即上传
+  // 落点判定做兜底：窗口带原生标题栏时 position 与 elementFromPoint 坐标系可能错位，
+  // 命不中任何窗格时仍按「拖到远程栏」处理，避免静默失败
   useEffect(() => {
     if (!visible) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    // 原生拖放事件（dragDropEnabled 开启后走 tauri://drag-drop）
+
     void listen<{
       type: "enter" | "over" | "drop" | "leave";
       paths: string[];
       position: { x: number; y: number };
     }>("tauri://drag-drop", (event) => {
       const payload = event.payload;
-      if (payload.type !== "drop") return;
-      const paths = payload.paths;
-      if (!paths || paths.length === 0) return;
-      // position 为物理像素，换算 CSS 坐标后做落点命中
-      const scale = window.devicePixelRatio || 1;
-      const x = payload.position.x / scale;
-      const y = payload.position.y / scale;
-      const el = document.elementFromPoint(x, y);
+      const el = payload.position
+        ? document.elementFromPoint(
+            payload.position.x / (window.devicePixelRatio || 1),
+            payload.position.y / (window.devicePixelRatio || 1),
+          )
+        : null;
       const pane = el?.closest(".sftp-pane") as HTMLElement | null;
-      if (pane?.dataset.side !== "remote") return;
+      const side = (pane?.dataset.side as PaneSide | undefined) ?? null;
+
+      if (payload.type === "enter" || payload.type === "over") {
+        // 拖到窗口内即高亮远程栏，让用户看到应用已接收拖放
+        setExternalDrag(side !== "local");
+        return;
+      }
+      if (payload.type === "leave") {
+        setExternalDrag(false);
+        return;
+      }
+      setExternalDrag(false);
+      const paths = payload.paths ?? [];
+      if (paths.length === 0) return;
+      if (side === "local") {
+        onToast("info", "拖到右侧远程栏即可上传");
+        return;
+      }
       for (const item of paths) {
-        void uploadFile(item, remoteJoin(remotePath, baseName(item)));
+        void uploadFile(item, remoteJoin(remotePath, baseName(item))).catch((error) => {
+          onToast("err", `上传失败：${baseName(item)} · ${String(error)}`);
+        });
       }
     }).then((fn) => {
       if (disposed) fn();
@@ -601,7 +622,7 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
   }, [visible, remotePath]);
   return (
     <div className={`sftp-panel ${visible ? "" : "hidden"}`} onClick={() => setMenu(null)}>
-      <div className="sftp-panes">
+      <div className={`sftp-panes ${externalDrag ? "external-drag" : ""}`}>
         <FilePane
           title="本地"
           path={localPath}

@@ -193,6 +193,18 @@ export default function App() {
     document.documentElement.dataset.theme = settings.theme === "light" ? "light" : "dark";
   }, [settings.theme]);
 
+
+  // 全局拦截 WebView2 默认右键菜单（返回/刷新/另存为/打印）：刷新会重载页面清空全部会话
+  // 输入框与文本域保留系统菜单（复制粘贴需要）；终端/SFTP/标签等自有菜单由各自 preventDefault 后接管
+  useEffect(() => {
+    function onContextMenu(event: MouseEvent) {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea")) return;
+      event.preventDefault();
+    }
+    document.addEventListener("contextmenu", onContextMenu);
+    return () => document.removeEventListener("contextmenu", onContextMenu);
+  }, []);
   // 隧道状态事件回流：active/failed 更新或移除运行表；会话断开清空其运行表
   useEffect(() => {
     let unlisten: (() => void) | undefined;

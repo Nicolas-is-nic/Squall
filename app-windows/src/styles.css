@@ -210,7 +210,9 @@ button.ghost {
   font-size: 12px;
 }
 
-.modal input {
+/* checkbox 必须排除：.modal input 的特异性高于 .toggle，曾把冲突弹窗的「全部应用」
+   撑成 30px 高方块并覆盖背景/圆角；.modal label 的纵向布局也压过了 .conflict-applyall */
+.modal input:not([type="checkbox"]) {
   height: 30px;
   padding: 0 9px;
   border: 1px solid var(--line);
@@ -223,7 +225,7 @@ button.ghost {
   user-select: text;
 }
 
-.modal input:focus {
+.modal input:not([type="checkbox"]):focus {
   border-color: var(--amber);
 }
 
@@ -787,12 +789,15 @@ button.danger {
   font-size: 12.5px;
 }
 
-.conflict-applyall {
+/* 提高特异性压过 .modal label（0,1,1）：横向排列，checkbox 与文字同一行 */
+.modal label.conflict-applyall {
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 8px;
   color: var(--fog);
   font-size: 12px;
+  cursor: pointer;
 }
 
 .perm-grid {
@@ -2387,4 +2392,10 @@ mark {
   color: var(--snow);
   font-size: 12px;
   pointer-events: none;
+}
+
+/* 外部文件拖入：高亮远程栏作为接收反馈 */
+.sftp-panes.external-drag .sftp-pane[data-side="remote"] {
+  background: var(--amber-veil);
+  box-shadow: inset 0 0 0 1px var(--amber);
 }
