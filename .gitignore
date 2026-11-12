@@ -36,3 +36,6 @@ agent_scripts/
 
 # Tauri 生成产物
 app-windows/src-tauri/gen/
+
+# 项目知识库（个人工作流，不入库）
+AGENTS.md
