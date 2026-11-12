@@ -1,4 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
+import { useT } from "./L10n";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { FitAddon } from "@xterm/addon-fit";
@@ -115,6 +116,7 @@ export default function TerminalPane({
   const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyPrompt | null>(null);
   const [authPrompt, setAuthPrompt] = useState<AuthPrompt | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const t = useT();
   const [authAnswers, setAuthAnswers] = useState<string[]>([]);
 
   activeRef.current = active;
@@ -475,7 +477,7 @@ export default function TerminalPane({
                 setCtxMenu(null);
               }}
             >
-              复制
+              {t("ctx.copy")}
             </button>
             <button
               onClick={() => {
@@ -490,7 +492,7 @@ export default function TerminalPane({
                   .catch(() => {});
               }}
             >
-              粘贴
+              {t("ctx.paste")}
             </button>
             <button
               onClick={() => {
@@ -498,7 +500,7 @@ export default function TerminalPane({
                 setCtxMenu(null);
               }}
             >
-              清屏
+              {t("ctx.clear")}
             </button>
             <button
               onClick={() => {
@@ -506,7 +508,7 @@ export default function TerminalPane({
                 void pickAndSend(true);
               }}
             >
-              zmodem 发送
+              {t("ctx.zmodemSend")}
             </button>
             <button
               onClick={() => {
@@ -514,7 +516,7 @@ export default function TerminalPane({
                 void pickAndSend(false);
               }}
             >
-              trzsz 发送
+              {t("ctx.trzszSend")}
             </button>
             <button
               onClick={() => {
@@ -522,7 +524,7 @@ export default function TerminalPane({
                 onOpenQuickCommands(false);
               }}
             >
-              快速命令
+              {t("ctx.quickCmd")}
             </button>
             <button
               onClick={() => {
@@ -530,7 +532,7 @@ export default function TerminalPane({
                 onOpenQuickCommands(true);
               }}
             >
-              广播输入
+              {t("ctx.broadcast")}
             </button>
           </div>
         </>

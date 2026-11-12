@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import RailView, { type RailTarget } from "./RailView";
 import HomeView from "./HomeView";
 import ManagerView from "./ManagerView";
@@ -14,6 +14,7 @@ import TransferFloat from "./TransferFloat";
 import TunnelPanel from "./TunnelPanel";
 import { useTransferQueue } from "./useTransferQueue";
 import SplitLayout, { updateRatio } from "./SplitLayout";
+import { LanguageContext, makeT, resolveLanguage } from "./L10n";
 import type { AppSettings, Bookmark, Connection, SshConfigEntry, SplitNode, SplitPresetKey, Tab, TunnelConfig, TunnelRun } from "./types";
 import "./styles.css";
 
@@ -716,7 +717,11 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [tabs, activeId]);
 
+  const lang = resolveLanguage(settings.language);
+  const t = useMemo(() => makeT(lang), [lang]);
+
   return (
+    <LanguageContext.Provider value={lang}>
     <div className="app">
       <div className="titlebar">
         <span className="brand">Squall</span>
@@ -739,7 +744,7 @@ export default function App() {
                 setShowManager(true);
               }}
             >
-              连接管理器
+              {t("tab.manager")}
             </button>
             <div className="tabs-strip">
               {tabs.map((tab) => (
@@ -809,7 +814,7 @@ export default function App() {
                   <span
                     className="tab-close"
                     role="button"
-                    aria-label="关闭标签"
+                    aria-label={t("common.closeTab")}
                     onClick={(event) => {
                       event.stopPropagation();
                       closeTab(tab.id);
@@ -821,7 +826,7 @@ export default function App() {
               ))}
             </div>
             <span className="spacer" />
-            <button className="tabbar-btn icon-btn" onClick={() => setActiveId(null)} title="新建会话">
+            <button className="tabbar-btn icon-btn" onClick={() => setActiveId(null)} title={t("tab.newSession")}>
               +
             </button>
             <button
@@ -844,7 +849,7 @@ export default function App() {
               }
               onClick={() => setShowTunnel(true)}
             >
-              L/R/D 隧道
+              {t("tab.tunnel")}
             </button>
             <button
               className={`tabbar-btn pill ${settings.theme === "light" ? "active" : ""}`}
@@ -852,14 +857,14 @@ export default function App() {
                 updateSettings({ ...settings, theme: settings.theme === "light" ? "dark" : "light" })
               }
             >
-              {settings.theme === "light" ? "黑夜" : "白天"}
+              {settings.theme === "light" ? t("tab.theme.light") : t("tab.theme.dark")}
             </button>
             <button
               className="tabbar-btn pill"
               disabled={!activeTab}
               onClick={() => setSplitMenu((value) => !value)}
             >
-              分屏
+              {t("tab.split")}
             </button>
             {splitMenu && activeTab && (
               <div className="split-menu">
@@ -903,7 +908,7 @@ export default function App() {
                           // 空窗格引导页（对齐 macOS PaneGuideView）
                           return (
                             <div className="pane-guide">
-                              <p>此窗格未连接</p>
+                              <p>{t("guide.title")}</p>
                               <button
                                 className="primary"
                                 onClick={() => {
@@ -911,7 +916,7 @@ export default function App() {
                                   fillPane(tab.id, index, { kind: "local" }, `本地终端 ${localSeq.current}`);
                                 }}
                               >
-                                本地终端
+                                {t("guide.local")}
                               </button>
                               <button onClick={() => openManagerForPane(tab.id, index)}>连接主机</button>
                               {tab.panes.length > 1 && (
@@ -919,7 +924,7 @@ export default function App() {
                                   className="danger-text"
                                   onClick={() => closePane(tab.id, index)}
                                 >
-                                  关闭窗格
+                                  {t("guide.closePane")}
                                 </button>
                               )}
                             </div>
@@ -1208,7 +1213,7 @@ export default function App() {
                 setTabMenu(null);
               }}
             >
-              重命名
+              {t("common.rename")}
             </button>
             <button
               onClick={() => {
@@ -1216,12 +1221,13 @@ export default function App() {
                 setTabMenu(null);
               }}
             >
-              关闭标签
+              {t("common.closeTab")}
             </button>
           </div>
         </>
       )}
 
     </div>
+    </LanguageContext.Provider>
   );
 }

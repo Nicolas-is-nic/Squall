@@ -649,10 +649,13 @@ impl Store {
                 "proxy": b.proxy,
                 "keepaliveInterval": b.keepalive_interval.unwrap_or(0),
                 "createdAt": b.created_at,
+                "tags": b.tags,
                 "secret": secret,
             }));
         }
-        let json = serde_json::json!({ "version": 1, "bookmarks": arr }).to_string();
+        // 顶层带全量文件夹（含空文件夹；导入端合并保真）
+        let folders = self.list_folders();
+        let json = serde_json::json!({ "version": 1, "bookmarks": arr, "folders": folders }).to_string();
         Ok((json, undecryptable))
     }
 
@@ -722,6 +725,7 @@ impl Store {
                 bm.key_path = non_empty(item_str(item, "keyPath"));
                 bm.category = item_str(item, "category");
                 bm.hops = parse_id_list(&item_str(item, "hops"));
+                bm.tags = parse_tags(item);
                 bm.proxy = item_str(item, "proxy");
                 bm.keepalive_interval = item
                     .get("keepaliveInterval")
@@ -749,7 +753,7 @@ impl Store {
                     auth_kind,
                     key_path: non_empty(item_str(item, "keyPath")),
                     category: item_str(item, "category"),
-                    tags: Vec::new(),
+                    tags: parse_tags(item),
                     hops: parse_id_list(&item_str(item, "hops")),
                     proxy: item_str(item, "proxy"),
                     keepalive_interval: item
@@ -832,6 +836,24 @@ impl Store {
         }
         self.persist_bookmarks()?;
 
+
+        // 顶层 folders 合并（含空文件夹保真；判重后追加并落盘）
+        if let Some(list) = root.get("folders").and_then(|value| value.as_array()) {
+            let mut folders = self.folders.lock().unwrap();
+            let mut changed = false;
+            for name in list.iter().filter_map(|value| value.as_str()) {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() && !folders.iter().any(|f| f == trimmed) {
+                    folders.push(trimmed.to_string());
+                    changed = true;
+                }
+            }
+            if changed {
+                folders.sort();
+                let snapshot = folders.clone();
+                let _ = write_json(&self.dir.join("folders.json"), &snapshot);
+            }
+        }
         Ok(ImportOutcome {
             added: added_count,
             updated: updated_count,
@@ -880,6 +902,18 @@ fn parse_id_list(raw: &str) -> Vec<String> {
         return Vec::new();
     }
     serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+
+/// 导入条目 tags 解析（缺省空表；旧格式文件兼容）
+fn parse_tags(item: &serde_json::Value) -> Vec<String> {
+    item.get("tags")
+        .and_then(|value| value.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|value| value.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn normalize_folders(folders: Vec<String>) -> Vec<String> {

@@ -350,6 +350,7 @@ final class BookmarkStore: ObservableObject {
     }
 
     /// 导出装配（主线程快路径：解密各条密码组 JSON；600k PBKDF2 加密由调用方后台执行）
+    /// tags 导出为纯数组（与 Windows 端格式一致）；顶层带全量文件夹（含空文件夹）
     func exportPayload() -> ExportPayload {
         var items: [[String: Any]] = []
         var failed = 0
@@ -368,6 +369,11 @@ final class BookmarkStore: ObservableObject {
                 "keepaliveInterval": b.keepaliveInterval ?? 0,
                 "createdAt": b.createdAt.timeIntervalSince1970,
             ]
+            // tags：本机存 JSON 数组字符串，导出为纯数组（与 Windows 端格式一致）
+            let tagsArray: [Any] = b.tags
+                .flatMap { $0.data(using: .utf8) }
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [Any] ?? []
+            item["tags"] = tagsArray
             let pw = password(for: b)
             if pw.isEmpty && b.authKind != "agent" && hasStoredSecret(b.id) {
                 failed += 1 // 有存档但本机解不开（密钥链变更）
@@ -375,7 +381,8 @@ final class BookmarkStore: ObservableObject {
             item["secret"] = pw
             items.append(item)
         }
-        let json = (try? JSONSerialization.data(withJSONObject: ["version": 1, "bookmarks": items]))
+        // 顶层带全量文件夹（含空文件夹；导入端合并保真）
+        let json = (try? JSONSerialization.data(withJSONObject: ["version": 1, "bookmarks": items, "folders": allCategories]))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         return ExportPayload(json: json, undecryptable: failed)
     }
@@ -405,6 +412,13 @@ final class BookmarkStore: ObservableObject {
         func normKey(_ host: String, _ port: Int, _ user: String) -> String {
             "\(host.trimmingCharacters(in: .whitespaces).lowercased()):\(port):\(user.trimmingCharacters(in: .whitespaces))"
         }
+        // tags：导入纯数组 → 本机 JSON 数组字符串存储（与导出对称）
+        func tagsFromItem(_ item: [String: Any]) -> String? {
+            let list = (item["tags"] as? [Any])?.compactMap { $0 as? String } ?? []
+            guard !list.isEmpty else { return nil }
+            return (try? JSONSerialization.data(withJSONObject: list))
+                .flatMap { String(data: $0, encoding: .utf8) }
+        }
         var existing: [String: Bookmark] = [:]
         for b in bookmarks {
             existing[normKey(b.host, Int(b.port ?? 22), b.username) + "|" + b.authKind] = b
@@ -431,6 +445,7 @@ final class BookmarkStore: ObservableObject {
                 bm.hops = (item["hops"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 bm.proxy = (item["proxy"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 bm.keepaliveInterval = (item["keepaliveInterval"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+                bm.tags = tagsFromItem(item)
                 toUpdate.append(bm)
             } else {
                 bm = Bookmark(
@@ -442,7 +457,7 @@ final class BookmarkStore: ObservableObject {
                     authKind: authKind,
                     keyPath: (item["keyPath"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                     category: (item["category"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                    tags: nil,
+                    tags: tagsFromItem(item),
                     hops: (item["hops"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                     proxy: (item["proxy"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                     keepaliveInterval: (item["keepaliveInterval"] as? Int).flatMap { $0 > 0 ? $0 : nil },
@@ -491,6 +506,22 @@ final class BookmarkStore: ObservableObject {
                     var row = SecretRow(id: id, blob: blob)
                     try row.save(db)
                 }
+            }
+        }
+        // 顶层 folders 合并（含空文件夹保真；判重后追加）
+        if let list = root["folders"] as? [String] {
+            let used = Set(bookmarks.compactMap(\.category)).union(emptyFolders)
+            var next = emptyFolders
+            var changed = false
+            for name in list {
+                let trimmed = name.trimmingCharacters(in: .whitespaces)
+                if !trimmed.isEmpty && !used.contains(trimmed) && !next.contains(trimmed) {
+                    next.append(trimmed)
+                    changed = true
+                }
+            }
+            if changed {
+                emptyFolders = next.sorted()
             }
         }
         reload()
