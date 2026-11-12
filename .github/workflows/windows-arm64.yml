@@ -15,21 +15,12 @@ concurrency:
   group: windows-build-${{ github.ref }}
   cancel-in-progress: true
 
+# 说明：GitHub 的 job 级 if 不能引用 matrix 上下文，故拆成两个显式 job。
+# ARM64 始终构建；Intel x64 仅在打 tag 或手动勾选时构建（省额度）。
+
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            artifact: squall-windows-arm64
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: squall-windows-x64
-    runs-on: ${{ matrix.os }}
-    # ARM64 始终构建；Intel x64 仅在打 tag 或手动勾选时构建（省额度）
-    if: matrix.os == 'windows-11-arm' || startsWith(github.ref, 'refs/tags/') || inputs.include_x64 == true
+  build-arm64:
+    runs-on: windows-11-arm
     timeout-minutes: 60
     steps:
       - name: 检出代码
@@ -43,7 +34,7 @@ jobs:
       - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-pc-windows-msvc
 
       - name: 缓存 Rust 构建
         uses: Swatinem/rust-cache@v2
@@ -61,14 +52,61 @@ jobs:
         shell: pwsh
         run: npm install
 
-      - name: 构建 Windows 安装包
+      - name: 构建 Windows ARM64 安装包
         working-directory: app-windows
         shell: pwsh
-        run: npm run tauri build -- --target ${{ matrix.target }} --bundles nsis
+        run: npm run tauri build -- --target aarch64-pc-windows-msvc --bundles nsis
 
       - name: 上传安装包
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: app-windows/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
+          name: squall-windows-arm64
+          path: app-windows/src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+  build-x64:
+    # 仅正式出包（tag）或手动勾选时构建 Intel 版
+    if: startsWith(github.ref, 'refs/tags/') || inputs.include_x64 == true
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: 缓存 Rust 构建
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust -> target
+            app-windows/src-tauri -> target
+
+      - name: 核心单元测试
+        shell: pwsh
+        run: cargo test --manifest-path rust/Cargo.toml -p squall-core --lib
+
+      - name: 安装前端依赖
+        working-directory: app-windows
+        shell: pwsh
+        run: npm install
+
+      - name: 构建 Windows x64 安装包
+        working-directory: app-windows
+        shell: pwsh
+        run: npm run tauri build -- --target x86_64-pc-windows-msvc --bundles nsis
+
+      - name: 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: squall-windows-x64
+          path: app-windows/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
           if-no-files-found: error
