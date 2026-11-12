@@ -82,7 +82,10 @@ export function useTransferQueue() {
 
   async function pump() {
     if (queueRef.current.some((item) => item.state === "running")) return;
-    const item = queueRef.current.find((entry) => entry.state === "queued");
+    // 跳过 taskId 尚未清空的条目（暂停取消回执未到时不得重复派发）
+    const item = queueRef.current.find(
+      (entry) => entry.state === "queued" && entry.taskId === undefined,
+    );
     if (!item) return;
     patchQueue((entries) =>
       entries.map((entry) => (entry.id === item.id ? { ...entry, state: "running" } : entry)),
@@ -112,21 +115,56 @@ export function useTransferQueue() {
         finishTransfer(item.sessionId, taskId, cached.ok, cached.code, cached.message);
       }
     } catch (error) {
-      const text = String(error);
-      patchQueue((entries) => entries.filter((entry) => entry.id !== item.id));
-      historyPush({ ...item, state: "failed", message: text }, false, text);
-      void pump();
+      // 派发失败：不静默吞掉，进入 4 秒失败停留态让用户看见原因
+      markFailed(item, String(error));
     }
+  }
+
+  /// 置失败停留态（4 秒后由清扫循环移除），并写历史
+  function markFailed(item: TransferItem, text: string) {
+    patchQueue((entries) =>
+      entries.map((entry) =>
+        entry.id === item.id
+          ? {
+              ...entry,
+              state: "failed",
+              message: text,
+              taskId: undefined,
+              speed: 0,
+              finishedAt: Date.now(),
+            }
+          : entry,
+      ),
+    );
+    historyPush({ ...item, state: "failed", message: text }, false, text);
+    void pump();
   }
 
   function finishTransfer(sessionId: number, taskId: number, ok: boolean, code?: number, message?: string) {
     const item = queueRef.current.find(
       (entry) => entry.taskId === taskId && entry.sessionId === sessionId,
     );
-    if (!item) return;
+    if (!item) {
+      // 条目已被其他路径移除：仍要驱动队列，避免停摆
+      void pump();
+      return;
+    }
     if (ok) {
-      patchQueue((entries) => entries.filter((entry) => entry.id !== item.id));
-      historyPush(item, true, "");
+      patchQueue((entries) =>
+        entries.map((entry) =>
+          entry.id === item.id
+            ? {
+                ...entry,
+                state: "done",
+                transferred: entry.total,
+                taskId: undefined,
+                speed: 0,
+                finishedAt: Date.now(),
+              }
+            : entry,
+        ),
+      );
+      historyPush({ ...item, transferred: item.total }, true, "");
       refreshHooks.current.get(sessionId)?.(item.kind);
       void pump();
       return;
@@ -139,24 +177,22 @@ export function useTransferQueue() {
       return;
     }
     if (code === 4004) {
+      // 用户主动取消：不停留，直接移除
       patchQueue((entries) => entries.filter((entry) => entry.id !== item.id));
       historyPush(item, false, "已取消");
       void pump();
       return;
     }
-    const text = message || "传输失败";
-    patchQueue((entries) => entries.filter((entry) => entry.id !== item.id));
-    historyPush({ ...item, state: "failed", message: text }, false, text);
-    void pump();
+    markFailed(item, message || "传输失败");
   }
 
   async function pauseTransfer(item: TransferItem) {
     const taskId = item.taskId;
+    // 保留 taskId 直到 4004 回执（对齐 macOS）：期间「继续」置灰，
+    // 避免用户在取消回执到达前续传，两个任务同时 append 同一个本地文件
     patchQueue((entries) =>
       entries.map((entry) =>
-        entry.id === item.id
-          ? { ...entry, state: "paused", offset: entry.transferred, taskId: undefined }
-          : entry,
+        entry.id === item.id ? { ...entry, state: "paused", offset: entry.transferred } : entry,
       ),
     );
     if (taskId !== undefined) {
@@ -183,6 +219,18 @@ export function useTransferQueue() {
     void pump();
   }
 
+
+  /// 会话关闭/断线：移除该会话全部条目（含停留态），并继续驱动其他会话
+  function dropSession(sessionId: number) {
+    setQueue(queueRef.current.filter((entry) => entry.sessionId !== sessionId));
+    void pump();
+  }
+
+  /// 一次性移除全部排队项（用户主动的可见操作，不弹确认）
+  function cancelQueued() {
+    setQueue(queueRef.current.filter((entry) => entry.state !== "queued"));
+    void pump();
+  }
   function clearHistory() {
     setHistory([]);
     try {
@@ -275,13 +323,32 @@ export function useTransferQueue() {
     }
   }, []);
 
+  // 完成/失败停留 4 秒清扫：每 1 秒扫一次，无停留态条目时直接跳过
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (!queueRef.current.some((entry) => entry.finishedAt !== undefined)) return;
+      const now = Date.now();
+      const next = queueRef.current.filter(
+        (entry) => entry.finishedAt === undefined || now - entry.finishedAt < 4000,
+      );
+      if (next.length !== queueRef.current.length) setQueue(next);
+    }, 1000);
+    return () => window.clearInterval(timer);
+    // 仅挂载一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return {
     items,
+    /// 浮窗可见条目：活动三态（running/queued/paused）+ 停留期的完成/失败态
+    visibleItems: items,
     history,
     enqueue,
     pauseTransfer,
     resumeTransfer,
     cancelTransfer,
+    cancelQueued,
+    dropSession,
     pushHistory: historyPush,
     registerRefresh,
     clearHistory,

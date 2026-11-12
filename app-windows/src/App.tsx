@@ -1222,12 +1222,13 @@ export default function App() {
       )}
 
       <TransferFloat
-        items={transfers.items}
+        items={transfers.visibleItems}
         history={transfers.history}
         onClearHistory={transfers.clearHistory}
         onPause={(item) => void transfers.pauseTransfer(item)}
         onResume={(item) => void transfers.resumeTransfer(item)}
         onCancel={(item) => void transfers.cancelTransfer(item)}
+        onCancelQueued={transfers.cancelQueued}
       />
 
       {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}

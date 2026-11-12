@@ -19,6 +19,8 @@ export type TransferItem = {
   speed: number;
   state: TransferState;
   message: string;
+  /// 完成/失败时间戳（毫秒）：非空即处于 4 秒停留期，由队列清扫
+  finishedAt?: number;
 };
 
 /// 传输历史记录（localStorage 持久化形态）
@@ -55,17 +57,49 @@ type FloatProps = {
   onPause: (item: TransferItem) => void;
   onResume: (item: TransferItem) => void;
   onCancel: (item: TransferItem) => void;
+  onCancelQueued: () => void;
 };
 
-/// 传输浮窗（窗口级，对齐 macOS TransferFloatView）：切 tab / 回终端仍常驻
-export default function TransferFloat({ items, history, onClearHistory, onPause, onResume, onCancel }: FloatProps) {
+/// 行显示优先级 running > paused > queued > done/failed，同组保持入队顺序
+const STATE_RANK: Record<TransferState, number> = {
+  running: 0,
+  paused: 1,
+  queued: 2,
+  done: 3,
+  failed: 3,
+  cancelled: 4,
+};
+
+const MAX_ROWS = 3;
+
+/// 传输浮窗（窗口级，对齐 macOS TransferFloatView 1.0.0）：表头计数 + 最多 3 行 + 排队汇总行
+/// 串行调度，同一时刻只有一行 running；完成/失败停留 4 秒
+export default function TransferFloat({
+  items,
+  history,
+  onClearHistory,
+  onPause,
+  onResume,
+  onCancel,
+  onCancelQueued,
+}: FloatProps) {
   const [expanded, setExpanded] = useState(false);
   const t = useT();
-  // 先展示进行中的任务；全部暂停时才展示首个暂停项
-  const active =
-    items.find((item) => item.state === "running") ?? items.find((item) => item.state === "paused");
+
+  // 无条目且历史面板收起时整体不渲染（历史展开时保留，方便回看）
+  if (items.length === 0 && !expanded) return null;
+
+  const running = items.filter((item) => item.state === "running").length;
   const queued = items.filter((item) => item.state === "queued").length;
-  if (!active && !expanded && queued === 0) return null;
+  // 稳定排序：同组内保持队列顺序
+  const ordered = items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => STATE_RANK[a.item.state] - STATE_RANK[b.item.state] || a.index - b.index)
+    .map((entry) => entry.item);
+  const shown = ordered.slice(0, MAX_ROWS);
+  const shownQueued = shown.filter((item) => item.state === "queued").length;
+  const moreQueued = Math.max(0, queued - shownQueued);
+
   return (
     <div className="transfer-float">
       {expanded && (
@@ -78,7 +112,6 @@ export default function TransferFloat({ items, history, onClearHistory, onPause,
                   {t("transfer.clear")}
                 </button>
               )}
-              <button onClick={() => setExpanded(false)}></button>
             </span>
           </div>
           {history.length === 0 && <div className="sftp-hint">{t("transfer.empty")}</div>}
@@ -86,42 +119,100 @@ export default function TransferFloat({ items, history, onClearHistory, onPause,
             <div className="transfer-history-row" key={`${entry.at}-${index}`}>
               <span>{entry.kind === "upload" ? "↑" : "↓"}</span>
               <span className="transfer-history-name">{entry.name}</span>
-              <span className={entry.ok ? "ok" : "err"}>{entry.ok ? t("transfer.done") : entry.message || t("xfer.zmodem.failed")}</span>
+              <span className={entry.ok ? "ok" : "err"}>
+                {entry.ok ? t("transfer.done") : entry.message || t("transfer.state.failed")}
+              </span>
             </div>
           ))}
         </div>
       )}
-      {active ? (
-        <div className="transfer-card">
-          <div className="transfer-card-head">
-            <span className="transfer-kind">{active.kind === "upload" ? "↑" : "↓"}</span>
-            <span className="transfer-name">{active.name}</span>
-            <span className="transfer-percent">{percent(active)}%</span>
-          </div>
-          <div className="transfer-bar">
-            <div style={{ width: `${percent(active)}%` }} />
-          </div>
-          <div className="transfer-card-foot">
-            <button onClick={() => (active.state === "paused" ? onResume(active) : onPause(active))}>
-              {active.state === "paused" ? t("transfer.resume") : t("transfer.pause")}
-            </button>
-            <button className="danger-text" onClick={() => onCancel(active)}>
-              取消
-            </button>
-            <span className="transfer-meta">
-              {formatSize(active.transferred)} / {formatSize(active.total)}
-              {active.speed > 0 ? ` · ${formatSize(active.speed)}/s` : ""}
-            </span>
-            <button className="transfer-expand" onClick={() => setExpanded((value) => !value)}>
-              {expanded ? "-" : t("transfer.history")}
-            </button>
-          </div>
+
+      <div className="transfer-list">
+        <div className="transfer-list-head">
+          <span className="transfer-list-title">{t("transfer.list")}</span>
+          <span className="transfer-counts">
+            {running > 0 && t("transfer.count.running", running)}
+            {running > 0 && queued > 0 && " · "}
+            {queued > 0 && t("transfer.count.queued", queued)}
+          </span>
+          <button className="transfer-history-btn" onClick={() => setExpanded((value) => !value)}>
+            {t("transfer.history")}
+          </button>
         </div>
-      ) : (
-        <button className="transfer-idle" onClick={() => setExpanded((value) => !value)}>
-          传输列表（{queued}）
-        </button>
-      )}
+
+        {shown.map((item) => (
+          <div className={`transfer-row ${item.state}`} key={item.id}>
+            <div className="transfer-row-head">
+              <span className="transfer-kind">{item.kind === "upload" ? "↑" : "↓"}</span>
+              <span className="transfer-name" title={item.name}>
+                {item.name}
+              </span>
+              <span className="transfer-percent">
+                {item.state === "queued" ? "-" : `${percent(item)}%`}
+              </span>
+            </div>
+            <div className="transfer-bar">
+              <div style={{ width: item.state === "queued" ? 0 : `${percent(item)}%` }} />
+            </div>
+            <div className="transfer-row-foot">
+              <span className="transfer-state" title={item.message}>
+                {stateText(item, t)}
+              </span>
+              {item.state === "running" && item.speed > 0 && (
+                <span className="transfer-speed">{formatSize(item.speed)}/s</span>
+              )}
+              <span className="spacer" />
+              {item.state === "running" && (
+                <>
+                  <button onClick={() => onPause(item)}>{t("transfer.pause")}</button>
+                  <button className="danger-text" onClick={() => onCancel(item)}>
+                    {t("transfer.cancel")}
+                  </button>
+                </>
+              )}
+              {item.state === "paused" && (
+                <>
+                  <button disabled={item.taskId !== undefined} onClick={() => onResume(item)}>
+                    {t("transfer.resume")}
+                  </button>
+                  <button className="danger-text" onClick={() => onCancel(item)}>
+                    {t("transfer.cancel")}
+                  </button>
+                </>
+              )}
+              {item.state === "queued" && (
+                <button className="danger-text" onClick={() => onCancel(item)}>
+                  {t("transfer.cancel")}
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+
+        {moreQueued > 0 && (
+          <div className="transfer-more">
+            <span>{t("transfer.more", moreQueued)}</span>
+            <button onClick={onCancelQueued}>{t("transfer.cancelQueued")}</button>
+          </div>
+        )}
+      </div>
     </div>
   );
+}
+
+function stateText(item: TransferItem, t: ReturnType<typeof useT>): string {
+  switch (item.state) {
+    case "running":
+      return t("transfer.state.running");
+    case "paused":
+      return t("transfer.state.paused");
+    case "queued":
+      return t("transfer.state.queued");
+    case "done":
+      return t("transfer.done");
+    case "failed":
+      return item.message ? `${t("transfer.state.failed")} · ${item.message}` : t("transfer.state.failed");
+    default:
+      return "";
+  }
 }

@@ -54,6 +54,9 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
   const [conflict, setConflict] = useState<ConflictRequest | null>(null);
   /// 外部文件拖入窗口时高亮远程栏（视觉反馈；坐标命不中也照常上传）
   const [externalDrag, setExternalDrag] = useState(false);
+  /// 卸载时用于清队列的会话 id（分屏换焦只换会话不卸载，不能在 sessionId 变化时清）
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [newFolderSide, setNewFolderSide] = useState<PaneSide | null>(null);
   const [permTarget, setPermTarget] = useState<PermTarget | null>(null);
@@ -424,15 +427,37 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
     transfers.enqueue(sessionId, "upload", fullLocal, fullRemote, size, 0);
   }
 
-  async function downloadFile(fullRemote: string, fullLocal: string) {
-    const dest = await statRemote(fullRemote);
-    const size = dest?.size ?? 0;
+  /// 单文件下载派发（对齐 macOS 5.7）：弹窗之前不得发起远端 stat，
+  /// 大小用目录列表已知值；knownSize 为 0 时靠首帧进度事件回填
+  async function downloadFile(fullRemote: string, fullLocal: string, knownSize = 0) {
+    const size = knownSize;
     const localDest = await statLocal(fullLocal);
     if (localDest) {
       const decision = await resolveConflict(baseName(fullRemote), false, size, localDest.size);
       if (decision.type === "skip") return;
       if (decision.type === "merge") {
-        if (localDest.size >= size) return;
+        // 已知大小且本地已不短于远端：直接记「同尺寸跳过」，不发起传输
+        if (size > 0 && localDest.size >= size) {
+          transfers.pushHistory(
+            {
+              id: "",
+              sessionId,
+              kind: "download",
+              name: baseName(fullRemote),
+              localPath: fullLocal,
+              remotePath: fullRemote,
+              total: size,
+              offset: 0,
+              transferred: size,
+              speed: 0,
+              state: "done",
+              message: "",
+            },
+            true,
+            "目标已为最新，跳过",
+          );
+          return;
+        }
         transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, localDest.size);
         return;
       }
@@ -475,11 +500,15 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
         await invoke("local_mkdir_all", { path: localJoin(fullLocal, dir) }).catch(() => {});
       }
       for (const file of tree.files) {
-        await downloadFile(remoteJoin(fullRemote, file.rel), localJoin(fullLocal, file.rel));
+        await downloadFile(
+          remoteJoin(fullRemote, file.rel),
+          localJoin(fullLocal, file.rel),
+          file.size,
+        );
       }
       return;
     }
-    await downloadFile(fullRemote, fullLocal);
+    await downloadFile(fullRemote, fullLocal, entry.size);
   }
 
   async function walkLocal(root: string): Promise<{ dirs: string[]; files: { rel: string; path: string }[] }> {
@@ -501,9 +530,11 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
     return { dirs, files };
   }
 
-  async function walkRemote(root: string): Promise<{ dirs: string[]; files: { rel: string }[] }> {
+  async function walkRemote(
+    root: string,
+  ): Promise<{ dirs: string[]; files: { rel: string; size: number }[] }> {
     const dirs: string[] = [];
-    const files: { rel: string }[] = [];
+    const files: { rel: string; size: number }[] = [];
     async function walk(dir: string, prefix: string) {
       const entries = await listRemote(dir).catch(() => []);
       for (const entry of entries) {
@@ -512,7 +543,7 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
           dirs.push(rel);
           await walk(remoteJoin(dir, entry.name), rel);
         } else {
-          files.push({ rel });
+          files.push({ rel, size: entry.size });
         }
       }
     }
@@ -554,6 +585,16 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
   }
 
   // MARK: 渲染
+
+  // 组件卸载（关 tab / 会话断开导致 SFTP 层卸载）时，移除该会话残留队列条目，
+  // 避免残留条目用失效 sessionId 逐条派发失败（对齐 macOS dropSession）
+  useEffect(() => {
+    return () => {
+      transfers.dropSession(sessionIdRef.current);
+    };
+    // 仅卸载时执行：分屏换焦只换 sessionId 不卸载组件
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 传输完成后由窗口级队列回调刷新当前目录（remotePath/localPath 变化时重注册最新闭包）
   useEffect(() => {
@@ -677,6 +718,7 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
                     await downloadFile(
                       remoteJoin(fullRemote, file.rel),
                       localJoin(localPath, item.name, file.rel),
+                      file.size,
                     );
                   }
                 } else {
@@ -780,7 +822,7 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
                   setMenu(null);
                 }}
               >
-                传输
+                {menu.side === "local" ? "上传" : "下载"}
               </button>
             )}
             <button
@@ -1155,7 +1197,8 @@ function ConflictDialog({
         <div className="conflict-sizes">
           <div>
             <span>{request.isUpload ? "源(本地)" : "源(远程)"}</span>
-            <b>{formatSize(request.sourceSize)}</b>
+            {/* 下载方向大小来自目录列表，拖拽入队时可能未知（0）——按 mac 口径显示 "-" */}
+            <b>{request.sourceSize > 0 ? formatSize(request.sourceSize) : "-"}</b>
           </div>
           <div>
             <span>{request.isUpload ? "目标(远程)" : "目标(本地)"}</span>
