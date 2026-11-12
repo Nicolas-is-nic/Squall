@@ -119,9 +119,10 @@ final class SftpSwiftTests: XCTestCase {
     @MainActor
     func test进度与历史持久化() async {
         let queue = TransferQueue()
-        await queue.recordSkipped(localPath: "/tmp/a", remotePath: "/remote/a")
+        queue.recordSkipped(kind: .download, localPath: "/tmp/a", remotePath: "/remote/a")
         XCTAssertEqual(queue.history.count, 1)
         XCTAssertEqual(queue.history.first?.localPath, "/tmp/a")
+        XCTAssertEqual(queue.history.first?.kind, "↓", "下载方向应记为 ↓（曾一律记成上传）")
         queue.clearHistory()
         XCTAssertEqual(queue.history.count, 0)
     }

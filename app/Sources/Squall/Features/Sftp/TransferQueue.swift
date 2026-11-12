@@ -11,14 +11,15 @@ struct TransferItem: Identifiable {
     }
 
     let id = UUID()
-    /// 所属会话（task_id 仅会话内唯一，多会话并存时必须带会话维度匹配，
-    /// 否则 B 会话列目录的 task 完成事件会误杀 A 会话进行中的同名号传输）
-    let sessionId: UUID
+    /// 归属会话：task_id 仅会话内唯一，队列又是窗口级共享，
+    /// 必须按条目记会话（曾用「最后一个入队的会话」，多 tab 时把 A 主机的排队任务发到 B 主机）
+    let session: TerminalSession
     /// Rust 任务号（running 期间有效）
     var taskId: Int64?
     let kind: Kind
     let localPath: String
     let remotePath: String
+    /// 完整文件大小（不叠加 offset；曾写成 total + offset，续传进度永远到不了 100%）
     var total: UInt64
     /// 续传偏移（暂停后再入队时用）
     var offset: UInt64
@@ -26,6 +27,12 @@ struct TransferItem: Identifiable {
     var speed: UInt64 = 0
     var state: State
     var message: String = ""
+    /// 完成/失败停留计时（浮窗展示数秒后移除）
+    var finishedAt: Date?
+    /// 任务号尚在受理中（窗口期内的暂停/继续要等它落定，避免双任务同写）
+    var creating = false
+
+    var sessionId: UUID { session.id }
 
     /// 显示名（取路径尾段）
     var name: String {
@@ -36,7 +43,7 @@ struct TransferItem: Identifiable {
     /// 进度 0~1
     var fraction: Double {
         guard total > 0 else { return 0 }
-        return Double(transferred) / Double(total)
+        return min(1, Double(transferred) / Double(total))
     }
 }
 
@@ -77,10 +84,14 @@ final class TransferQueue: ObservableObject {
     @Published private(set) var history: [TransferHistoryEntry] = []
     @Published var currentConflict: ConflictRequest?
 
+    /// 完成/失败在浮窗的停留时长（秒）
+    static let finishedGrace: TimeInterval = 4
+
     /// 悬挂的冲突决策（applyAll 批量应用）
     private var batchDecision: ConflictDecision?
 
-    private var session: TerminalSession?
+    /// 完成态清扫任务（有停留条目时存活）
+    private var sweepTask: Task<Void, Never>?
 
     private static let historyURL: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -103,12 +114,11 @@ final class TransferQueue: ObservableObject {
     /// 入队并驱动执行
     func enqueue(_ kind: TransferItem.Kind, localPath: String, remotePath: String,
                  total: UInt64, offset: UInt64, session: TerminalSession) async {
-        self.session = session
         let item = TransferItem(
-            sessionId: session.id, taskId: nil, kind: kind, localPath: localPath, remotePath: remotePath,
-            total: total + offset, offset: offset,
+            session: session, taskId: nil, kind: kind, localPath: localPath, remotePath: remotePath,
+            total: total > 0 ? max(total, offset) : 0, offset: offset,
             transferred: offset,
-            state: offset > 0 && offset >= total + offset ? .done : .queued
+            state: .queued
         )
         items.append(item)
         await pump()
@@ -117,18 +127,21 @@ final class TransferQueue: ObservableObject {
     /// 驱动队列：串行启动队首任务
     private func pump() async {
         guard !items.contains(where: { $0.state == .running }) else { return }
-        guard let idx = items.firstIndex(where: { $0.state == .queued }) else { return }
-        guard let session else { return }
-        var item = items[idx]
-        let sessionForStart = session
+        // taskId 未清空的条目仍在等取消确认（暂停后立刻继续的窗口），跳过避免同一条目双写
+        guard let idx = items.firstIndex(where: { $0.state == .queued && $0.taskId == nil }) else { return }
+        // 先置 running 再 await：并发 enqueue 时不会重复启动同一任务
+        items[idx].state = .running
+        items[idx].creating = true
+        let item = items[idx]
+        let session = item.session
         let kind = item.kind == .upload ? "upload" : "download"
-        let startOffset = item.offset
         let localPathArg = item.localPath
         let remotePathArg = item.remotePath
+        let startOffset = item.offset
         let taskId: Int64
         do {
             taskId = try await Task.detached(priority: .userInitiated) {
-                try sessionForStart.sftpTaskNewBridge([
+                try session.sftpTaskNewBridge([
                     "kind": kind,
                     "local": localPathArg,
                     "remote": remotePathArg,
@@ -136,50 +149,82 @@ final class TransferQueue: ObservableObject {
                 ] as [String: Any])
             }.value
         } catch {
-            item.state = .failed
-            item.message = "\(error)"
-            items[idx] = item
+            guard let i = items.firstIndex(where: { $0.id == item.id }) else {
+                await pump()
+                return
+            }
+            items[i].state = .failed
+            items[i].creating = false
+            let text = "\(error)"
+            items[i].finishedAt = Date()
+            items[i].message = text
+            appendHistory(items[i], ok: false, message: text)
+            scheduleSweep()
+            ToastManager.shared.show(.error, L10n.t("toast.transferFailed",
+                                                    text.isEmpty ? items[i].name : "\(items[i].name) · \(text)"))
             await pump()
             return
         }
-        item.taskId = taskId
-        item.state = .running
-        items[idx] = item
+        guard let i = items.firstIndex(where: { $0.id == item.id }) else {
+            // 任务受理期间条目被取消：撤销刚创建的 Rust 任务
+            _ = try? await Task.detached { session.sftpCancelBridge(taskId: taskId) }.value
+            await pump()
+            return
+        }
+        items[i].creating = false
+        // 受理期间被暂停：撤销刚创建的任务，保持暂停态等用户继续
+        guard items[i].state == .running else {
+            _ = try? await Task.detached { session.sftpCancelBridge(taskId: taskId) }.value
+            await pump()
+            return
+        }
+        items[i].taskId = taskId
     }
 
     // MARK: - 事件驱动（SftpStore 泵转发）
 
     func update(taskId: Int64, sessionId: UUID, transferred: UInt64, total: UInt64, speed: UInt64) {
         guard let idx = items.firstIndex(where: { $0.taskId == taskId && $0.sessionId == sessionId }) else { return }
+        // 暂停中的条目正在等取消确认，迟到的事件不再刷新进度
+        guard items[idx].state != .paused else { return }
         items[idx].transferred = transferred
-        items[idx].total = max(total, items[idx].total)
+        // Rust 侧 total 是完整文件大小（权威值）；stat 失败时 Swift 侧为 0，用事件值补
+        if total > 0 { items[idx].total = total }
         items[idx].speed = speed
     }
 
     func finish(taskId: Int64, sessionId: UUID, ok: Bool, code: Int32, message: String) {
-        guard let idx = items.firstIndex(where: { $0.taskId == taskId && $0.sessionId == sessionId }) else { return }
+        guard let idx = items.firstIndex(where: { $0.taskId == taskId && $0.sessionId == sessionId }) else {
+            // 条目已被取消/移除：仍要驱动队列，否则后续排队项永久停摆
+            Task { await pump() }
+            return
+        }
         var item = items[idx]
         item.taskId = nil
         item.speed = 0
         if ok {
             item.state = .done
             item.transferred = item.total
+            item.finishedAt = Date()
             appendHistory(item, ok: true, message: "")
         } else if code == 4004, item.state == .paused {
-            // 暂停触发的取消：保留偏移，状态已置 paused
+            // 暂停触发的取消：保留偏移与暂停态，等用户继续
         } else if code == 4004 {
             item.state = .cancelled
         } else {
             item.state = .failed
             item.message = message
+            item.finishedAt = Date()
             appendHistory(item, ok: false, message: message)
             // 失败可见性：此前失败只写 history 文件，UI 无任何提示（「点了没反应」的体验放大器）
             ToastManager.shared.show(.error, L10n.t("toast.transferFailed",
                                                     message.isEmpty ? item.name : "\(item.name) · \(message)"))
         }
-        items[idx] = item
-        if items[idx].state != .paused {
+        if item.state == .cancelled {
             items.remove(at: idx)
+        } else {
+            items[idx] = item
+            if item.finishedAt != nil { scheduleSweep() }
         }
         Task { await pump() }
     }
@@ -189,28 +234,47 @@ final class TransferQueue: ObservableObject {
     /// 暂停：取消任务并记录已传偏移
     func pause(_ item: TransferItem) async {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+        guard items[idx].state == .running else { return }
         items[idx].state = .paused
         items[idx].offset = items[idx].transferred
-        if let tid = items[idx].taskId, let session {
-            let s = session
-            _ = try? await Task.detached { s.sftpCancelBridge(taskId: tid) }.value
+        items[idx].speed = 0
+        if let tid = items[idx].taskId {
+            let session = items[idx].session
+            _ = try? await Task.detached { session.sftpCancelBridge(taskId: tid) }.value
         }
     }
 
-    /// 续传：paused → queued（带偏移重新入队）
+    /// 续传：paused -> queued（按原队列位置重新参与调度）
     func resume(_ item: TransferItem) async {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+        // taskId 未清空说明旧任务的取消确认还没回来，此时重开会让两个任务同时写同一文件
+        guard items[idx].state == .paused, items[idx].taskId == nil, !items[idx].creating else { return }
         items[idx].state = .queued
         await pump()
     }
 
-    /// 取消：移除条目（运行中先取消任务）
+    /// 取消：移除条目（运行中先取消任务），并驱动下一个排队任务
     func cancel(_ item: TransferItem) async {
-        if let tid = item.taskId, let session {
-            let s = session
-            _ = try? await Task.detached { s.sftpCancelBridge(taskId: tid) }.value
+        guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+        let taskId = items[idx].taskId
+        let session = items[idx].session
+        items.remove(at: idx)
+        if let taskId {
+            _ = try? await Task.detached { session.sftpCancelBridge(taskId: taskId) }.value
         }
-        items.removeAll { $0.id == item.id }
+        await pump()
+    }
+
+    /// 取消全部排队项（进行中/已暂停不动）
+    func cancelQueued() {
+        items.removeAll { $0.state == .queued }
+        Task { await pump() }
+    }
+
+    /// 会话结束：清掉该会话的全部条目（含停留态），让其他会话的队列继续
+    func dropSession(_ sessionId: UUID) {
+        items.removeAll { $0.sessionId == sessionId }
+        Task { await pump() }
     }
 
     /// 冲突决策入口：设置为非 ask 或有批量决策时直接返回；否则挂起等 UI
@@ -243,23 +307,42 @@ final class TransferQueue: ObservableObject {
         req.continuation = nil
     }
 
-
     /// 批量决策作用域结束（传输派发完成）
     func endBatch() {
         batchDecision = nil
     }
 
     /// 跳过项记历史（同尺寸合并视为完成）
-    func recordSkipped(localPath: String, remotePath: String) async {
-        appendHistory(TransferItem(
-            sessionId: UUID(), taskId: nil, kind: .upload, localPath: localPath, remotePath: remotePath,
-            total: 0, offset: 0, transferred: 0, state: .done
-        ), ok: true, message: L10n.t("sftp.skippedSameSize"))
+    func recordSkipped(kind: TransferItem.Kind, localPath: String, remotePath: String) {
+        insertHistory(TransferHistoryEntry(
+            kind: kind.rawValue, localPath: localPath, remotePath: remotePath,
+            size: 0, finishedAt: Date(), ok: true,
+            message: L10n.t("sftp.skippedSameSize")
+        ))
     }
 
-    /// 活动项（浮窗展示）
-    var activeItems: [TransferItem] {
-        items.filter { $0.state == .running || $0.state == .queued || $0.state == .paused }
+    /// 可见条目（活动态 + 完成/失败停留态）
+    var visibleItems: [TransferItem] {
+        items.filter { $0.state != .cancelled }
+    }
+
+    // MARK: - 完成态清扫
+
+    private func scheduleSweep() {
+        guard sweepTask == nil else { return }
+        sweepTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self else { return }
+                let now = Date()
+                self.items.removeAll { item in
+                    guard let finishedAt = item.finishedAt else { return false }
+                    return now.timeIntervalSince(finishedAt) >= Self.finishedGrace
+                }
+                if !self.items.contains(where: { $0.finishedAt != nil }) { break }
+            }
+            self?.sweepTask = nil
+        }
     }
 
     // MARK: - 历史
@@ -270,7 +353,7 @@ final class TransferQueue: ObservableObject {
     }
 
     private func appendHistory(_ item: TransferItem, ok: Bool, message: String) {
-        history.insert(TransferHistoryEntry(
+        insertHistory(TransferHistoryEntry(
             kind: item.kind.rawValue,
             localPath: item.localPath,
             remotePath: item.remotePath,
@@ -278,7 +361,11 @@ final class TransferQueue: ObservableObject {
             finishedAt: Date(),
             ok: ok,
             message: message
-        ), at: 0)
+        ))
+    }
+
+    private func insertHistory(_ entry: TransferHistoryEntry) {
+        history.insert(entry, at: 0)
         if history.count > 200 {
             history.removeLast(history.count - 200)
         }

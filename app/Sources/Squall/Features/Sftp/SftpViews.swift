@@ -386,7 +386,7 @@ struct FilePaneView: View {
         if entry.isDir {
             Button(L10n.t("sftp.open")) { onOpen(entry.fullPath(under: path)) }
         } else {
-            Button(L10n.t("sftp.transfer")) { onTransfer(entry) }
+            Button(L10n.t(dragSide == .local ? "sftp.upload" : "sftp.download")) { onTransfer(entry) }
         }
         Button(L10n.t("sftp.rename")) { onRename(entry) }
         Button(L10n.t("sftp.perm")) { onPerms(entry) }

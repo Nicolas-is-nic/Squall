@@ -42,6 +42,8 @@ final class SftpStore: ObservableObject {
                 break
             }
         }
+        // 会话结束：清掉该会话的队列条目，避免剩余任务逐条失败刷 toast
+        transfers.dropSession(session.id)
     }
 
     private func handleDone(_ event: ScEvent) {
@@ -295,7 +297,7 @@ final class SftpStore: ObservableObject {
         if isDir {
             await downloadDir(remotePath: remotePath, localPath: localFull)
         } else {
-            await downloadFile(remotePath: remotePath, localPath: localFull)
+            await downloadFile(remotePath: remotePath, localPath: localFull, knownSize: 0)
         }
         refreshLocal()
     }
@@ -323,7 +325,7 @@ final class SftpStore: ObservableObject {
             case .merge:
                 // 合并 = 续传（远端小于本地则补齐；同尺寸视为已完成）
                 if dest.size >= size {
-                    await transfers.recordSkipped(localPath: localPath, remotePath: remotePath)
+                    transfers.recordSkipped(kind: .upload, localPath: localPath, remotePath: remotePath)
                     return
                 }
                 await transfers.enqueue(.upload, localPath: localPath, remotePath: remotePath,
@@ -363,14 +365,15 @@ final class SftpStore: ObservableObject {
         if remote.isDir {
             await downloadDir(remotePath: remoteFull, localPath: localFull)
         } else {
-            await downloadFile(remotePath: remoteFull, localPath: localFull)
+            await downloadFile(remotePath: remoteFull, localPath: localFull, knownSize: remote.size)
         }
         refreshLocal()
     }
 
-    private func downloadFile(remotePath: String, localPath: String) async {
-        let dest = await stat(path: remotePath)
-        let size = dest?.size ?? 0
+    /// 单文件下载：大小用列表里的 knownSize（0 表示未知），弹窗之前不再发远端 stat
+    /// （下载进行中那次 stat 会迟迟不回，用户点第二条时既没弹窗也不入队）
+    private func downloadFile(remotePath: String, localPath: String, knownSize: UInt64) async {
+        let size = knownSize
         if LocalFileStore.exists(localPath) {
             let localSize = LocalFileStore.size(localPath)
             let decision = await transfers.resolveConflict(
@@ -379,8 +382,8 @@ final class SftpStore: ObservableObject {
             switch decision {
             case .skip: return
             case .merge:
-                if localSize >= size {
-                    await transfers.recordSkipped(localPath: localPath, remotePath: remotePath)
+                if size > 0, localSize >= size {
+                    transfers.recordSkipped(kind: .download, localPath: localPath, remotePath: remotePath)
                     return
                 }
                 await transfers.enqueue(.download, localPath: localPath, remotePath: remotePath,

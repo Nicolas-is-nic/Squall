@@ -30,6 +30,11 @@ enum L10n {
         String(format: t(key), arg)
     }
 
+    /// 带一个整型参数的格式化（%d 占位）
+    static func t(_ key: String, _ arg: Int) -> String {
+        String(format: t(key), arg)
+    }
+
     /// 测试辅助：指定语言的全部键（生产代码勿调用）
     static func allKeys(language: String) -> [String] {
         Array(table[language]?.keys ?? Dictionary<String, String>().keys)
@@ -109,7 +114,7 @@ enum L10n {
         "rail.telemetry.unavailable": "遥测不可用",
         "rail.telemetry.waiting": "等待采样数据…",
         "rail.noSession": "暂无活动会话",
-        "rail.foot": "Squall v0.1.0",
+        "rail.foot": "Squall v1.0.0",
         "tab.close": "关闭标签",
         "tab.rename": "重命名标签页",
         "tab.renameTitle": "重命名标签页",
@@ -195,7 +200,6 @@ enum L10n {
         "sftp.local": "本地",
         "sftp.remote": "远程",
         "sftp.open": "打开",
-        "sftp.transfer": "传输",
         "sftp.upload": "上传",
         "sftp.download": "下载",
         "sftp.delete": "删除",
@@ -220,7 +224,12 @@ enum L10n {
         "sftp.listFailed": "目录列表失败",
         "sftp.sessionUnavailable": "会话不可用",
         "sftp.transfers": "传输",
+        "sftp.transfer.count.running": "%d 进行中",
+        "sftp.transfer.count.queued": "%d 排队",
+        "sftp.transfer.more": "还有 %d 项排队",
+        "sftp.transfer.cancelQueued": "取消排队项",
         "sftp.history": "传输历史",
+        "sftp.history.short": "历史",
         "sftp.historyEmpty": "暂无记录",
         "sftp.clearHistory": "清空",
         "sftp.pause": "暂停",
@@ -393,7 +402,7 @@ enum L10n {
         "rail.telemetry.unavailable": "Telemetry unavailable",
         "rail.telemetry.waiting": "Waiting for samples…",
         "rail.noSession": "No active session",
-        "rail.foot": "Squall v0.1.0",
+        "rail.foot": "Squall v1.0.0",
         "tab.close": "Close Tab",
         "tab.rename": "Rename Tab",
         "tab.renameTitle": "Rename Tab",
@@ -479,7 +488,6 @@ enum L10n {
         "sftp.local": "Local",
         "sftp.remote": "Remote",
         "sftp.open": "Open",
-        "sftp.transfer": "Transfer",
         "sftp.upload": "Upload",
         "sftp.download": "Download",
         "sftp.delete": "Delete",
@@ -504,7 +512,12 @@ enum L10n {
         "sftp.listFailed": "Failed to list directory",
         "sftp.sessionUnavailable": "Session unavailable",
         "sftp.transfers": "Transfers",
+        "sftp.transfer.count.running": "%d running",
+        "sftp.transfer.count.queued": "%d queued",
+        "sftp.transfer.more": "%d more queued",
+        "sftp.transfer.cancelQueued": "Cancel queued",
         "sftp.history": "Transfer History",
+        "sftp.history.short": "History",
         "sftp.historyEmpty": "No records",
         "sftp.clearHistory": "Clear",
         "sftp.pause": "Pause",

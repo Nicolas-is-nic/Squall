@@ -163,6 +163,16 @@ actor TerminalSession: Identifiable {
         }
         if event.type == "session_closed" {
             closed = true
+            // 断线不走 close()：主动结束各旁路事件流，让 SftpStore 等消费者退出并清理队列
+            // （否则传输队列里的 running 条目永远等不到 done，整个窗口的 pump 被卡死）
+            sftpContinuation?.finish()
+            sftpContinuation = nil
+            xferContinuation?.finish()
+            xferContinuation = nil
+            tunnelContinuation?.finish()
+            tunnelContinuation = nil
+            telemetryContinuation?.finish()
+            telemetryContinuation = nil
         }
         if let cont = eventContinuation {
             cont.yield(event)

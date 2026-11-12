@@ -30,6 +30,8 @@ struct MainWindowView: View {
     @State private var pendingSplitPreset: SplitPreset?
     /// 分屏预设下拉展开态（自绘面板：系统 Menu 会把自定义 label 渲染成模板白字）
     @State private var showSplitMenu = false
+    /// 传输浮窗 hover（浮窗打开时让终端让出命中，否则按钮点击被终端 NSView 吃掉）
+    @State private var transferHovered = false
     /// 引导页「连接主机」的目标窗格（管理器选完书签后写回该槽位）
     private struct PaneTarget: Equatable {
         let tabID: UUID
@@ -136,10 +138,10 @@ struct MainWindowView: View {
             }
         }
         .animation(p.menuAnimation, value: showTunnels)
-        // 传输浮窗（M2：右下角，活动任务存在时展示）
+        // 传输浮窗（M2：右下角，活动任务或完成态停留条目存在时展示）
         .overlay(alignment: .bottomTrailing) {
-            if !transfers.activeItems.isEmpty {
-                TransferFloatView(queue: transfers)
+            if !transfers.visibleItems.isEmpty {
+                TransferFloatView(queue: transfers, onHoverChange: { transferHovered = $0 })
                     .zIndex(150)
             }
         }
@@ -513,6 +515,7 @@ struct MainWindowView: View {
                                 onOpenBroadcast: { showBroadcast = true },
                                 floatingLayerActive: showSettings || showManager || showTunnels
                                     || showQuickCommands || showBroadcast || showSplitMenu
+                                    || transferHovered
                             )
                             .id(session.id)
                         } else {

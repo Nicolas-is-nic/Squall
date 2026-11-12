@@ -2,16 +2,43 @@ import SwiftUI
 
 // MARK: - 传输浮窗（transfer-float 风格）与传输历史
 
-/// 右下角传输浮窗：当前任务名/进度/速度；点击展开历史列表
+/// 右下角传输浮窗：清单卡（最多 3 行 + 汇总行），点击「历史」展开历史列表
 struct TransferFloatView: View {
     @Environment(\.palette) private var p
     @ObservedObject var queue: TransferQueue
+    /// hover 变化回调：主窗口据此让终端 NSView 让出命中（契约 11）
+    var onHoverChange: ((Bool) -> Void)? = nil
 
     @State private var hover = false
     @State private var expanded = false
 
-    private var current: TransferItem? {
-        queue.activeItems.first
+    /// 清单最多展示的行数（超出收成汇总行）
+    private static let maxRows = 3
+
+    /// 展示顺序：进行中 > 已暂停 > 排队中 > 完成/失败（同组保持入队顺序）
+    private var orderedItems: [TransferItem] {
+        let items = queue.visibleItems
+        return items.filter { $0.state == .running }
+            + items.filter { $0.state == .paused }
+            + items.filter { $0.state == .queued }
+            + items.filter { $0.state == .done || $0.state == .failed }
+    }
+
+    private var rows: [TransferItem] {
+        Array(orderedItems.prefix(Self.maxRows))
+    }
+
+    private var runningCount: Int {
+        queue.visibleItems.filter { $0.state == .running }.count
+    }
+
+    private var queuedCount: Int {
+        queue.visibleItems.filter { $0.state == .queued }.count
+    }
+
+    /// 未显示的排队项数量（汇总行用）
+    private var hiddenQueued: Int {
+        max(0, queuedCount - rows.filter { $0.state == .queued }.count)
     }
 
     var body: some View {
@@ -19,107 +46,235 @@ struct TransferFloatView: View {
             if expanded {
                 historyPanel
             }
-            if let item = current {
-                floatCard(item)
-            } else if expanded {
-                floatIdleCard
+            if !queue.visibleItems.isEmpty {
+                card
             }
         }
         .padding(.trailing, 14)
         .padding(.bottom, 14)
+        .contentShape(Rectangle())
+        .onHover { onHoverChange?($0) }
+        .onDisappear { onHoverChange?(false) }
         .animation(p.contentAnimation, value: expanded)
     }
 
-    // MARK: 浮窗卡片（264 宽；5.5 传输浮窗规范）
+    // MARK: 清单卡
 
-    private func floatCard(_ item: TransferItem) -> some View {
+    private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
+            header
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    Rectangle()
+                        .fill(p.line)
+                        .frame(height: 1)
+                }
+                rowView(item)
+            }
+            if hiddenQueued > 0 {
+                Rectangle()
+                    .fill(p.line)
+                    .frame(height: 1)
+                summaryRow
+            }
+        }
+        .frame(width: 300)
+        .background(
+            RoundedRectangle(cornerRadius: Radii.panel)
+                .fill(p.ink2)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radii.panel)
+                .stroke(hover ? p.amber : p.line, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.35), radius: 12, y: 6)
+        .onHover { hover = $0 }
+        .help(L10n.t("sftp.transfers"))
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text(L10n.t("sftp.transfers"))
+                .font(.system(size: 12))
+                .foregroundStyle(p.snow)
+            Text(countText)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(p.fog)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            TransferRowButton(title: L10n.t("sftp.history.short")) { expanded.toggle() }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 26)
+    }
+
+    private var countText: String {
+        var parts: [String] = []
+        if runningCount > 0 {
+            parts.append(L10n.t("sftp.transfer.count.running", runningCount))
+        }
+        if queuedCount > 0 {
+            parts.append(L10n.t("sftp.transfer.count.queued", queuedCount))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func rowView(_ item: TransferItem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(item.kind.rawValue)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(p.amber)
+                    .frame(width: 10, alignment: .leading)
                 Text(item.name)
                     .font(.system(size: 12))
                     .foregroundStyle(p.snow)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
-                Text(meta(item))
+                Text(percentText(item))
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(p.amber)
+                    .foregroundStyle(percentColor(item))
             }
+            .frame(height: 18)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(p.rail)
                     Capsule()
-                        .fill(p.amber)
-                        .frame(width: max(2, geo.size.width * item.fraction))
+                        .fill(barColor(item))
+                        .frame(width: item.state == .queued ? 0 : max(0, geo.size.width * item.fraction))
                 }
             }
             .frame(height: 3)
-            .padding(.top, 7)
             HStack(spacing: 10) {
-                controlButton(L10n.t(item.state == .paused ? "sftp.resume" : "sftp.pause")) {
-                    Task {
-                        if item.state == .paused {
-                            await queue.resume(item)
-                        } else {
-                            await queue.pause(item)
-                        }
-                    }
-                }
-                controlButton(L10n.t("sftp.cancelTransfer")) {
-                    Task { await queue.cancel(item) }
-                }
-                Spacer()
-                Text(stateText(item.state))
+                Text(stateText(item))
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(p.fog)
+                    .foregroundStyle(stateColor(item))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if item.state == .running, item.speed > 0 {
+                    Text(FileFormat.speed(item.speed))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(p.fog)
+                }
+                Spacer(minLength: 4)
+                rowActions(item)
             }
-            .padding(.top, 6)
+            .frame(height: 18)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(width: 264)
-        .background(
-            RoundedRectangle(cornerRadius: Radii.panel)
-                .fill(p.ink2)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Radii.panel)
-                .stroke(hover ? p.amber : p.line, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.35), radius: 12, y: 6)
-        .onHover { hover = $0 }
-        .onTapGesture { expanded.toggle() }
-        .help(L10n.t("sftp.transfers"))
+        .frame(height: 52)
+        .help(tooltip(item))
     }
 
-    private var floatIdleCard: some View {
+    @ViewBuilder
+    private func rowActions(_ item: TransferItem) -> some View {
+        switch item.state {
+        case .running:
+            TransferRowButton(title: L10n.t("sftp.pause")) {
+                Task { await queue.pause(item) }
+            }
+            TransferRowButton(title: L10n.t("sftp.cancelTransfer")) {
+                Task { await queue.cancel(item) }
+            }
+        case .paused:
+            TransferRowButton(title: L10n.t("sftp.resume"), disabled: item.taskId != nil || item.creating) {
+                Task { await queue.resume(item) }
+            }
+            TransferRowButton(title: L10n.t("sftp.cancelTransfer")) {
+                Task { await queue.cancel(item) }
+            }
+        case .queued:
+            TransferRowButton(title: L10n.t("sftp.cancelTransfer")) {
+                Task { await queue.cancel(item) }
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private var summaryRow: some View {
         HStack(spacing: 8) {
-            Text(L10n.t("sftp.transfers"))
-                .font(.system(size: 12))
-                .foregroundStyle(p.snow)
-            Spacer()
-            Text("\(queue.history.count)")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(p.amber)
+            Text(L10n.t("sftp.transfer.more", hiddenQueued))
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(p.fog)
+            Spacer(minLength: 4)
+            TransferRowButton(title: L10n.t("sftp.transfer.cancelQueued")) {
+                queue.cancelQueued()
+            }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(width: 264)
-        .background(
-            RoundedRectangle(cornerRadius: Radii.panel)
-                .fill(p.ink2)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Radii.panel)
-                .stroke(hover ? p.amber : p.line, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.35), radius: 12, y: 6)
-        .onHover { hover = $0 }
-        .onTapGesture { expanded.toggle() }
+        .frame(height: 20)
+    }
+
+    // MARK: 行内取值
+
+    private func percentText(_ item: TransferItem) -> String {
+        switch item.state {
+        case .queued, .failed:
+            return "-"
+        default:
+            return "\(Int((item.fraction * 100).rounded()))%"
+        }
+    }
+
+    private func percentColor(_ item: TransferItem) -> Color {
+        switch item.state {
+        case .running:
+            return p.amber
+        case .done:
+            return p.signal
+        case .failed:
+            return p.alert
+        default:
+            return p.fog
+        }
+    }
+
+    private func barColor(_ item: TransferItem) -> Color {
+        switch item.state {
+        case .running:
+            return p.amber
+        case .done:
+            return p.signal
+        case .failed:
+            return p.alert
+        default:
+            return p.fog
+        }
+    }
+
+    private func stateColor(_ item: TransferItem) -> Color {
+        item.state == .failed ? p.alert : p.fog
+    }
+
+    private func stateText(_ item: TransferItem) -> String {
+        switch item.state {
+        case .queued:
+            return L10n.t("sftp.state.queued")
+        case .running:
+            return L10n.t("sftp.state.running")
+        case .paused:
+            return L10n.t("sftp.state.paused")
+        case .done:
+            return L10n.t("sftp.state.done")
+        case .failed:
+            let message = item.message.isEmpty ? L10n.t("sftp.state.failed")
+                : "\(L10n.t("sftp.state.failed")) · \(item.message)"
+            return message
+        case .cancelled:
+            return L10n.t("sftp.state.cancelled")
+        }
+    }
+
+    private func tooltip(_ item: TransferItem) -> String {
+        switch item.state {
+        case .failed:
+            return item.message.isEmpty ? item.name : "\(item.name)\n\(item.message)"
+        default:
+            return item.name
+        }
     }
 
     // MARK: 历史面板
@@ -132,10 +287,10 @@ struct TransferFloatView: View {
                     .tracking(2)
                     .foregroundStyle(p.fog)
                 Spacer()
-                controlButton(L10n.t("sftp.clearHistory")) {
+                TransferRowButton(title: L10n.t("sftp.clearHistory")) {
                     queue.clearHistory()
                 }
-                controlButton("×") { expanded = false }
+                TransferRowButton(title: "×") { expanded = false }
             }
             .padding(.horizontal, 12)
             .padding(.top, 9)
@@ -160,7 +315,7 @@ struct TransferFloatView: View {
                 .frame(maxHeight: 220)
             }
         }
-        .frame(width: 264)
+        .frame(width: 300)
         .background(
             RoundedRectangle(cornerRadius: Radii.panel)
                 .fill(p.ink2)
@@ -192,32 +347,25 @@ struct TransferFloatView: View {
         .padding(.horizontal, 12)
         .frame(height: 24)
     }
+    }
 
-    // MARK: 小件
+/// 浮窗内文本按钮（11pt，hover 琥珀，支持禁用）
+private struct TransferRowButton: View {
+    @Environment(\.palette) private var p
+    let title: String
+    var disabled = false
+    let action: () -> Void
 
-    private func controlButton(_ title: String, action: @escaping () -> Void) -> some View {
+    @State private var hover = false
+
+    var body: some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11))
-                .foregroundStyle(p.fog)
+                .foregroundStyle(disabled ? p.dot : (hover ? p.amber : p.fog))
         }
         .buttonStyle(.plain)
-        .onHover { _ in }
-    }
-
-    private func meta(_ item: TransferItem) -> String {
-        let pct = Int(item.fraction * 100)
-        return "\(pct)% \(FileFormat.speed(item.speed))"
-    }
-
-    private func stateText(_ state: TransferItem.State) -> String {
-        switch state {
-        case .queued: return L10n.t("sftp.state.queued")
-        case .running: return L10n.t("sftp.state.running")
-        case .paused: return L10n.t("sftp.state.paused")
-        case .done: return L10n.t("sftp.state.done")
-        case .failed: return L10n.t("sftp.state.failed")
-        case .cancelled: return L10n.t("sftp.state.cancelled")
-        }
+        .disabled(disabled)
+        .onHover { hover = $0 }
     }
 }
