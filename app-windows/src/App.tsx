@@ -9,10 +9,11 @@ import SettingsDrawer from "./SettingsDrawer";
 import { ExportDialog, ImportDialog } from "./BookmarkTransfer";
 import SftpPanel from "./SftpPanel";
 import TerminalPane from "./TerminalPane";
+import QuickCommandPanel from "./QuickCommands";
 import TransferFloat from "./TransferFloat";
 import TunnelPanel from "./TunnelPanel";
 import { useTransferQueue } from "./useTransferQueue";
-import type { AppSettings, Bookmark, Tab, TunnelConfig, TunnelRun } from "./types";
+import type { AppSettings, Bookmark, SshConfigEntry, Tab, TunnelConfig, TunnelRun } from "./types";
 import "./styles.css";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -99,6 +100,8 @@ export default function App() {
   const [tunnelConfigs, setTunnelConfigs] = useState<TunnelConfig[]>([]);
   const [tunnelRuns, setTunnelRuns] = useState<TunnelRun[]>([]);
   const [showTunnel, setShowTunnel] = useState(false);
+  const [sshConfig, setSshConfig] = useState<SshConfigEntry[]>([]);
+  const [quickCmd, setQuickCmd] = useState<"normal" | "broadcast" | null>(null);
   const localSeq = useRef(0);
   const [toast, setToast] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -138,6 +141,7 @@ export default function App() {
   }, []);
   useEffect(() => {
     void invoke<TunnelConfig[]>("list_tunnels").then(setTunnelConfigs).catch(() => {});
+    void invoke<SshConfigEntry[]>("list_ssh_config").then(setSshConfig).catch(() => {});
   }, []);
 
 
@@ -433,6 +437,32 @@ export default function App() {
     const next = await invoke<TunnelConfig[]>("delete_tunnel", { id: config.id });
     setTunnelConfigs(next);
   }
+
+  /// ssh config 条目连接：key/agent 认证 + 预展开跳板链（后端解析）
+  function connectSshConfig(entry: SshConfigEntry) {
+    addTab(
+      {
+        kind: "ssh",
+        host: entry.host_name || entry.alias,
+        port: entry.port || 22,
+        username: entry.user || "",
+        password: "",
+        sshConfig: entry,
+      },
+      entry.alias,
+      entry.hops.length,
+    );
+    setShowManager(false);
+  }
+
+  /// 快速命令发送：普通发当前会话，广播发全部已连接会话
+  async function sendQuickCommand(text: string, broadcast: boolean) {
+    const targets = broadcast ? tabs : activeTab ? [activeTab] : [];
+    for (const tab of targets) {
+      if (tab.sessionId === null) continue;
+      await invoke("write_session", { sessionId: tab.sessionId, data: `${text}\n` }).catch(() => {});
+    }
+  }
   /// 设置即时生效（对齐 macOS）：字段变更后防抖落盘，不再有保存按钮
   const settingsDirty = useRef(false);
 
@@ -680,6 +710,7 @@ export default function App() {
                       onStatus={setStatus}
                       onSession={setSession}
                       onToast={showToast}
+                      onOpenQuickCommands={(broadcast) => setQuickCmd(broadcast ? "broadcast" : "normal")}
                       theme={settings.theme}
                     />
                   </div>
@@ -740,6 +771,8 @@ export default function App() {
             {showManager && (
               <ManagerView
                 bookmarks={bookmarks}
+                sshConfigEntries={sshConfig}
+                onConnectSshConfig={connectSshConfig}
                 folders={folders}
                 draft={managerDraft}
                 password={managerPassword}
@@ -821,6 +854,14 @@ export default function App() {
             </div>
           </form>
         </div>
+      )}
+
+      {quickCmd && (
+        <QuickCommandPanel
+          broadcast={quickCmd === "broadcast"}
+          onSend={(command) => void sendQuickCommand(command, quickCmd === "broadcast")}
+          onClose={() => setQuickCmd(null)}
+        />
       )}
 
       {showTunnel &&

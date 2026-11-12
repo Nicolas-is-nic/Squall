@@ -8,8 +8,21 @@ export type Connection =
       password: string;
       /// 书签来源：连接参数与跳板链由后端按书签解析
       bookmarkId?: string;
+      /// ssh config 条目来源：key/agent 认证与预展开跳板链
+      sshConfig?: SshConfigEntry;
     };
 
+/// ~/.ssh/config 只读条目（对齐 macOS SshConfigEntry）
+export type SshConfigEntry = {
+  alias: string;
+  host_name: string | null;
+  user: string | null;
+  port: number | null;
+  identity_key: string | null;
+  /// ProxyJump 展开的跳板链（cfg_json hops 格式）
+  hops: unknown[];
+  proxy_jump: string | null;
+};
 export type Tab = {
   id: string;
   clientKey: string;

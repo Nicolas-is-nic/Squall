@@ -2178,3 +2178,89 @@ mark {
   padding: 24px 0;
   text-align: center;
 }
+
+/* SSH CONFIG 只读分组 */
+.manager-config-head {
+  padding: 4px 8px;
+  color: var(--fog);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 1px;
+}
+
+.manager-config-host .manager-host-name {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+}
+
+/* 快速命令面板 */
+.quickcmd-panel {
+  width: 520px;
+}
+
+.quickcmd-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quickcmd-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.quickcmd-broadcast {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--amber-veil);
+  color: var(--amber);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 10px;
+}
+
+.quickcmd-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.quickcmd-cmd-input {
+  flex: 1;
+}
+
+.quickcmd-list {
+  display: flex;
+  max-height: 240px;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+  overflow-y: auto;
+}
+
+.quickcmd-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 5px;
+  background: var(--ink1);
+}
+
+.quickcmd-name {
+  width: 130px;
+  overflow: hidden;
+  color: var(--snow);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quickcmd-text {
+  overflow: hidden;
+  color: var(--fog);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

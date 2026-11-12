@@ -79,6 +79,7 @@ type Props = {
   localShell: string;
   clientKey: string;
   onToast: (kind: "ok" | "err" | "info", text: string) => void;
+  onOpenQuickCommands: (broadcast: boolean) => void;
   onStatus: (tabId: string, status: string) => void;
   onSession: (tabId: string, sessionId: number | null) => void;
 };
@@ -101,6 +102,7 @@ export default function TerminalPane({
   onStatus,
   onSession,
   onToast,
+  onOpenQuickCommands,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -235,6 +237,33 @@ export default function TerminalPane({
           rows: term.rows,
           clientKey,
           bookmarkId: connection.bookmarkId,
+          onData: channel,
+        });
+      } else if (connection.sshConfig) {
+        // ssh config 条目：key/agent 认证 + 后端预展开的跳板链
+        const entry = connection.sshConfig;
+        create = invoke<number>("create_ssh_session", {
+          cols: term.cols,
+          rows: term.rows,
+          clientKey,
+          cfgJson: JSON.stringify({
+            kind: "ssh",
+            cols: term.cols,
+            rows: term.rows,
+            ssh_ready_timeout: sshReadyTimeout,
+            keepalive_interval_ms: keepaliveInterval,
+            keepalive_count_max: keepaliveCount,
+            ssh: {
+              host: entry.host_name || entry.alias,
+              port: entry.port || 22,
+              username: entry.user || "",
+              term: terminalType,
+              auth: entry.identity_key
+                ? { Key: { private_key: entry.identity_key } }
+                : "Agent",
+              hops: entry.hops,
+            },
+          }),
           onData: channel,
         });
       } else {
@@ -486,6 +515,22 @@ export default function TerminalPane({
               }}
             >
               trzsz 发送
+            </button>
+            <button
+              onClick={() => {
+                setCtxMenu(null);
+                onOpenQuickCommands(false);
+              }}
+            >
+              快速命令
+            </button>
+            <button
+              onClick={() => {
+                setCtxMenu(null);
+                onOpenQuickCommands(true);
+              }}
+            >
+              广播输入
             </button>
           </div>
         </>
