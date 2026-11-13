@@ -543,6 +543,31 @@ async fn run_download(
     if offset > 0 && !tokio::fs::try_exists(&part).await.unwrap_or(false) {
         return Err(ScError::new(codes::LOCAL_IO, "续传残片缺失，无法续传".to_string()));
     }
+    // Windows 的 append 句柄只带 FILE_APPEND_DATA，set_len 会 Access denied。
+    // 先用独立写句柄把残片截到 offset，再按 append 打开续写。
+    if offset > 0 {
+        let len = tokio::fs::metadata(&part)
+            .await
+            .map_err(|e| ScError::new(codes::LOCAL_IO, format!("读取本地残片属性失败: {e}")))?
+            .len();
+        if len < offset {
+            return Err(ScError::new(
+                codes::LOCAL_IO,
+                format!("本地残片长度 {len} 小于续传偏移 {offset}，请改用覆盖重传"),
+            ));
+        }
+        if len > offset {
+            let truncate = tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(&part)
+                .await
+                .map_err(|e| ScError::new(codes::LOCAL_IO, format!("打开本地残片失败: {e}")))?;
+            truncate
+                .set_len(offset)
+                .await
+                .map_err(|e| ScError::new(codes::LOCAL_IO, format!("本地残片截齐失败: {e}")))?;
+        }
+    }
     if offset > 0 {
         remote_file
             .seek(std::io::SeekFrom::Start(offset))
@@ -561,25 +586,19 @@ async fn run_download(
         .open(&part)
         .await
         .map_err(|e| ScError::new(codes::LOCAL_IO, format!("打开本地文件失败: {e}")))?;
-    // append 长度对齐：追加写永远落当前 EOF；残片比 offset 长则截齐（取消窗口期旧任务
-    // 可能多写一块），比 offset 短说明残片被外部截短，续传必损坏
+    // append 句柄打开后再核对一次长度：前一步截齐后应严格等于 offset；
+    // 这里不再 set_len（Windows append 句柄无 FILE_WRITE_DATA）
     if offset > 0 {
         let len = local_file
             .metadata()
             .await
             .map_err(|e| ScError::new(codes::LOCAL_IO, format!("读取本地文件属性失败: {e}")))?
             .len();
-        if len < offset {
+        if len != offset {
             return Err(ScError::new(
                 codes::LOCAL_IO,
-                format!("本地残片长度 {len} 小于续传偏移 {offset}，请改用覆盖重传"),
+                format!("本地残片长度 {len} 与续传偏移 {offset} 不一致，请改用覆盖重传"),
             ));
-        }
-        if len > offset {
-            local_file
-                .set_len(offset)
-                .await
-                .map_err(|e| ScError::new(codes::LOCAL_IO, format!("本地残片截齐失败: {e}")))?;
         }
     }
 
