@@ -1,0 +1,70 @@
+name: windows-x86-build
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-x86-build-${{ github.ref }}
+  cancel-in-progress: true
+
+# 一次性 32 位验证包：仅手动触发，不随 push/tag 自动运行，避免消耗额度。
+jobs:
+  build-x86:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v5
+
+      - name: 读取版本号
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content app-windows/package.json -Raw | ConvertFrom-Json).version
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: 安装 Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: 安装 Rust 工具链（i686）
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+
+      - name: 确保 NASM 可用（aws-lc-sys 的 x86 汇编依赖）
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+            foreach ($dir in @("C:\Program Files\NASM", "C:\Program Files (x86)\NASM")) {
+              if (Test-Path (Join-Path $dir "nasm.exe")) {
+                $dir | Out-File -FilePath $env:GITHUB_PATH -Append
+              }
+            }
+          }
+
+      - name: 缓存 Rust 构建
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust -> target
+            app-windows/src-tauri -> target
+
+      - name: 安装前端依赖
+        working-directory: app-windows
+        shell: pwsh
+        run: npm install
+
+      - name: 构建 Windows x86 安装包
+        working-directory: app-windows
+        shell: pwsh
+        run: npm run tauri build -- --target i686-pc-windows-msvc --bundles nsis
+
+      - name: 上传安装包
+        uses: actions/upload-artifact@v5
+        with:
+          name: squall-windows-x86-${{ steps.ver.outputs.version }}
+          path: app-windows/src-tauri/target/i686-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
