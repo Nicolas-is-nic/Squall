@@ -730,6 +730,8 @@ export default function App() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      // 收缩确认层是模态：确认期间不响应全局快捷键，避免切标签后标记错位
+      if (pendingSplit) return;
       // F11 全屏切换（Windows 无绿钮，键盘为唯一全屏入口）
       if (event.key === "F11") {
         event.preventDefault();
@@ -791,7 +793,7 @@ export default function App() {
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [tabs, activeId]);
+  }, [tabs, activeId, pendingSplit]);
 
   const lang = resolveLanguage(settings.language);
   const t = useMemo(() => makeT(lang), [lang]);
