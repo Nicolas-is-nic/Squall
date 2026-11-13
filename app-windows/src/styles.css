@@ -2300,19 +2300,6 @@ mark {
   text-align: center;
 }
 
-/* SSH CONFIG 只读分组 */
-.manager-config-head {
-  padding: 4px 8px;
-  color: var(--fog);
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 10px;
-  letter-spacing: 1px;
-}
-
-.manager-config-host .manager-host-name {
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 12px;
-}
 
 /* 快速命令面板 */
 .quickcmd-panel {
