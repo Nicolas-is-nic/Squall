@@ -8,11 +8,11 @@ type PaneItem = { index: number; rect: Rect };
 type DividerItem = {
   path: string;
   axis: SplitAxis;
+  ratio: number;
+  /// 本分隔条所属的容器矩形
+  container: Rect;
+  /// 分隔条自身矩形（厚度 = SPLIT_THICKNESS）
   rect: Rect;
-  /// 分隔条轴向坐标（拖动基准）
-  base: number;
-  containerStart: number;
-  containerSize: number;
 };
 
 type Props = {
@@ -25,8 +25,14 @@ type Props = {
   onRatio: (path: string, ratio: number) => void;
 };
 
-/// 布局树 → 窗格矩形列表（对齐 macOS SplitLayoutView 的扁平化渲染：
-/// 窗格按矩形 absolute 摆放，布局树形变不重建终端组件）
+/// 分隔条几何厚度（视觉缝隙宽度；拖拽热区另由视图放大）
+export const SPLIT_THICKNESS = 6;
+
+/// 拖拽热区宽度：视觉缝隙 6px，热区 10px，两侧各吃进 2px 窗格
+const HOTSPOT = 10;
+
+/// 布局树 → 窗格矩形列表（对齐 macOS SplitLayoutMath.panes）：
+/// 真实布局、收缩标记、预设缩略图三处共用同一份算法
 export function layoutPanes(node: SplitNode, container: Rect): PaneItem[] {
   const out: PaneItem[] = [];
   walk(node, container);
@@ -37,19 +43,40 @@ export function layoutPanes(node: SplitNode, container: Rect): PaneItem[] {
       out.push({ index: current.index, rect });
       return;
     }
-    const first: Rect =
-      current.axis === "horizontal"
-        ? { ...rect, w: rect.w * current.ratio }
-        : { ...rect, h: rect.h * current.ratio };
-    const second: Rect =
-      current.axis === "horizontal"
-        ? { x: rect.x + rect.w * current.ratio, y: rect.y, w: rect.w * (1 - current.ratio), h: rect.h }
-        : { x: rect.x, y: rect.y + rect.h * current.ratio, w: rect.w, h: rect.h * (1 - current.ratio) };
+    const [first, second] = childRects(rect, current.axis, current.ratio);
     walk(current.top, first);
     walk(current.bottom, second);
   }
 }
 
+/// 由容器矩形与分割比例推导两半矩形（扣 SPLIT_THICKNESS 缝隙）。
+/// 单一来源：分隔条矩形、拖动换算、缩略图都从这里取值
+function childRects(rect: Rect, axis: SplitAxis, ratio: number): [Rect, Rect] {
+  if (axis === "horizontal") {
+    const avail = Math.max(0, rect.w - SPLIT_THICKNESS);
+    const head = avail * ratio;
+    return [
+      { x: rect.x, y: rect.y, w: head, h: rect.h },
+      {
+        x: rect.x + head + SPLIT_THICKNESS,
+        y: rect.y,
+        w: Math.max(0, rect.w - head - SPLIT_THICKNESS),
+        h: rect.h,
+      },
+    ];
+  }
+  const avail = Math.max(0, rect.h - SPLIT_THICKNESS);
+  const head = avail * ratio;
+  return [
+    { x: rect.x, y: rect.y, w: rect.w, h: head },
+    {
+      x: rect.x,
+      y: rect.y + head + SPLIT_THICKNESS,
+      w: rect.w,
+      h: Math.max(0, rect.h - head - SPLIT_THICKNESS),
+    },
+  ];
+}
 
 /// 按路径更新布局树中的比例（不可变更新）
 export function updateRatio(node: SplitNode, path: string, ratio: number): SplitNode {
@@ -67,9 +94,19 @@ export function updateRatio(node: SplitNode, path: string, ratio: number): Split
 export default function SplitLayout({ node, paneKey, renderPane, onRatio }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
-  const [drag, setDrag] = useState<{ path: string; axis: SplitAxis; base: number; delta: number } | null>(
-    null,
-  );
+  /// 拖动中只记录预览比例；命中区固定，指示线按比例偏移
+  const [drag, setDrag] = useState<{ path: string; ratio: number } | null>(null);
+  const dragRef = useRef<{
+    path: string;
+    axis: SplitAxis;
+    /// 容器起点（视口坐标）：指针也用视口坐标，避免局部坐标混用
+    containerStart: number;
+    avail: number;
+    /// 按下点与线中心的偏移：首帧不把线硬拉到指针正下方
+    grabOffset: number;
+    lastRatio: number;
+    moved: boolean;
+  } | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -86,29 +123,81 @@ export default function SplitLayout({ node, paneKey, renderPane, onRatio }: Prop
     return () => observer.disconnect();
   }, []);
 
+  function resetDrag() {
+    dragRef.current = null;
+    setDrag(null);
+  }
+
+  // 切窗口/系统手势打断时不触发 pointerup，主动清理，避免下次拖动首帧跳变
+  useEffect(() => {
+    window.addEventListener("blur", resetDrag);
+    return () => window.removeEventListener("blur", resetDrag);
+  }, []);
+
   const container: Rect = { x: 0, y: 0, w: size.w, h: size.h };
   const panes = layoutPanes(node, container);
   const dividers = collectDividers(node, container);
 
-  function onPointerMove(event: ReactPointerEvent) {
-    if (!drag) return;
-    const pos = drag.axis === "horizontal" ? event.clientX : event.clientY;
-    setDrag({ ...drag, delta: pos - drag.base });
+  function beginDrag(event: ReactPointerEvent<HTMLDivElement>, divider: DividerItem) {
+    if (event.button !== 0) return;
+    const host = hostRef.current;
+    if (!host) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const hostRect = host.getBoundingClientRect();
+    const horizontal = divider.axis === "horizontal";
+    const containerStart =
+      (horizontal ? hostRect.left : hostRect.top) +
+      (horizontal ? divider.container.x : divider.container.y);
+    const extent = horizontal ? divider.container.w : divider.container.h;
+    const avail = Math.max(1, extent - SPLIT_THICKNESS);
+    const pointer = horizontal ? event.clientX : event.clientY;
+    // 线中心 = 缝隙起点 + 缝隙厚度一半
+    const lineCenter =
+      containerStart + divider.ratio * avail + SPLIT_THICKNESS / 2;
+    dragRef.current = {
+      path: divider.path,
+      axis: divider.axis,
+      containerStart,
+      avail,
+      grabOffset: pointer - lineCenter,
+      lastRatio: divider.ratio,
+      moved: false,
+    };
+    setDrag({ path: divider.path, ratio: divider.ratio });
   }
 
-  function onPointerUp() {
-    if (!drag) return;
-    const divider = dividers.find((item) => item.path === drag.path);
-    if (divider && divider.containerSize > 0) {
-      const raw = (divider.base + drag.delta - divider.containerStart) / divider.containerSize;
-      const ratio = Math.min(0.85, Math.max(0.15, raw));
-      onRatio(drag.path, ratio);
-    }
-    setDrag(null);
+  function moveDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    const session = dragRef.current;
+    if (!session) return;
+    const pointer =
+      (session.axis === "horizontal" ? event.clientX : event.clientY) -
+      session.grabOffset;
+    const ratio = Math.min(
+      0.9,
+      Math.max(0.1, (pointer - session.containerStart) / session.avail),
+    );
+    if (Math.abs(ratio - session.lastRatio) > 0.0005) session.moved = true;
+    session.lastRatio = ratio;
+    setDrag({ path: session.path, ratio });
+  }
+
+  function endDrag() {
+    const session = dragRef.current;
+    if (!session) return;
+    // 纯点击不写回比例，省一次布局刷新
+    if (session.moved) onRatio(session.path, session.lastRatio);
+    resetDrag();
   }
 
   return (
-    <div className="split-host" ref={hostRef} onPointerMove={onPointerMove} onPointerUp={onPointerUp}>
+    <div
+      className="split-host"
+      ref={hostRef}
+      onPointerMove={moveDrag}
+      onPointerUp={endDrag}
+      onPointerCancel={resetDrag}
+    >
       {panes.map((pane) => (
         <div
           key={paneKey(pane.index)}
@@ -125,22 +214,37 @@ export default function SplitLayout({ node, paneKey, renderPane, onRatio }: Prop
         </div>
       ))}
       {dividers.map((divider) => {
-        const delta = drag?.path === divider.path ? drag.delta : 0;
-        const rect = { ...divider.rect };
-        if (divider.axis === "horizontal") rect.x += delta;
-        else rect.y += delta;
+        const horizontal = divider.axis === "horizontal";
+        const active = drag?.path === divider.path;
+        const extent = horizontal ? divider.container.w : divider.container.h;
+        const avail = Math.max(1, extent - SPLIT_THICKNESS);
+        const offset = active && drag ? (drag.ratio - divider.ratio) * avail : 0;
         return (
           <div
             key={divider.path}
-            className={`split-divider ${divider.axis} ${drag?.path === divider.path ? "active" : ""}`}
-            style={{ position: "absolute", left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
-            onPointerDown={(event) => {
-              event.preventDefault();
-              // 捕获指针：宿主外松手也能收到 pointerup，避免拖动态滞留
-              event.currentTarget.setPointerCapture(event.pointerId);
-              setDrag({ path: divider.path, axis: divider.axis, base: divider.base, delta: 0 });
+            className={`split-divider ${divider.axis} ${active ? "active" : ""}`}
+            style={{
+              position: "absolute",
+              left: horizontal
+                ? divider.rect.x - (HOTSPOT - SPLIT_THICKNESS) / 2
+                : divider.rect.x,
+              top: horizontal
+                ? divider.rect.y
+                : divider.rect.y - (HOTSPOT - SPLIT_THICKNESS) / 2,
+              width: horizontal ? HOTSPOT : divider.rect.w,
+              height: horizontal ? divider.rect.h : HOTSPOT,
             }}
-          />
+            onPointerDown={(event) => beginDrag(event, divider)}
+          >
+            <div
+              className="split-divider-line"
+              style={
+                horizontal
+                  ? { transform: `translate(-50%, 0) translateX(${offset}px)` }
+                  : { transform: `translate(0, -50%) translateY(${offset}px)` }
+              }
+            />
+          </div>
         );
       })}
     </div>
@@ -155,36 +259,17 @@ function collectDividers(node: SplitNode, container: Rect): DividerItem[] {
 
   function walk(current: SplitNode, rect: Rect, path: string) {
     if (current.kind === "pane") return;
-    const axis = current.axis;
-    if (axis === "horizontal") {
-      const x = rect.x + rect.w * current.ratio;
-      out.push({
-        path,
-        axis,
-        rect: { x: x - 2, y: rect.y, w: 4, h: rect.h },
-        base: x,
-        containerStart: rect.x,
-        containerSize: rect.w,
-      });
-    } else {
-      const y = rect.y + rect.h * current.ratio;
-      out.push({
-        path,
-        axis,
-        rect: { x: rect.x, y: y - 2, w: rect.w, h: 4 },
-        base: y,
-        containerStart: rect.y,
-        containerSize: rect.h,
-      });
-    }
-    const first: Rect =
-      axis === "horizontal"
-        ? { ...rect, w: rect.w * current.ratio }
-        : { ...rect, h: rect.h * current.ratio };
-    const second: Rect =
-      axis === "horizontal"
-        ? { x: rect.x + rect.w * current.ratio, y: rect.y, w: rect.w * (1 - current.ratio), h: rect.h }
-        : { x: rect.x, y: rect.y + rect.h * current.ratio, w: rect.w, h: rect.h * (1 - current.ratio) };
+    const [first, second] = childRects(rect, current.axis, current.ratio);
+    const horizontal = current.axis === "horizontal";
+    out.push({
+      path,
+      axis: current.axis,
+      ratio: current.ratio,
+      container: rect,
+      rect: horizontal
+        ? { x: first.x + first.w, y: rect.y, w: SPLIT_THICKNESS, h: rect.h }
+        : { x: rect.x, y: first.y + first.h, w: rect.w, h: SPLIT_THICKNESS },
+    });
     walk(current.top, first, `${path}t`);
     walk(current.bottom, second, `${path}b`);
   }

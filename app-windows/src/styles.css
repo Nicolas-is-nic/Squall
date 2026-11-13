@@ -2452,7 +2452,8 @@ mark {
 
 .split-divider {
   z-index: 6;
-  background: var(--line);
+  background: transparent;
+  touch-action: none;
 }
 
 .split-divider.horizontal {
@@ -2463,8 +2464,44 @@ mark {
   cursor: row-resize;
 }
 
+.split-divider:hover {
+  background: var(--line-soft);
+}
+
 .split-divider.active {
+  background: var(--amber-veil);
+}
+
+.split-divider-line {
+  position: absolute;
+  background: var(--line);
+  pointer-events: none;
+}
+
+.split-divider.horizontal .split-divider-line {
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+.split-divider.vertical .split-divider-line {
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+
+.split-divider.active .split-divider-line {
   background: var(--amber);
+}
+
+.split-divider.horizontal.active .split-divider-line {
+  width: 2px;
+}
+
+.split-divider.vertical.active .split-divider-line {
+  height: 2px;
 }
 
 .split-menu {
