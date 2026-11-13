@@ -163,29 +163,20 @@ struct MainWindowView: View {
         .animation(p.menuAnimation, value: showQuickCommands)
         .animation(p.menuAnimation, value: showBroadcast)
 
-        // 分屏预设收缩确认（M5a：多余窗格关闭前确认）
+        // 分屏预设收缩确认（M5a：多余窗格关闭前确认；红色标记被关窗格）
         .overlay {
-            if let preset = pendingSplitPreset {
-                SquallModal(title: L10n.t("split.confirm.title"), width: 400,
-                            onDismiss: { pendingSplitPreset = nil }) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text(L10n.t("split.confirm.message", preset.label))
-                            .font(.system(size: 12))
-                            .foregroundStyle(p.fog)
-                            .fixedSize(horizontal: false, vertical: true)
-                        ModalButtonRow(cancelTitle: L10n.t("common.cancel"),
-                                       onCancel: { pendingSplitPreset = nil },
-                                       confirmTitle: L10n.t("split.confirm.ok"),
-                                       confirmDanger: true,
-                                       onConfirm: {
-                                           if let id = store.selectedTabID,
-                                              let item = store.tabItems.first(where: { $0.id == id }) {
-                                               store.applyPreset(preset, to: item)
-                                           }
-                                           pendingSplitPreset = nil
-                                       })
-                    }
-                }
+            if let preset = pendingSplitPreset,
+               let id = store.selectedTabID,
+               let item = store.tabItems.first(where: { $0.id == id }) {
+                SplitCloseConfirmLayer(
+                    preset: preset,
+                    layout: item.layout,
+                    paneCount: item.panes.count,
+                    onCancel: { pendingSplitPreset = nil },
+                    onConfirm: {
+                        store.applyPreset(preset, to: item)
+                        pendingSplitPreset = nil
+                    })
                 .zIndex(180)
             }
         }
@@ -221,10 +212,18 @@ struct MainWindowView: View {
                     Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture { showSplitMenu = false }
-                    SquallContextMenuView(entries: splitMenuEntries,
-                                          onDismiss: { showSplitMenu = false })
+                    GeometryReader { geo in
+                        // 右对齐 16pt；窗口窄到装不下时整体左移（不溢出右边界）
+                        let panelWidth: CGFloat = 248
+                        let leading = max(8, geo.size.width - panelWidth - 16)
+                        SplitPresetPicker(currentLayout: currentSplitLayout) { preset in
+                            showSplitMenu = false
+                            requestSplit(preset)
+                        }
                         .padding(.top, LayoutMetrics.titlebarHeight + LayoutMetrics.tabbarHeight + 6)
-                        .padding(.trailing, 16)
+                        .padding(.leading, leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 .zIndex(170)
             }
@@ -400,14 +399,11 @@ struct MainWindowView: View {
         }
     }
 
-    /// 分屏预设菜单条目（自绘面板，复用右键菜单样式）
-    private var splitMenuEntries: [ContextMenuEntry] {
-        [.caption(L10n.t("split.toggle"))] + SplitPreset.allCases.map { preset in
-            .item(label: preset.label) {
-                showSplitMenu = false
-                requestSplit(preset)
-            }
-        }
+    /// 当前选中 tab 的布局树（预设选择器判定「当前布局」用；无选中回单窗格）
+    private var currentSplitLayout: SplitNode {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }) else { return .pane(0) }
+        return item.layout
     }
     /// 指定会话的 SFTP 浏览器（懒创建缓存；面板随 tab 保活，切 tab/新连接不销毁）
     private func sftpStore(for session: TerminalSession) -> SftpStore {
@@ -516,6 +512,7 @@ struct MainWindowView: View {
                                 floatingLayerActive: showSettings || showManager || showTunnels
                                     || showQuickCommands || showBroadcast || showSplitMenu
                                     || transferHovered
+                                    || pendingSplitPreset != nil
                             )
                             .id(session.id)
                         } else {
@@ -642,7 +639,6 @@ struct ManagerOverlay: View {
     let onConnect: (SessionConfigSwift) -> Void
     let onClose: () -> Void
 
-    @State private var sshConfigEntries: [SshConfigEntry] = []
     /// 删除二次确认（树行 × → 全窗口模态）
     @State private var confirmDelete: DeleteRequest?
 
@@ -656,7 +652,6 @@ struct ManagerOverlay: View {
 
             ConnectionManagerView(
                 bookmarks: bookmarks,
-                sshConfigEntries: sshConfigEntries,
                 onConnect: { cfg in
                     onConnect(cfg)
                     onClose()
@@ -665,7 +660,6 @@ struct ManagerOverlay: View {
                 onDeleteRequest: { confirmDelete = $0 }
             )
         }
-        .onAppear { sshConfigEntries = SshConfigParser.loadDefault() }
         // Esc 关闭（5.10 交互底线：Esc 关弹窗）
         .background {
             Button("") { onClose() }

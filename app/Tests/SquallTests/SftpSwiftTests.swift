@@ -144,17 +144,6 @@ final class SftpSwiftTests: XCTestCase {
         XCTAssertEqual(entries?.first?["name"] as? String, "a")
     }
 
-    // MARK: - ProxyJump 解析（M3）
-
-    func test跳板目标解析() {
-        XCTAssertEqual(ProxyJumpParser.parse("jump.example.com")?.host, "jump.example.com")
-        let withUser = ProxyJumpParser.parse("root@jump.io:2222")
-        XCTAssertEqual(withUser?.host, "jump.io")
-        XCTAssertEqual(withUser?.port, 2222)
-        XCTAssertEqual(withUser?.username, "root")
-        XCTAssertNil(ProxyJumpParser.parse(""))
-        XCTAssertNil(ProxyJumpParser.parse("# comment"))
-    }
 
     func test跳板编码进会话配置() throws {
         let hop = SessionConfigSwift.SshHopSwift(host: "h", port: 22, username: "u", auth: .agent, knownHostsPath: nil)

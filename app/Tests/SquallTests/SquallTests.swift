@@ -79,27 +79,4 @@ final class TerminalSessionE2ETests: XCTestCase {
         XCTAssertNil(QuickConnectParser.parse("host:notaport"))
     }
 
-    func testsshconfig解析() {
-        let text = """
-        # 注释
-        Host web1 web2
-          HostName 10.0.0.1
-          User deploy
-          Port 2222
-          IdentityFile ~/.ssh/id_ed25519
-
-        Host db
-          HostName db.internal
-        """
-        let entries = SshConfigParser.parse(text)
-        XCTAssertEqual(entries.count, 3)
-        XCTAssertEqual(entries[0].alias, "web1")
-        XCTAssertEqual(entries[0].effectiveHost, "10.0.0.1")
-        XCTAssertEqual(entries[0].user, "deploy")
-        XCTAssertEqual(entries[0].port, 2222)
-        XCTAssertNotNil(entries[0].identityFile)
-        XCTAssertEqual(entries[1].alias, "web2")
-        XCTAssertEqual(entries[2].effectiveHost, "db.internal")
-        XCTAssertNil(entries[2].port)
-    }
 }

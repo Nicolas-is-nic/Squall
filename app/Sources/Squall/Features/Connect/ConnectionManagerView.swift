@@ -8,17 +8,14 @@ import SwiftUI
 struct ConnectionManagerView: View {
     @Environment(\.palette) private var p
     @ObservedObject var bookmarks: BookmarkStore
-    let sshConfigEntries: [SshConfigEntry]
-    /// 双击主机/点击 ssh config 条目回调
     let onConnect: (SessionConfigSwift) -> Void
     /// 出现时是否直接进入新建主机表单（home「新建主机」入口）
     var startInNewMode = false
 
-    /// 选中态：书签编辑 / 文件夹 / ssh config / 新建主机草稿
+    /// 选中态：书签编辑 / 文件夹 / 新建主机草稿
     enum Selection: Equatable {
         case bookmark(UUID)
         case folder(String)
-        case sshConfig(String)
         case newBookmark
     }
 
@@ -187,8 +184,8 @@ struct ConnectionManagerView: View {
 
     private var treeColumn: some View {
         Group {
-            if bookmarks.bookmarks.isEmpty && sshConfigEntries.isEmpty {
-                // 真空态：无书签也无 ssh config，给引导（空描边盒意义不明）
+            if bookmarks.bookmarks.isEmpty {
+                // 真空态：无任何书签，给引导（空描边盒意义不明）
                 emptyState(text: L10n.t("mgr.empty"))
             } else if topLevelNodes.isEmpty {
                 // 搜索无匹配：与真空态区分，别误导用户新建
@@ -198,10 +195,6 @@ struct ConnectionManagerView: View {
                     VStack(spacing: 1) {
                         ForEach(topLevelNodes) { node in
                             nodeRow(node, depth: 0)
-                        }
-                        // SSH Config 只读分组（5.6：独立分组 点击即连）
-                        if !sshConfigEntries.isEmpty {
-                            sshConfigSection
                         }
                     }
                     .padding(8)
@@ -238,7 +231,7 @@ struct ConnectionManagerView: View {
     private var footer: some View {
         HStack {
             // 空态下「双击连接」提示无意义，隐藏（行高由 padding 保持不变）
-            if !(bookmarks.bookmarks.isEmpty && sshConfigEntries.isEmpty) {
+            if !bookmarks.bookmarks.isEmpty {
                 Text(L10n.t("mgr.foot.tip"))
                     .font(.system(size: 12))
                     .foregroundStyle(p.fog)
@@ -269,7 +262,7 @@ struct ConnectionManagerView: View {
         for name in folderNames {
             nodes.append(.folder(name: name, bookmarks: grouped[name] ?? []))
         }
-        for bookmark in (grouped[""] ?? []).sorted(by: { $0.createdAt > $1.createdAt }) {
+        for bookmark in (grouped[""] ?? []).sorted(by: HostOrder.less) {
             nodes.append(.host(bookmark))
         }
         return nodes
@@ -317,7 +310,7 @@ struct ConnectionManagerView: View {
                     onNewInFolder: { newBookmark(in: $0) }
                 )
                 if expanded {
-                    ForEach(children.sorted(by: { $0.createdAt > $1.createdAt })) { bookmark in
+                    ForEach(children.sorted(by: HostOrder.less)) { bookmark in
                         TreeRowView(
                             kind: .host(bookmark),
                             depth: depth + 1,
@@ -359,31 +352,6 @@ struct ConnectionManagerView: View {
         selected = .newBookmark
     }
 
-    /// SSH Config 只读分组（5.6：点击即连，图标区别于普通书签）
-    private var sshConfigSection: some View {
-        VStack(spacing: 1) {
-            HStack(spacing: 6) {
-                Text(L10n.t("mgr.sshConfig"))
-                    .font(FontAssets.plexMono(10))
-                    .kerning(1)
-                    .foregroundStyle(p.fog)
-                Spacer()
-            }
-            .padding(.leading, 8)
-            .padding(.vertical, 4)
-
-            ForEach(sshConfigEntries) { entry in
-                TreeRowView(
-                    kind: .sshConfig(entry),
-                    depth: 0,
-                    selected: selected == .sshConfig(entry.alias),
-                    query: "",
-                    onTap: { connectSshConfig(entry) }
-                )
-            }
-        }
-    }
-
     // MARK: 动作
 
     private func connectBookmark(_ bookmark: Bookmark) {
@@ -396,39 +364,6 @@ struct ConnectionManagerView: View {
         onConnect(cfg)
     }
 
-    private func connectSshConfig(_ entry: SshConfigEntry) {
-        var cfg: SessionConfigSwift
-        if let key = entry.identityFile {
-            cfg = SessionConfigSwift.ssh(
-                host: entry.effectiveHost, port: entry.port,
-                username: entry.user ?? NSUserName(), password: "",
-                keyPath: key)
-        } else {
-            cfg = SessionConfigSwift.ssh(
-                host: entry.effectiveHost, port: entry.port,
-                username: entry.user ?? NSUserName(), password: "")
-        }
-        // ProxyJump（M3）：解析为跳板链注入 cfg.ssh.hops
-        if let jump = entry.proxyJump,
-           let target = ProxyJumpParser.parse(jump),
-           let all = SshConfigParser.loadDefault().first(where: { $0.alias == target.host }) {
-            let hopAuth: SessionConfigSwift.SshAuthSwift
-            if let keyPath = all.identityFile, let key = try? String(contentsOfFile: keyPath, encoding: .utf8) {
-                hopAuth = .key(privateKey: key, passphrase: nil)
-            } else {
-                hopAuth = .agent
-            }
-            cfg.ssh?.hops = [SessionConfigSwift.SshHopSwift(
-                host: all.effectiveHost,
-                port: all.port ?? target.port ?? 22,
-                username: all.user ?? target.username ?? NSUserName(),
-                auth: hopAuth,
-                knownHostsPath: nil
-            )]
-        }
-        SettingsStore.shared.apply(to: &cfg)
-        onConnect(cfg)
-    }
 
     /// 单击主机行：仅高亮选中并关掉旧表单（编辑是低频操作，入口在行内「编辑」按钮）
     private func selectHost(_ bookmark: Bookmark) {
@@ -462,7 +397,7 @@ struct ConnectionManagerView: View {
             draft = Bookmark(title: "", host: "", port: 22,
                              username: "", authKind: "password")
             draft?.category = pendingCategory
-        case .folder, .sshConfig, .none:
+        case .folder, .none:
             draft = nil
             draftPassword = ""   // 同 P1-2
         }
@@ -537,7 +472,6 @@ struct TreeRowView: View {
     enum Kind {
         case folder(expanded: Bool, name: String, count: Int)
         case host(Bookmark)
-        case sshConfig(SshConfigEntry)
     }
 
     let kind: Kind
@@ -616,12 +550,6 @@ struct TreeRowView: View {
                 .frame(width: 12)
             SquallIcon(kind: .desktop, side: 12)
                 .foregroundStyle(p.fog)
-        case .sshConfig:
-            Text(" ")
-                .font(.system(size: 9))
-                .frame(width: 12)
-            SquallIcon(kind: .thunderbolt, side: 12)
-                .foregroundStyle(p.wave)
         }
     }
 
@@ -639,11 +567,6 @@ struct TreeRowView: View {
                 .foregroundStyle(p.tertiaryText)
         case .host(let bookmark):
             Text(highlighted(bookmark.title))
-                .font(.system(size: 12.5))
-                .foregroundStyle(p.snow)
-                .lineLimit(1)
-        case .sshConfig(let entry):
-            Text(highlighted(entry.alias))
                 .font(.system(size: 12.5))
                 .foregroundStyle(p.snow)
                 .lineLimit(1)
@@ -670,12 +593,6 @@ struct TreeRowView: View {
                 .foregroundStyle(p.fog)
                 .lineLimit(1)
                 .frame(maxWidth: 90, alignment: .trailing)
-        case .sshConfig(let entry):
-            Text(entry.effectiveHost)
-                .font(.system(size: 11))
-                .foregroundStyle(p.fog)
-                .lineLimit(1)
-                .frame(maxWidth: 120, alignment: .trailing)
         }
     }
 
@@ -683,7 +600,6 @@ struct TreeRowView: View {
         switch kind {
         case .folder(_, let name, let count): return "\(name) \(count)"
         case .host(let b): return "\(b.title) \(b.host)"
-        case .sshConfig(let e): return e.alias
         }
     }
 

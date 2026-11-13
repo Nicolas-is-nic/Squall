@@ -9,17 +9,20 @@ struct SquallModal<Content: View>: View {
     @Environment(\.palette) private var p
     let title: String
     var width: CGFloat = 420
+    /// 是否自绘遮罩：分屏收缩确认需要把红色窗格标记夹在遮罩与卡片之间，由外层自建遮罩层时传 false
+    var showsScrim = true
     let onDismiss: () -> Void
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         ZStack {
             // 遮罩
-            Rectangle()
-                .fill(p.scrim)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: onDismiss)
-
+            if showsScrim {
+                Rectangle()
+                    .fill(p.scrim)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onDismiss)
+            }
             VStack(alignment: .leading, spacing: 12) {
                 Text(title)
                     .font(.system(size: 15, weight: .semibold))
