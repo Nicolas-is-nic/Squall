@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useT } from "./L10n";
 import TransferFloat, { formatSize } from "./TransferFloat";
 import type { TransferQueueApi } from "./useTransferQueue";
 import type { AppSettings, LocalEntry } from "./types";
@@ -42,6 +43,7 @@ type Props = {
 
 /// SFTP 双栏面板（对齐 macOS SftpPanelView）：左本地右远程，导航/表头/右键/拖拽/冲突/传输浮窗
 export default function SftpPanel({ sessionId, clientKey, visible, settings, transfers, onToast }: Props) {
+  const t = useT();
   const [remotePath, setRemotePath] = useState("");
   const [remoteEntries, setRemoteEntries] = useState<Entry[]>([]);
   const [remoteLoading, setRemoteLoading] = useState(false);
@@ -389,7 +391,10 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
   async function uniqueLocalName(dir: string, preferred: string): Promise<string> {
     let candidate = preferred;
     let n = 1;
-    while (await invoke<boolean>("local_exists", { path: localJoin(dir, candidate) })) {
+    while (
+      (await invoke<boolean>("local_exists", { path: localJoin(dir, candidate) })) ||
+      (await invoke<boolean>("local_exists", { path: `${localJoin(dir, candidate)}.part` }))
+    ) {
       n += 1;
       candidate = bumpedName(preferred, n);
     }
@@ -428,15 +433,97 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
     transfers.enqueue(sessionId, "upload", fullLocal, fullRemote, size, 0);
   }
 
-  /// 单文件下载派发（对齐 macOS 5.7）：弹窗之前不得发起远端 stat，
-  /// 大小用目录列表已知值；knownSize 为 0 时靠首帧进度事件回填
-  async function downloadFile(fullRemote: string, fullLocal: string, knownSize = 0) {
+  /// 单文件下载派发（对齐 macOS 1.0.1）：写入目标为 `<local>.part`，按残片三分支定 offset；
+  /// 弹窗之前不得发起远端 stat，大小用目录列表已知值。silent 供目录递归使用：
+  /// 不弹冲突窗，按拖放设置静默处理，本地已是完整文件视同跳过。
+  async function downloadFile(
+    fullRemote: string,
+    fullLocal: string,
+    knownSize = 0,
+    silent = false,
+  ) {
     const size = knownSize;
+    const partPath = `${fullLocal}.part`;
+    const partStat = await statLocal(partPath);
+    const hasPart = Boolean(partStat && !partStat.isDir);
+    const partSize = partStat && !partStat.isDir ? partStat.size : 0;
     const localDest = await statLocal(fullLocal);
+
+    // 目录递归：跳过/覆盖优先于残片续传（对齐 Mac downloadDir）
+    if (silent) {
+      const behavior = settingsRef.current.dragDrop;
+      if (behavior === "skip") return;
+      if (behavior === "overwrite") {
+        transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
+        return;
+      }
+    }
+
+    // 仅残片：目标名尚不存在，无冲突，静默续传
+    if (hasPart && !localDest) {
+      transfers.enqueue(
+        sessionId,
+        "download",
+        fullLocal,
+        fullRemote,
+        size,
+        size > 0 && partSize > size ? 0 : partSize,
+      );
+      return;
+    }
+
     if (localDest) {
+      // 目录递归：按设置静默处理，不逐个弹窗
+      if (silent) {
+        if (hasPart) {
+          transfers.enqueue(
+            sessionId,
+            "download",
+            fullLocal,
+            fullRemote,
+            size,
+            size > 0 && partSize > size ? 0 : partSize,
+          );
+          return;
+        }
+        if (localDest.isDir) {
+          // 目录无法做种子，按覆盖；收尾改名失败会报错并保留残片
+          transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
+          return;
+        }
+        // 本地已是完整文件：视同跳过
+        if (size > 0 && localDest.size >= size) return;
+        if (localDest.size > 0) {
+          // 1.0.0 残留半文件：改名成 .part 做种子后续传
+          let seeded = false;
+          try {
+            await invoke("local_rename", { old: fullLocal, new: partPath });
+            seeded = true;
+          } catch {
+            // 种子改名失败（文件被占用等）按重传处理，避免 Rust 报「续传残片缺失」
+          }
+          transfers.enqueue(
+            sessionId,
+            "download",
+            fullLocal,
+            fullRemote,
+            size,
+            seeded ? localDest.size : 0,
+          );
+          return;
+        }
+        transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
+        return;
+      }
+
       const decision = await resolveConflict(baseName(fullRemote), false, size, localDest.size);
       if (decision.type === "skip") return;
       if (decision.type === "merge") {
+        // 目录无法做种子；常驻错误条会滞留，用瞬时 toast
+        if (localDest.isDir) {
+          onToast("err", t("sftp.mergeDirConflict"));
+          return;
+        }
         // 已知大小且本地已不短于远端：直接记「同尺寸跳过」，不发起传输
         if (size > 0 && localDest.size >= size) {
           transfers.pushHistory(
@@ -459,7 +546,21 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
           );
           return;
         }
-        transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, localDest.size);
+        // 以 .part 为基数（并存时收尾原子改名覆盖最终名，全程不删文件）；
+        // 无 .part 时把旧文件改名成 .part 做种子（1.0.0 残留半文件升级路径）
+        let offset = 0;
+        if (hasPart) {
+          offset = size > 0 && partSize > size ? 0 : partSize;
+        } else if (localDest.size > 0) {
+          try {
+            await invoke("local_rename", { old: fullLocal, new: partPath });
+            offset = localDest.size;
+          } catch {
+            // 种子改名失败（文件被占用等）按重传处理，避免 Rust 报「续传残片缺失」
+            offset = 0;
+          }
+        }
+        transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, offset);
         return;
       }
       if (decision.type === "rename") {
@@ -505,6 +606,7 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
           remoteJoin(fullRemote, file.rel),
           localJoin(fullLocal, file.rel),
           file.size,
+          true,
         );
       }
       return;
@@ -683,6 +785,7 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
           onHome={() => void invoke<string>("local_home").then((home) => openLocal(home))}
           onRefresh={() => void refreshLocal(localPath)}
           onMkdir={() => setNewFolderSide("local")}
+          dblClickTransfer={settings.sftpDblClickTransfer}
           onTransfer={(entry) => {
             batchDecision.current = null;
             void uploadEntry(entry, localPath).finally(() => {
@@ -717,6 +820,7 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
                       remoteJoin(fullRemote, file.rel),
                       localJoin(localPath, item.name, file.rel),
                       file.size,
+                      true,
                     );
                   }
                 } else {
@@ -753,6 +857,7 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
           onHome={() => void goRemoteHome()}
           onRefresh={() => void refreshRemote(remotePath)}
           onMkdir={() => setNewFolderSide("remote")}
+          dblClickTransfer={settings.sftpDblClickTransfer}
           onTransfer={(entry) => {
             batchDecision.current = null;
             void downloadEntry(entry).finally(() => {
@@ -988,6 +1093,7 @@ function FilePane({
   onMkdir,
   onTransfer,
   onRename,
+  dblClickTransfer,
   onDelete,
   onPerms,
   onDropEntry,
@@ -1015,6 +1121,8 @@ function FilePane({
   onRefresh: () => void;
   onMkdir: () => void;
   onTransfer: (entry: Entry) => void;
+  /// 双击文件是否触发传输（设置开关，默认关闭；双击目录始终进入）
+  dblClickTransfer: boolean;
   onRename: (entry: Entry) => void;
   onDelete: (entry: Entry) => void;
   onPerms: (entry: Entry) => void;
@@ -1137,7 +1245,7 @@ function FilePane({
             onClick={() => onSelect(entry.name)}
             onDoubleClick={() => {
               if (entry.isDir) onOpen(join(entry.name));
-              else onTransfer(entry);
+              else if (dblClickTransfer) onTransfer(entry);
             }}
             onContextMenu={(event) => {
               event.preventDefault();

@@ -35,6 +35,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   externalEditor: "",
   startDirectoryLocal: "",
   sftpAutoRefresh: true,
+  sftpDblClickTransfer: false,
   showSize: true,
   showMtime: true,
   globalProxy: false,

@@ -66,6 +66,11 @@ const zh: Dict = {
   "common.rename": ["重命名", "Rename"],
   "common.closeTab": ["关闭标签", "Close tab"],
   "settings.title": ["设置", "Settings"],
+  "settings.dblClickTransfer": ["双击传输文件", "Transfer file on double-click"],
+  "sftp.mergeDirConflict": [
+    "目标为同名目录，无法合并",
+    "Target is a directory with the same name; merge is not possible",
+  ],
 };
 
 const en: Dict = zh;

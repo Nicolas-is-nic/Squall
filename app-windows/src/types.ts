@@ -124,6 +124,7 @@ export type AppSettings = {
   externalEditor: string;
   startDirectoryLocal: string;
   sftpAutoRefresh: boolean;
+  sftpDblClickTransfer: boolean;
   showSize: boolean;
   showMtime: boolean;
   globalProxy: boolean;

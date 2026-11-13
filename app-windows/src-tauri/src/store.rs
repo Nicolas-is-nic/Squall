@@ -93,6 +93,9 @@ pub struct Settings {
     pub start_directory_local: String,
     #[serde(default = "default_true")]
     pub sftp_auto_refresh: bool,
+    /// 双击文件即传输（对齐 macOS 1.0.2，默认关闭）
+    #[serde(default)]
+    pub sftp_dbl_click_transfer: bool,
     #[serde(default = "default_true")]
     pub show_size: bool,
     #[serde(default = "default_true")]
@@ -124,6 +127,7 @@ impl Default for Settings {
             external_editor: String::new(),
             start_directory_local: String::new(),
             sftp_auto_refresh: true,
+            sftp_dbl_click_transfer: false,
             show_size: true,
             show_mtime: true,
             global_proxy: false,

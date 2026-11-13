@@ -1,4 +1,5 @@
 import type { AppSettings } from "./types";
+import { useT } from "./L10n";
 
 type Props = {
   settings: AppSettings;
@@ -50,6 +51,7 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: (value: boo
 
 /// 设置抽屉：五组折叠字段，改完即时生效（对齐 macOS SettingsDrawer）
 export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
+  const t = useT();
   const set = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) =>
     onChange({ ...settings, [key]: value });
 
@@ -208,6 +210,13 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
               <Toggle
                 checked={settings.sftpAutoRefresh}
                 onChange={(value) => set("sftpAutoRefresh", value)}
+              />
+            </div>
+            <div className="settings-row">
+              <span>{t("settings.dblClickTransfer")}</span>
+              <Toggle
+                checked={settings.sftpDblClickTransfer}
+                onChange={(value) => set("sftpDblClickTransfer", value)}
               />
             </div>
             <div className="settings-row">

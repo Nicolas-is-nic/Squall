@@ -203,8 +203,20 @@ export function useTransferQueue() {
   }
 
   async function resumeTransfer(item: TransferItem) {
+    // 下载续传基数实测 .part 实际大小（>= 内存节流值，进度只前跳不回退）；
+    // 残片被外部手删时回退 pause 缓存的内存 offset
+    let offset = item.offset;
+    if (item.kind === "download") {
+      const part = `${item.localPath}.part`;
+      const exists = await invoke<boolean>("local_exists", { path: part }).catch(() => false);
+      if (exists) {
+        offset = await invoke<number>("local_size", { path: part }).catch(() => item.offset);
+      }
+    }
     patchQueue((entries) =>
-      entries.map((entry) => (entry.id === item.id ? { ...entry, state: "queued" } : entry)),
+      entries.map((entry) =>
+        entry.id === item.id ? { ...entry, state: "queued", offset, transferred: offset } : entry,
+      ),
     );
     void pump();
   }
