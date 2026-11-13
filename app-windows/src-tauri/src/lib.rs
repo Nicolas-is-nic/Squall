@@ -1,7 +1,6 @@
 mod localfs;
 mod logging;
 mod session_hub;
-mod ssh_config;
 mod store;
 
 use session_hub::SessionHub;
@@ -140,10 +139,6 @@ fn save_tunnel(store: State<'_, Arc<Store>>, config: TunnelConfig) -> Vec<Tunnel
 #[tauri::command]
 fn delete_tunnel(store: State<'_, Arc<Store>>, id: String) -> Vec<TunnelConfig> {
     store.delete_tunnel(id)
-}
-#[tauri::command]
-fn list_ssh_config() -> Vec<ssh_config::SshConfigEntry> {
-    ssh_config::load_default()
 }
 
 #[tauri::command]
@@ -363,7 +358,6 @@ pub fn run() {
             list_tunnels,
             save_tunnel,
             delete_tunnel,
-            list_ssh_config,
             resize_session,
             close_session,
             list_bookmarks,

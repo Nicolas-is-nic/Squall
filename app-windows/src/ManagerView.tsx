@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Bookmark, SshConfigEntry } from "./types";
+import type { Bookmark } from "./types";
 
 type Props = {
   bookmarks: Bookmark[];
@@ -22,8 +22,6 @@ type Props = {
   /// App 级模态（导出/导入对话框）挂起时 Esc 只关对话框，不冒泡关管理器
   escSuspended?: boolean;
   onClose: () => void;
-  sshConfigEntries: SshConfigEntry[];
-  onConnectSshConfig: (entry: SshConfigEntry) => void;
   /// 从「新建主机」入口打开时直接进表单
   startInNewMode?: boolean;
 };
@@ -76,8 +74,6 @@ export default function ManagerView({
   onRemoveFolder,
   onDeleteFolder,
   onNewHost,
-  sshConfigEntries,
-  onConnectSshConfig,
   onExport,
   onImport,
   onClose,
@@ -160,10 +156,9 @@ export default function ManagerView({
     return { folderNames, map, ungrouped };
   }, [bookmarks, folders, search]);
 
-  const isEmpty =
-    bookmarks.length === 0 && folders.length === 0 && sshConfigEntries.length === 0;
+  const isEmpty = bookmarks.length === 0 && folders.length === 0;
   const noMatch =
-    !isEmpty && groups.folderNames.length === 0 && groups.ungrouped.length === 0 && sshConfigEntries.length === 0;
+    !isEmpty && groups.folderNames.length === 0 && groups.ungrouped.length === 0;
 
   function openNewHost(category?: string) {
     onNewHost(category);
@@ -277,30 +272,6 @@ export default function ManagerView({
               </div>
             ) : (
               <>
-                {sshConfigEntries.length > 0 && (
-                  <div className="manager-group">
-                    <div className="manager-config-head">SSH CONFIG</div>
-                    {sshConfigEntries.map((entry) => (
-                      <div
-                        key={entry.alias}
-                        className="manager-host manager-config-host"
-                        title={
-                          entry.proxy_jump
-                            ? `经由 ${entry.proxy_jump} 跳板`
-                            : `${entry.host_name || entry.alias}:${entry.port || 22}`
-                        }
-                        onClick={() => onConnectSshConfig(entry)}
-                      >
-                        <span className="manager-host-caret" />
-                        <HostIcon />
-                        <span className="manager-host-name">{entry.alias}</span>
-                        <span className="manager-host-user">
-                          {entry.user || ""}${entry.proxy_jump ? " · 跳板" : ""}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
                 {groups.folderNames.map((name) => {
                   const items = groups.map.get(name) ?? [];
                   // 删除按未过滤集合计数：搜索态命中数不等于文件夹实际条目数

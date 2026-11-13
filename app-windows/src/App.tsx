@@ -16,7 +16,7 @@ import { useTransferQueue } from "./useTransferQueue";
 import SplitLayout, { updateRatio } from "./SplitLayout";
 import { LanguageContext, makeT, resolveLanguage } from "./L10n";
 import { SplitCloseMarks, SplitPresetPicker, presetCount, presetNode } from "./SplitChrome";
-import type { AppSettings, Bookmark, Connection, SshConfigEntry, SplitPresetKey, Tab, TunnelConfig, TunnelRun } from "./types";
+import type { AppSettings, Bookmark, Connection, SplitPresetKey, Tab, TunnelConfig, TunnelRun } from "./types";
 import "./styles.css";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -104,7 +104,6 @@ export default function App() {
   const [tunnelConfigs, setTunnelConfigs] = useState<TunnelConfig[]>([]);
   const [tunnelRuns, setTunnelRuns] = useState<TunnelRun[]>([]);
   const [showTunnel, setShowTunnel] = useState(false);
-  const [sshConfig, setSshConfig] = useState<SshConfigEntry[]>([]);
   const [quickCmd, setQuickCmd] = useState<"normal" | "broadcast" | null>(null);
   const [splitMenu, setSplitMenu] = useState(false);
   const [pendingSplit, setPendingSplit] = useState<{
@@ -257,7 +256,6 @@ export default function App() {
   }, []);
   useEffect(() => {
     void invoke<TunnelConfig[]>("list_tunnels").then(setTunnelConfigs).catch(() => {});
-    void invoke<SshConfigEntry[]>("list_ssh_config").then(setSshConfig).catch(() => {});
   }, []);
 
 
@@ -592,22 +590,6 @@ export default function App() {
     setTunnelConfigs(next);
   }
 
-  /// ssh config 条目连接：key/agent 认证 + 预展开跳板链（后端解析）
-  function connectSshConfig(entry: SshConfigEntry) {
-    addTab(
-      {
-        kind: "ssh",
-        host: entry.host_name || entry.alias,
-        port: entry.port || 22,
-        username: entry.user || "",
-        password: "",
-        sshConfig: entry,
-      },
-      entry.alias,
-      entry.hops.length,
-    );
-    setShowManager(false);
-  }
 
   // MARK: 分屏窗格操作（预设布局 + 空窗格引导 + 焦格切换）
 
@@ -678,10 +660,7 @@ export default function App() {
           panes,
           focusedPane: paneIndex,
           title: title ?? tab.title,
-          hopCount:
-            connection.kind === "ssh" && connection.sshConfig
-              ? connection.sshConfig.hops.length
-              : tab.hopCount,
+          hopCount: tab.hopCount,
         };
       }),
     );
@@ -1136,8 +1115,6 @@ export default function App() {
             {showManager && (
               <ManagerView
                 bookmarks={bookmarks}
-                sshConfigEntries={sshConfig}
-                onConnectSshConfig={connectSshConfig}
                 folders={folders}
                 draft={managerDraft}
                 password={managerPassword}

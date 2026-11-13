@@ -241,33 +241,6 @@ export default function TerminalPane({
           bookmarkId: connection.bookmarkId,
           onData: channel,
         });
-      } else if (connection.sshConfig) {
-        // ssh config 条目：key/agent 认证 + 后端预展开的跳板链
-        const entry = connection.sshConfig;
-        create = invoke<number>("create_ssh_session", {
-          cols: term.cols,
-          rows: term.rows,
-          clientKey,
-          cfgJson: JSON.stringify({
-            kind: "ssh",
-            cols: term.cols,
-            rows: term.rows,
-            ssh_ready_timeout: sshReadyTimeout,
-            keepalive_interval_ms: keepaliveInterval,
-            keepalive_count_max: keepaliveCount,
-            ssh: {
-              host: entry.host_name || entry.alias,
-              port: entry.port || 22,
-              username: entry.user || "",
-              term: terminalType,
-              auth: entry.identity_key
-                ? { Key: { private_key: entry.identity_key } }
-                : "Agent",
-              hops: entry.hops,
-            },
-          }),
-          onData: channel,
-        });
       } else {
         create = invoke<number>("create_ssh_session", {
           cols: term.cols,
