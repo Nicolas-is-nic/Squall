@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import TransferFloat, { formatSize } from "./TransferFloat";
 import type { TransferQueueApi } from "./useTransferQueue";
@@ -606,32 +607,29 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
   }, [sessionId, remotePath, localPath, transfers]);
 
 
-  // 外部文件拖入（原生拖放开启后走 tauri://drag-drop）：落到远程栏即上传
-  // 落点判定做兜底：窗口带原生标题栏时 position 与 elementFromPoint 坐标系可能错位，
-  // 命不中任何窗格时仍按「拖到远程栏」处理，避免静默失败
+  // 外部文件拖入：用 onDragDropEvent 聚合 enter/over/drop/leave 四个事件
+  // （Tauri 2 它们是独立事件名，只订阅 tauri://drag-drop 拿不到 hover，高亮就不会出现）
+  // 落点判定做兜底：坐标系错位命不中任何窗格时仍按「拖到远程栏」处理，避免静默失败
   useEffect(() => {
     if (!visible) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
 
-    void listen<{
-      type: "enter" | "over" | "drop" | "leave";
-      paths: string[];
-      position: { x: number; y: number };
-    }>("tauri://drag-drop", (event) => {
+    void getCurrentWebview().onDragDropEvent((event) => {
       const payload = event.payload;
-      const el = payload.position
+      const position = "position" in payload ? payload.position : null;
+      const el = position
         ? document.elementFromPoint(
-            payload.position.x / (window.devicePixelRatio || 1),
-            payload.position.y / (window.devicePixelRatio || 1),
+            position.x / (window.devicePixelRatio || 1),
+            position.y / (window.devicePixelRatio || 1),
           )
         : null;
       const pane = el?.closest(".sftp-pane") as HTMLElement | null;
       const side = (pane?.dataset.side as PaneSide | undefined) ?? null;
 
       if (payload.type === "enter" || payload.type === "over") {
-        // 拖到窗口内即高亮远程栏，让用户看到应用已接收拖放
-        setExternalDrag(side !== "local");
+        // 拖进窗口即高亮远程栏：外部文件只会落在远程栏（不会传本地），以此作为接收反馈
+        setExternalDrag(true);
         return;
       }
       if (payload.type === "leave") {
@@ -639,7 +637,7 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
         return;
       }
       setExternalDrag(false);
-      const paths = payload.paths ?? [];
+      const paths = (payload as { paths?: string[] }).paths ?? [];
       if (paths.length === 0) return;
       if (side === "local") {
         onToast("info", "拖到右侧远程栏即可上传");
