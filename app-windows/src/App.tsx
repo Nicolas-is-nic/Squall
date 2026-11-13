@@ -15,7 +15,8 @@ import TunnelPanel from "./TunnelPanel";
 import { useTransferQueue } from "./useTransferQueue";
 import SplitLayout, { updateRatio } from "./SplitLayout";
 import { LanguageContext, makeT, resolveLanguage } from "./L10n";
-import type { AppSettings, Bookmark, Connection, SshConfigEntry, SplitNode, SplitPresetKey, Tab, TunnelConfig, TunnelRun } from "./types";
+import { SplitCloseMarks, presetCount, presetNode } from "./SplitChrome";
+import type { AppSettings, Bookmark, Connection, SshConfigEntry, SplitPresetKey, Tab, TunnelConfig, TunnelRun } from "./types";
 import "./styles.css";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -106,6 +107,65 @@ export default function App() {
   const [sshConfig, setSshConfig] = useState<SshConfigEntry[]>([]);
   const [quickCmd, setQuickCmd] = useState<"normal" | "broadcast" | null>(null);
   const [splitMenu, setSplitMenu] = useState(false);
+  const [pendingSplit, setPendingSplit] = useState<{
+    tabId: string;
+    preset: SplitPresetKey;
+  } | null>(null);
+  const [splitArea, setSplitArea] = useState<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null>(null);
+  const splitHostRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+
+  // 收缩确认层：按活动分屏宿主实测矩形定位红色标记；窗口变化时重测
+  useEffect(() => {
+    if (!pendingSplit) return;
+    function measure() {
+      const rect = splitHostRef.current?.getBoundingClientRect();
+      if (rect && rect.width > 0 && rect.height > 0) {
+        setSplitArea({ x: rect.left, y: rect.top, w: rect.width, h: rect.height });
+        return;
+      }
+      // SFTP 视图下分屏宿主隐藏时，退到内容区近似矩形（10px padding + 1px 边框）
+      const content = contentRef.current?.getBoundingClientRect();
+      if (!content) {
+        setSplitArea(null);
+        return;
+      }
+      setSplitArea({
+        x: content.left + 11,
+        y: content.top + 11,
+        w: Math.max(0, content.width - 22),
+        h: Math.max(0, content.height - 22),
+      });
+    }
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [pendingSplit, activeId]);
+
+  // Esc 取消：capture 阶段截断，避免按键继续传给终端
+  useEffect(() => {
+    if (!pendingSplit) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPendingSplit(null);
+    }
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [pendingSplit]);
+
+  // 目标 tab 被关闭时收起确认层
+  useEffect(() => {
+    if (pendingSplit && !tabs.some((tab) => tab.id === pendingSplit.tabId)) {
+      setPendingSplit(null);
+    }
+  }, [tabs, pendingSplit]);
   const localSeq = useRef(0);
   const [toast, setToast] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -542,25 +602,6 @@ export default function App() {
   /// 管理器「连接主机」的目标窗格（空窗格引导页打开管理器时记录）
   const pendingPaneRef = useRef<{ tabId: string; paneIndex: number } | null>(null);
 
-  /// 七种预设 → 布局树（对齐 macOS SplitPreset.build）
-  function presetNode(preset: SplitPresetKey): SplitNode {
-    switch (preset) {
-      case "single":
-        return { kind: "pane", index: 0 };
-      case "twoColumns":
-        return { kind: "split", axis: "horizontal", ratio: 0.5, top: { kind: "pane", index: 0 }, bottom: { kind: "pane", index: 1 } };
-      case "twoRows":
-        return { kind: "split", axis: "vertical", ratio: 0.5, top: { kind: "pane", index: 0 }, bottom: { kind: "pane", index: 1 } };
-      case "threeColumns":
-        return { kind: "split", axis: "horizontal", ratio: 0.666, top: { kind: "pane", index: 0 }, bottom: { kind: "split", axis: "horizontal", ratio: 0.5, top: { kind: "pane", index: 1 }, bottom: { kind: "pane", index: 2 } } };
-      case "threeRows":
-        return { kind: "split", axis: "vertical", ratio: 0.666, top: { kind: "pane", index: 0 }, bottom: { kind: "split", axis: "vertical", ratio: 0.5, top: { kind: "pane", index: 1 }, bottom: { kind: "pane", index: 2 } } };
-      case "twoTopOneBottom":
-        return { kind: "split", axis: "vertical", ratio: 0.5, top: { kind: "split", axis: "horizontal", ratio: 0.5, top: { kind: "pane", index: 0 }, bottom: { kind: "pane", index: 1 } }, bottom: { kind: "pane", index: 2 } };
-      case "oneTopTwoBottom":
-        return { kind: "split", axis: "vertical", ratio: 0.5, top: { kind: "pane", index: 0 }, bottom: { kind: "split", axis: "horizontal", ratio: 0.5, top: { kind: "pane", index: 1 }, bottom: { kind: "pane", index: 2 } } };
-    }
-  }
 
   const PRESET_LABELS: SplitPresetKey[] = [
     "single",
@@ -573,22 +614,23 @@ export default function App() {
 
   ];
 
-  function presetCount(preset: SplitPresetKey): number {
-    return preset === "single" ? 1 : preset === "twoColumns" || preset === "twoRows" ? 2 : 3;
+
+  /// 收缩时先弹自绘确认层；扩张直接应用
+  function requestSplitPreset(tabId: string, preset: SplitPresetKey) {
+    const current = tabs.find((item) => item.id === tabId);
+    const count = presetCount(preset);
+    if (!current) return;
+    if (current.panes.length > count) {
+      setPendingSplit({ tabId, preset });
+      setSplitMenu(false);
+      return;
+    }
+    applySplitPresetNow(tabId, preset);
   }
 
-  /// 应用预设：窗格不足补空槽，超出保留前 N 个
-  function applySplitPreset(tabId: string, preset: SplitPresetKey) {
+  /// 应用预设：窗格不足补空槽，超出保留前 N 个（与标记范围同为尾部）
+  function applySplitPresetNow(tabId: string, preset: SplitPresetKey) {
     const count = presetCount(preset);
-    // 收缩确认：被裁掉的窗格若仍有会话，切换即断开（对齐 macOS 预设收缩确认）
-    const current = tabs.find((item) => item.id === tabId);
-    if (current && current.panes.length > count) {
-      const dropped = current.panes.slice(count).filter((pane) => pane.connection);
-      if (dropped.length > 0) {
-        const ok = window.confirm(`切换布局将断开 ${dropped.length} 个窗格的会话，是否继续？`);
-        if (!ok) return;
-      }
-    }
     setTabs((prev) =>
       prev.map((tab) => {
         if (tab.id !== tabId) return tab;
@@ -769,6 +811,16 @@ export default function App() {
 
   const lang = resolveLanguage(settings.language);
   const t = useMemo(() => makeT(lang), [lang]);
+  const pendingTab = pendingSplit
+    ? tabs.find((tab) => tab.id === pendingSplit.tabId) ?? null
+    : null;
+  const pendingNeed = pendingSplit ? presetCount(pendingSplit.preset) : 0;
+  const pendingClosing = pendingTab
+    ? Array.from(
+        { length: Math.max(0, pendingTab.panes.length - pendingNeed) },
+        (_, index) => pendingNeed + index,
+      )
+    : [];
 
   return (
     <LanguageContext.Provider value={lang}>
@@ -908,7 +960,7 @@ export default function App() {
                   <button
                     key={preset}
                     onClick={() => {
-                      applySplitPreset(activeTab.id, preset);
+                      requestSplitPreset(activeTab.id, preset);
                       setSplitMenu(false);
                     }}
                   >
@@ -919,7 +971,7 @@ export default function App() {
             )}
           </div>
 
-          <div className="content">
+          <div className="content" ref={contentRef}>
             <div className={`panes ${showHome || showSftp ? "hidden" : ""}`}>
               {tabs.map((tab) => (
                 <div
@@ -930,6 +982,7 @@ export default function App() {
                     <SplitLayout
                       paneKey={(index) => tab.panes[index]?.id ?? String(index)}
                       node={tab.split}
+                      hostRef={tab.id === activeId ? splitHostRef : undefined}
                       onRatio={(path, ratio) =>
                         setTabs((prev) =>
                           prev.map((item) =>
@@ -1232,6 +1285,37 @@ export default function App() {
         onCancelQueued={transfers.cancelQueued}
       />
 
+      {pendingSplit && (
+        <div className="split-confirm-layer">
+          <div className="split-confirm-scrim" onClick={() => setPendingSplit(null)} />
+          {pendingTab && splitArea && (
+            <SplitCloseMarks
+              layout={pendingTab.split}
+              closing={pendingClosing}
+              area={splitArea}
+              label={t("split.confirm.marked")}
+            />
+          )}
+          <div className="modal split-confirm-card" role="dialog" aria-modal="true">
+            <h2>{t("split.confirm.title")}</h2>
+            <p className="split-confirm-text">
+              {t("split.confirm.message", t(`split.${pendingSplit.preset}`))}
+            </p>
+            <div className="modal-actions">
+              <button onClick={() => setPendingSplit(null)}>{t("common.cancel")}</button>
+              <button
+                className="danger"
+                onClick={() => {
+                  applySplitPresetNow(pendingSplit.tabId, pendingSplit.preset);
+                  setPendingSplit(null);
+                }}
+              >
+                {t("split.confirm.ok")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}
       {tabMenu && (
         <>

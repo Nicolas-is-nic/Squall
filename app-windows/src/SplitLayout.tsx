@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
 import type { SplitAxis, SplitNode } from "./types";
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -23,6 +23,8 @@ type Props = {
   renderPane: (index: number) => ReactNode;
   /// 拖动结束提交新比例（path 定位 split 节点）
   onRatio: (path: string, ratio: number) => void;
+  /// 外部可选的宿主元素引用（收缩确认层用它测量真实分屏矩形）
+  hostRef?: RefObject<HTMLDivElement | null>;
 };
 
 /// 分隔条几何厚度（视觉缝隙宽度；拖拽热区另由视图放大）
@@ -91,8 +93,8 @@ export function updateRatio(node: SplitNode, path: string, ratio: number): Split
 }
 
 /// 分屏容器：按布局树渲染窗格与分隔条；拖动只动指示线，松手才提交比例
-export default function SplitLayout({ node, paneKey, renderPane, onRatio }: Props) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
+export default function SplitLayout({ node, paneKey, renderPane, onRatio, hostRef }: Props) {
+  const hostElRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   /// 拖动中只记录预览比例；命中区固定，指示线按比例偏移
   const [drag, setDrag] = useState<{ path: string; ratio: number } | null>(null);
@@ -109,7 +111,7 @@ export default function SplitLayout({ node, paneKey, renderPane, onRatio }: Prop
   } | null>(null);
 
   useEffect(() => {
-    const host = hostRef.current;
+    const host = hostElRef.current;
     if (!host) return;
     const observer = new ResizeObserver(() => {
       const rect = host.getBoundingClientRect();
@@ -140,7 +142,7 @@ export default function SplitLayout({ node, paneKey, renderPane, onRatio }: Prop
 
   function beginDrag(event: ReactPointerEvent<HTMLDivElement>, divider: DividerItem) {
     if (event.button !== 0) return;
-    const host = hostRef.current;
+    const host = hostElRef.current;
     if (!host) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -193,7 +195,10 @@ export default function SplitLayout({ node, paneKey, renderPane, onRatio }: Prop
   return (
     <div
       className="split-host"
-      ref={hostRef}
+      ref={(el) => {
+        hostElRef.current = el;
+        if (hostRef) hostRef.current = el;
+      }}
       onPointerMove={moveDrag}
       onPointerUp={endDrag}
       onPointerCancel={resetDrag}

@@ -2504,6 +2504,109 @@ mark {
   height: 2px;
 }
 
+/* 分屏收缩确认层：窗格 < 遮罩 < 红标记 < 卡片 */
+.split-confirm-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 220;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.split-confirm-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: var(--veil);
+}
+
+.split-close-marks {
+  position: fixed;
+  z-index: 2;
+  pointer-events: none;
+  animation: split-mark-in 0.12s ease;
+}
+
+.split-close-mark {
+  position: absolute;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 2px var(--alert);
+}
+
+.split-close-mark-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 2px;
+  background: var(--alert);
+  opacity: 0.1;
+}
+
+.split-close-mark-hatch {
+  position: absolute;
+  inset: 0;
+  border-radius: 2px;
+  background-image: repeating-linear-gradient(
+    45deg,
+    var(--alert) 0 1px,
+    transparent 1px 6px
+  );
+  opacity: 0.2;
+}
+
+.split-close-mark-pill {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: var(--alert);
+  color: #14080a;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.split-confirm-card {
+  position: relative;
+  z-index: 3;
+  width: 400px;
+  max-width: calc(100vw - 32px);
+}
+
+.split-confirm-text {
+  margin: 0;
+  color: var(--fog);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.split-confirm-card .danger {
+  border-color: var(--alert);
+  background: var(--alert);
+  color: #14080a;
+  font-weight: 500;
+}
+
+.split-confirm-card .danger:hover {
+  background: var(--alert);
+  color: #14080a;
+  filter: brightness(1.08);
+}
+
+@keyframes split-mark-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 .split-menu {
   position: absolute;
   top: 40px;

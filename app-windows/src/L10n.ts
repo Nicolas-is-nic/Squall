@@ -53,6 +53,13 @@ const zh: Dict = {
   "split.threeRows": ["三行", "3 Rows"],
   "split.twoTopOneBottom": ["上二下一", "2 Top 1 Bottom"],
   "split.oneTopTwoBottom": ["上一下二", "1 Top 2 Bottom"],
+  "split.confirm.title": ["切换分屏布局", "Change Split Layout"],
+  "split.confirm.message": [
+    "切换为「{0}」会关闭超出的窗格，对应会话将结束。",
+    "Switching to \"{0}\" closes the extra panes and ends their sessions.",
+  ],
+  "split.confirm.ok": ["关闭并切换", "Close & Switch"],
+  "split.confirm.marked": ["将被关闭", "Will close"],
   "guide.title": ["此窗格未连接", "This pane is not connected"],
   "guide.local": ["本地终端", "Local terminal"],
   "guide.connect": ["连接主机", "Connect host"],
