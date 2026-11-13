@@ -82,6 +82,10 @@ final class SettingsStore: ObservableObject {
     @Published var autoRefreshSftp: Bool {
         didSet { defaults.set(autoRefreshSftp, forKey: "autoRefreshWhenSwitchToSftp") }
     }
+    /// 双击文件触发传输（默认关：误操作率高；拖拽与右键菜单不受影响）
+    @Published var dblClickTransfer: Bool {
+        didSet { defaults.set(dblClickTransfer, forKey: "sftpDblClickTransfer") }
+    }
 
     private let defaults: UserDefaults
 
@@ -106,6 +110,7 @@ final class SettingsStore: ObservableObject {
         startDirectoryLocal = defaults.string(forKey: "startDirectoryLocal") ?? ""
         fileProps = defaults.stringArray(forKey: "filePropsEnabled") ?? ["name", "size", "modifyTime"]
         autoRefreshSftp = defaults.object(forKey: "autoRefreshWhenSwitchToSftp") as? Bool ?? false
+        dblClickTransfer = defaults.object(forKey: "sftpDblClickTransfer") as? Bool ?? false
     }
 
     /// 把连接参数应用到会话配置（超时与 keepalive）

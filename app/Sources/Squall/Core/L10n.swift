@@ -114,7 +114,7 @@ enum L10n {
         "rail.telemetry.unavailable": "遥测不可用",
         "rail.telemetry.waiting": "等待采样数据…",
         "rail.noSession": "暂无活动会话",
-        "rail.foot": "Squall v1.0.1",
+        "rail.foot": "Squall v1.0.2",
         "tab.close": "关闭标签",
         "tab.rename": "重命名标签页",
         "tab.renameTitle": "重命名标签页",
@@ -325,6 +325,7 @@ enum L10n {
         "settings.startDir": "本地面板起始目录",
         "settings.startDirHint": "留空为主目录",
         "settings.autoRefresh": "面板自动刷新",
+        "settings.dblClickTransfer": "双击传输文件",
         "settings.colSize": "显示大小列",
         "settings.colDate": "显示时间列",
     ]
@@ -403,7 +404,7 @@ enum L10n {
         "rail.telemetry.unavailable": "Telemetry unavailable",
         "rail.telemetry.waiting": "Waiting for samples…",
         "rail.noSession": "No active session",
-        "rail.foot": "Squall v1.0.1",
+        "rail.foot": "Squall v1.0.2",
         "tab.close": "Close Tab",
         "tab.rename": "Rename Tab",
         "tab.renameTitle": "Rename Tab",
@@ -614,6 +615,7 @@ enum L10n {
         "settings.startDir": "Start directory",
         "settings.startDirHint": "Empty for home",
         "settings.autoRefresh": "Auto refresh",
+        "settings.dblClickTransfer": "Transfer file on double-click",
         "settings.colSize": "Show size column",
         "settings.colDate": "Show date column",
     ]

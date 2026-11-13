@@ -92,6 +92,9 @@ struct SettingsDrawer: View {
             drawerField(L10n.t("settings.autoRefresh")) {
                 SquallToggle(isOn: $settings.autoRefreshSftp)
             }
+            drawerField(L10n.t("settings.dblClickTransfer")) {
+                SquallToggle(isOn: $settings.dblClickTransfer)
+            }
             drawerField(L10n.t("settings.colSize")) {
                 SquallToggle(isOn: Binding(
                     get: { settings.fileProps.contains("size") },

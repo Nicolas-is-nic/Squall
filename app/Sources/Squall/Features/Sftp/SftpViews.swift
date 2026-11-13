@@ -284,7 +284,9 @@ struct FilePaneView: View {
                                         if entry.isDir {
                                             onOpen(entry.fullPath(under: path))
                                         } else {
-                                            onTransfer(entry)
+                                            if SettingsStore.shared.dblClickTransfer {
+                                                onTransfer(entry)
+                                            }
                                         }
                                     }
                                 )
