@@ -2604,6 +2604,7 @@ mark {
   position: absolute;
   top: 6px;
   left: max(8px, calc(100% - 264px));
+  box-sizing: border-box;
   z-index: 210;
   width: 248px;
   padding: 10px;

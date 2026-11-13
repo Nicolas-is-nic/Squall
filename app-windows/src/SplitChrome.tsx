@@ -148,7 +148,8 @@ export function SplitPresetPicker({
           {PRESET_KEYS.map((preset) => {
             const label = t(`split.${preset}`);
             const active = preset === current;
-            const blocks = layoutPanes(presetNode(preset), { x: 0, y: 0, w: 64, h: 22 });
+            // 缩略图用 2px 缝隙：22px 高时 6px 会把「三行」压成 1px 细线
+            const blocks = layoutPanes(presetNode(preset), { x: 0, y: 0, w: 64, h: 22 }, 2);
             return (
               <button
                 key={preset}

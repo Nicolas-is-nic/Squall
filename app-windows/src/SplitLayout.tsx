@@ -35,7 +35,11 @@ const HOTSPOT = 10;
 
 /// 布局树 → 窗格矩形列表（对齐 macOS SplitLayoutMath.panes）：
 /// 真实布局、收缩标记、预设缩略图三处共用同一份算法
-export function layoutPanes(node: SplitNode, container: Rect): PaneItem[] {
+export function layoutPanes(
+  node: SplitNode,
+  container: Rect,
+  thickness = SPLIT_THICKNESS,
+): PaneItem[] {
   const out: PaneItem[] = [];
   walk(node, container);
   return out;
@@ -45,7 +49,7 @@ export function layoutPanes(node: SplitNode, container: Rect): PaneItem[] {
       out.push({ index: current.index, rect });
       return;
     }
-    const [first, second] = childRects(rect, current.axis, current.ratio);
+    const [first, second] = childRects(rect, current.axis, current.ratio, thickness);
     walk(current.top, first);
     walk(current.bottom, second);
   }
@@ -53,29 +57,34 @@ export function layoutPanes(node: SplitNode, container: Rect): PaneItem[] {
 
 /// 由容器矩形与分割比例推导两半矩形（扣 SPLIT_THICKNESS 缝隙）。
 /// 单一来源：分隔条矩形、拖动换算、缩略图都从这里取值
-function childRects(rect: Rect, axis: SplitAxis, ratio: number): [Rect, Rect] {
+function childRects(
+  rect: Rect,
+  axis: SplitAxis,
+  ratio: number,
+  thickness: number,
+): [Rect, Rect] {
   if (axis === "horizontal") {
-    const avail = Math.max(0, rect.w - SPLIT_THICKNESS);
+    const avail = Math.max(0, rect.w - thickness);
     const head = avail * ratio;
     return [
       { x: rect.x, y: rect.y, w: head, h: rect.h },
       {
-        x: rect.x + head + SPLIT_THICKNESS,
+        x: rect.x + head + thickness,
         y: rect.y,
-        w: Math.max(0, rect.w - head - SPLIT_THICKNESS),
+        w: Math.max(0, rect.w - head - thickness),
         h: rect.h,
       },
     ];
   }
-  const avail = Math.max(0, rect.h - SPLIT_THICKNESS);
+  const avail = Math.max(0, rect.h - thickness);
   const head = avail * ratio;
   return [
     { x: rect.x, y: rect.y, w: rect.w, h: head },
     {
       x: rect.x,
-      y: rect.y + head + SPLIT_THICKNESS,
+      y: rect.y + head + thickness,
       w: rect.w,
-      h: Math.max(0, rect.h - head - SPLIT_THICKNESS),
+      h: Math.max(0, rect.h - head - thickness),
     },
   ];
 }
@@ -264,7 +273,7 @@ function collectDividers(node: SplitNode, container: Rect): DividerItem[] {
 
   function walk(current: SplitNode, rect: Rect, path: string) {
     if (current.kind === "pane") return;
-    const [first, second] = childRects(rect, current.axis, current.ratio);
+    const [first, second] = childRects(rect, current.axis, current.ratio, SPLIT_THICKNESS);
     const horizontal = current.axis === "horizontal";
     out.push({
       path,

@@ -165,6 +165,7 @@ export default function App() {
     function onKey(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       event.preventDefault();
+      event.stopPropagation();
       setSplitMenu(false);
     }
     window.addEventListener("keydown", onKey, true);
@@ -400,6 +401,8 @@ export default function App() {
     const index = tabs.findIndex((tab) => tab.id === id);
     const next = tabs.filter((tab) => tab.id !== id);
     setTabs(next);
+    // 标签关闭后预设面板的锚点已不存在，一并收起
+    setSplitMenu(false);
     if (activeId === id) {
       setActiveId(next[Math.min(index, next.length - 1)]?.id ?? null);
     }
