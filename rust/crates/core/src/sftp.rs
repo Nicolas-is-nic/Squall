@@ -507,7 +507,8 @@ async fn run_upload(
     Ok(None)
 }
 
-/// 下载：远程 -> 本地；offset>0 时远端 seek 后继续、本地追加写（续传）
+/// 下载：远程 -> 本地；写入临时名 `<local>.part`，完成后原子改名（残片留盘供续传）。
+/// offset>0 时远端 seek 后继续、本地残片追加写（续传）
 async fn run_download(
     session: &Session,
     client: &SftpSession,
@@ -516,7 +517,7 @@ async fn run_download(
 ) -> Result<Option<serde_json::Value>, ScError> {
     let remote = str_field(task, "remote")?;
     let local = str_field(task, "local")?;
-    let offset = task.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
+    let mut offset = task.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
 
     let mut remote_file = client
         .open_with_flags(&remote, OpenFlags::READ)
@@ -524,8 +525,23 @@ async fn run_download(
         .map_err(sftp_err)?;
     let attrs = remote_file.metadata().await.map_err(sftp_err)?;
     let total_remote = attrs.size.unwrap_or(0);
-    if offset >= total_remote {
-        return Ok(None); // 已全部传完（空传）
+    let part = part_path(&local);
+    // 残片失效判定：远端比残片小（被替换/截断过），续传必产出新旧混杂的错版文件，改为重传
+    if offset > total_remote {
+        offset = 0;
+    }
+    // 已写完待收尾：残片已在但上次没改名就中断，直接改名并报完成
+    if total_remote > 0 && offset == total_remote {
+        if tokio::fs::try_exists(&part).await.unwrap_or(false) {
+            finalize_part(&part, &local).await?;
+            emit_done_progress(session, task, total_remote);
+            return Ok(None);
+        }
+        return Err(ScError::new(codes::LOCAL_IO, "续传残片缺失，无法收尾".to_string()));
+    }
+    // 残片前置检查：offset>0 却无残片，续传会写出缺头的损坏文件
+    if offset > 0 && !tokio::fs::try_exists(&part).await.unwrap_or(false) {
+        return Err(ScError::new(codes::LOCAL_IO, "续传残片缺失，无法续传".to_string()));
     }
     if offset > 0 {
         remote_file
@@ -542,11 +558,31 @@ async fn run_download(
         .write(true)
         .truncate(offset == 0)
         .append(offset > 0)
-        .open(&local)
+        .open(&part)
         .await
         .map_err(|e| ScError::new(codes::LOCAL_IO, format!("打开本地文件失败: {e}")))?;
+    // append 长度对齐：追加写永远落当前 EOF；残片比 offset 长则截齐（取消窗口期旧任务
+    // 可能多写一块），比 offset 短说明残片被外部截短，续传必损坏
+    if offset > 0 {
+        let len = local_file
+            .metadata()
+            .await
+            .map_err(|e| ScError::new(codes::LOCAL_IO, format!("读取本地文件属性失败: {e}")))?
+            .len();
+        if len < offset {
+            return Err(ScError::new(
+                codes::LOCAL_IO,
+                format!("本地残片长度 {len} 小于续传偏移 {offset}，请改用覆盖重传"),
+            ));
+        }
+        if len > offset {
+            local_file
+                .set_len(offset)
+                .await
+                .map_err(|e| ScError::new(codes::LOCAL_IO, format!("本地残片截齐失败: {e}")))?;
+        }
+    }
 
-    let total = total_remote - offset;
     let mut transferred: u64 = 0;
     let mut throttle = Throttle::new();
     let mut buffer = vec![0u8; 256 * 1024];
@@ -570,17 +606,38 @@ async fn run_download(
     }
     local_file.flush().await
         .map_err(|e| ScError::new(codes::LOCAL_IO, format!("本地文件刷盘失败: {e}")))?;
+    drop(local_file);
+    finalize_part(&part, &local).await?;
+    emit_done_progress(session, task, total_remote);
+    Ok(None)
+}
+
+/// 下载临时名：写入目标为 `<local>.part`，与最终名一一对应
+fn part_path(local: &str) -> String {
+    format!("{local}.part")
+}
+
+/// 残片收尾：改名到最终名（Unix rename 对普通文件原子替换）；失败保留残片并报错
+async fn finalize_part(part: &str, local: &str) -> Result<(), ScError> {
+    tokio::fs::rename(part, local).await.map_err(|e| {
+        ScError::new(
+            codes::LOCAL_IO,
+            format!("数据已完整，改名失败: {e}，处理同名目标后重新派发即可收尾"),
+        )
+    })
+}
+
+/// 下载完成：进度事件拉满到 100%
+fn emit_done_progress(session: &Session, task: &serde_json::Value, total: u64) {
     session.emit_event(
         "sftp_task_progress",
         &serde_json::json!({
             "task_id": session_task_id(task),
-            "transferred": total_remote,
-            "total": total_remote,
+            "transferred": total,
+            "total": total,
             "speed_bps": 0,
         }),
     );
-    let _ = total;
-    Ok(None)
 }
 
 fn str_field(task: &serde_json::Value, key: &str) -> Result<String, ScError> {
@@ -978,16 +1035,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn 下载与续传() {
+    async fn 下载临时名收尾与续传() {
         let (client, root) = make_pair().await;
         let remote_path = root.join("remote.bin");
         let payload: Vec<u8> = (0..300_000u32).map(|i| (i % 241) as u8).collect();
         std::fs::write(&remote_path, &payload).unwrap();
         let local = root.join("down.bin");
+        let part = root.join("down.bin.part");
         let session = leak_shell_session();
 
-        // 断点续传：本地已有前半，从 offset 继续
-        std::fs::write(&local, &payload[..120_000]).unwrap();
+        // 断点续传：残片挂 .part，从 offset 继续补齐，收尾改名不残留
+        std::fs::write(&part, &payload[..120_000]).unwrap();
         let task = serde_json::json!({
             "kind":"download","remote":"/remote.bin",
             "local":local.to_str().unwrap(),"offset":120_000,"__task_id":3
@@ -995,6 +1053,110 @@ mod tests {
         run_download(session, &client, &TaskFlag::new(), &task).await.unwrap();
         let got = std::fs::read(&local).unwrap();
         assert_eq!(got, payload, "续传后本地内容应与远端完全一致");
+        assert!(!part.exists(), "收尾后不应残留 .part");
+
+        // 全新下载：只写 .part，成功后改名
+        let local2 = root.join("fresh.bin");
+        let task = serde_json::json!({
+            "kind":"download","remote":"/remote.bin",
+            "local":local2.to_str().unwrap(),"__task_id":4
+        });
+        run_download(session, &client, &TaskFlag::new(), &task).await.unwrap();
+        assert_eq!(std::fs::read(&local2).unwrap(), payload);
+        assert!(!root.join("fresh.bin.part").exists(), "收尾后不应残留 .part");
+
+        // 已写完待收尾：offset==total 且残片在，仅改名不再读写
+        let local3 = root.join("tail.bin");
+        std::fs::write(root.join("tail.bin.part"), &payload).unwrap();
+        let task = serde_json::json!({
+            "kind":"download","remote":"/remote.bin",
+            "local":local3.to_str().unwrap(),"offset":300_000,"__task_id":5
+        });
+        run_download(session, &client, &TaskFlag::new(), &task).await.unwrap();
+        assert_eq!(std::fs::read(&local3).unwrap(), payload);
+        assert!(!root.join("tail.bin.part").exists());
+
+        // 取消：残片留盘，不产出最终名
+        let local4 = root.join("cancel.bin");
+        let flag = TaskFlag::new();
+        flag.cancel();
+        let task = serde_json::json!({
+            "kind":"download","remote":"/remote.bin",
+            "local":local4.to_str().unwrap(),"__task_id":6
+        });
+        let err = run_download(session, &client, &flag, &task).await.unwrap_err();
+        assert_eq!(err.code, codes::SFTP_CANCELLED);
+        assert!(!local4.exists(), "取消后不应有最终名文件");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn 下载残片失效与边界() {
+        let (client, root) = make_pair().await;
+        let payload: Vec<u8> = (0..100_000u32).map(|i| (i % 199) as u8).collect();
+        std::fs::write(root.join("remote.bin"), &payload).unwrap();
+        let session = leak_shell_session();
+
+        // 远端变小：offset 越界判残片失效，整份重传，产物与远端一致（无新旧混杂）
+        let local = root.join("shrink.bin");
+        std::fs::write(root.join("shrink.bin.part"), b"stale-stale-stale").unwrap();
+        let task = serde_json::json!({
+            "kind":"download","remote":"/remote.bin",
+            "local":local.to_str().unwrap(),"offset":999_999,"__task_id":1
+        });
+        run_download(session, &client, &TaskFlag::new(), &task).await.unwrap();
+        assert_eq!(std::fs::read(&local).unwrap(), payload, "残片失效应整份重传");
+
+        // 远端空文件：产出本地空文件（1.0.0 缺陷回归项）
+        std::fs::write(root.join("empty.bin"), b"").unwrap();
+        let local2 = root.join("empty-local.bin");
+        let task = serde_json::json!({
+            "kind":"download","remote":"/empty.bin",
+            "local":local2.to_str().unwrap(),"__task_id":2
+        });
+        run_download(session, &client, &TaskFlag::new(), &task).await.unwrap();
+        assert!(local2.exists(), "空文件也应产出");
+        assert_eq!(std::fs::metadata(&local2).unwrap().len(), 0);
+
+        // offset>0 无残片：报 LOCAL_IO（防缺头损坏文件）
+        let local3 = root.join("missing.bin");
+        let task = serde_json::json!({
+            "kind":"download","remote":"/remote.bin",
+            "local":local3.to_str().unwrap(),"offset":50_000,"__task_id":3
+        });
+        let err = run_download(session, &client, &TaskFlag::new(), &task).await.unwrap_err();
+        assert_eq!(err.code, codes::LOCAL_IO);
+
+        // 残片长于 offset：截齐后续传，内容正确
+        let local4 = root.join("longpart.bin");
+        std::fs::write(root.join("longpart.bin.part"), &payload[..60_000]).unwrap();
+        let task = serde_json::json!({
+            "kind":"download","remote":"/remote.bin",
+            "local":local4.to_str().unwrap(),"offset":50_000,"__task_id":4
+        });
+        run_download(session, &client, &TaskFlag::new(), &task).await.unwrap();
+        assert_eq!(std::fs::read(&local4).unwrap(), payload);
+
+        // 残片短于 offset：报 LOCAL_IO
+        let local5 = root.join("shortpart.bin");
+        std::fs::write(root.join("shortpart.bin.part"), &payload[..10_000]).unwrap();
+        let task = serde_json::json!({
+            "kind":"download","remote":"/remote.bin",
+            "local":local5.to_str().unwrap(),"offset":50_000,"__task_id":5
+        });
+        let err = run_download(session, &client, &TaskFlag::new(), &task).await.unwrap_err();
+        assert_eq!(err.code, codes::LOCAL_IO);
+
+        // 收尾改名失败：最终名被目录占用，报错且残片保留
+        let local6 = root.join("blocked.bin");
+        std::fs::create_dir(&local6).unwrap();
+        let task = serde_json::json!({
+            "kind":"download","remote":"/remote.bin",
+            "local":local6.to_str().unwrap(),"__task_id":6
+        });
+        let err = run_download(session, &client, &TaskFlag::new(), &task).await.unwrap_err();
+        assert_eq!(err.code, codes::LOCAL_IO);
+        assert!(root.join("blocked.bin.part").exists(), "改名失败应保留残片");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

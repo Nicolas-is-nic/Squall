@@ -249,6 +249,15 @@ final class TransferQueue: ObservableObject {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
         // taskId 未清空说明旧任务的取消确认还没回来，此时重开会让两个任务同时写同一文件
         guard items[idx].state == .paused, items[idx].taskId == nil, !items[idx].creating else { return }
+        // 下载项续传基数实测 .part 实际大小（>= 内存节流值，进度只前跳不回退）；
+        // 残片被外部手删时回退 pause 缓存的内存 offset
+        if items[idx].kind == .download {
+            let part = items[idx].localPath + ".part"
+            if LocalFileStore.exists(part), !LocalFileStore.isDir(part) {
+                items[idx].offset = LocalFileStore.size(part)
+                items[idx].transferred = items[idx].offset
+            }
+        }
         items[idx].state = .queued
         await pump()
     }

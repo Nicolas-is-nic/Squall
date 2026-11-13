@@ -237,10 +237,12 @@ final class SftpStore: ObservableObject {
     }
 
     /// 本地空闲候选名（同上规则）
+    /// 本地空闲候选名（同上规则；同时避开同名残片 .part，防新任务的残片与旧残片互写）
     private func uniqueLocalName(preferred: String, dir: String) -> String {
         var candidate = preferred
         var n = 1
-        while LocalFileStore.exists((dir as NSString).appendingPathComponent(candidate)) {
+        while LocalFileStore.exists((dir as NSString).appendingPathComponent(candidate))
+            || LocalFileStore.exists((dir as NSString).appendingPathComponent(candidate) + ".part") {
             n += 1
             candidate = bumpedName(preferred, n)
         }
@@ -371,10 +373,26 @@ final class SftpStore: ObservableObject {
     }
 
     /// 单文件下载：大小用列表里的 knownSize（0 表示未知），弹窗之前不再发远端 stat
-    /// （下载进行中那次 stat 会迟迟不回，用户点第二条时既没弹窗也不入队）
+    /// （下载进行中那次 stat 会迟迟不回，用户点第二条时既没弹窗也不入队）。
+    /// 写入目标为 `<local>.part`（Rust 侧），派发按残片三分支定 offset：
+    /// 仅 .part 纯续传不弹窗；仅最终名走冲突窗（merge 先种子改名）；并存以 .part 为基数
     private func downloadFile(remotePath: String, localPath: String, knownSize: UInt64) async {
         let size = knownSize
-        if LocalFileStore.exists(localPath) {
+        let part = localPath + ".part"
+        let hasPart = LocalFileStore.exists(part) && !LocalFileStore.isDir(part)
+        let hasFinal = LocalFileStore.exists(localPath)
+
+        // 仅 .part：目标名尚不存在，无冲突，静默续传
+        if hasPart && !hasFinal {
+            let partSize = LocalFileStore.size(part)
+            // 远端已知且比残片小：远端已变化，残片失效按覆盖重传
+            let offset: UInt64 = (size > 0 && partSize > size) ? 0 : partSize
+            await transfers.enqueue(.download, localPath: localPath, remotePath: remotePath,
+                                    total: size, offset: offset, session: session)
+            return
+        }
+
+        if hasFinal {
             let localSize = LocalFileStore.size(localPath)
             let decision = await transfers.resolveConflict(
                 name: (remotePath as NSString).lastPathComponent,
@@ -382,12 +400,28 @@ final class SftpStore: ObservableObject {
             switch decision {
             case .skip: return
             case .merge:
+                if LocalFileStore.isDir(localPath) {
+                    ToastManager.shared.show(.error, L10n.t("sftp.mergeDirConflict"))
+                    return
+                }
                 if size > 0, localSize >= size {
                     transfers.recordSkipped(kind: .download, localPath: localPath, remotePath: remotePath)
                     return
                 }
+                // 以 .part 为基数（并存时最终名在收尾改名时被原子覆盖，全程不删文件）；
+                // 无 .part 时把旧文件改名成 .part 做种子（1.0.0 残留半文件升级路径）
+                let offset: UInt64
+                if hasPart {
+                    let partSize = LocalFileStore.size(part)
+                    offset = (size > 0 && partSize > size) ? 0 : partSize
+                } else if localSize > 0 {
+                    try? FileManager.default.moveItem(atPath: localPath, toPath: part)
+                    offset = localSize
+                } else {
+                    offset = 0
+                }
                 await transfers.enqueue(.download, localPath: localPath, remotePath: remotePath,
-                                        total: size, offset: localSize, session: session)
+                                        total: size, offset: offset, session: session)
                 return
             case .overwrite:
                 break
@@ -414,23 +448,36 @@ final class SftpStore: ObservableObject {
                 if entry.isDir {
                     await downloadDir(remotePath: childRemote, localPath: childLocal)
                 } else {
-                    // 目录内文件直传（不重复冲突弹窗按设置默认处理）
+                    // 目录内文件直传（不重复冲突弹窗按设置默认处理；残片 .part 优先续传）
+                    if transfers.dragDropBehavior == "skip" { continue }
                     var offset: UInt64 = 0
-                    var total: UInt64 = entry.size
-                    if LocalFileStore.exists(childLocal) {
-                        let localSize = LocalFileStore.size(childLocal)
-                        switch transfers.dragDropBehavior {
-                        case "skip":
-                            continue
-                        case "overwrite":
-                            offset = 0
-                        default: // ask / merge 默认续传
-                            offset = min(localSize, entry.size)
-                            total = entry.size
+                    var skip = false
+                    let childPart = childLocal + ".part"
+                    let hasPart = LocalFileStore.exists(childPart) && !LocalFileStore.isDir(childPart)
+                    if transfers.dragDropBehavior == "overwrite" {
+                        offset = 0
+                    } else if hasPart {
+                        // 残片优先：远端已知且比残片小，说明远端已变化，按覆盖重传
+                        let partSize = LocalFileStore.size(childPart)
+                        offset = (entry.size > 0 && partSize > entry.size) ? 0 : partSize
+                    } else if LocalFileStore.exists(childLocal) {
+                        if LocalFileStore.isDir(childLocal) {
+                            offset = 0 // 目录无法做种子，按覆盖；收尾 rename 失败会报错并保留残片
+                        } else {
+                            let localSize = LocalFileStore.size(childLocal)
+                            if entry.size > 0, localSize >= entry.size {
+                                skip = true // 本地已是完整文件，视同跳过
+                            } else {
+                                // 1.0.0 残留半文件：改名成 .part 做种子后续传
+                                try? FileManager.default.moveItem(atPath: childLocal, toPath: childPart)
+                                offset = localSize
+                            }
                         }
                     }
-                    await transfers.enqueue(.download, localPath: childLocal, remotePath: childRemote,
-                                            total: total, offset: offset, session: session)
+                    if !skip {
+                        await transfers.enqueue(.download, localPath: childLocal, remotePath: childRemote,
+                                                total: entry.size, offset: offset, session: session)
+                    }
                 }
             }
         } catch {
