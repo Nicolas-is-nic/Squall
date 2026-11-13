@@ -26,6 +26,13 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v5
 
+      - name: 读取版本号
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content app-windows/package.json -Raw | ConvertFrom-Json).version
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: 安装 Node
         uses: actions/setup-node@v5
         with:
@@ -60,7 +67,7 @@ jobs:
       - name: 上传安装包
         uses: actions/upload-artifact@v5
         with:
-          name: squall-windows-arm64
+          name: squall-windows-arm64-${{ steps.ver.outputs.version }}
           path: app-windows/src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/*.exe
           if-no-files-found: error
 
@@ -72,6 +79,13 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v5
+
+      - name: 读取版本号
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content app-windows/package.json -Raw | ConvertFrom-Json).version
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: 安装 Node
         uses: actions/setup-node@v5
@@ -107,6 +121,6 @@ jobs:
       - name: 上传安装包
         uses: actions/upload-artifact@v5
         with:
-          name: squall-windows-x64
+          name: squall-windows-x64-${{ steps.ver.outputs.version }}
           path: app-windows/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
           if-no-files-found: error
