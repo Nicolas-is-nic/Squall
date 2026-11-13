@@ -45,6 +45,20 @@ const AUTH_OPTIONS: { key: Bookmark["authKind"]; label: string }[] = [
   { key: "agent", label: "Agent" },
 ];
 
+/// 同一层级的主机自然序：host -> port -> title -> id（对齐 macOS HostOrder）
+function hostOrder(a: Bookmark, b: Bookmark): number {
+  const hostCmp = a.host
+    .toLowerCase()
+    .localeCompare(b.host.toLowerCase(), undefined, { numeric: true });
+  if (hostCmp !== 0) return hostCmp;
+  if (a.port !== b.port) return a.port - b.port;
+  const titleCmp = a.title
+    .toLowerCase()
+    .localeCompare(b.title.toLowerCase(), undefined, { numeric: true });
+  if (titleCmp !== 0) return titleCmp;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
 /// 连接管理器：工具条 + 左树 + 300px 表单（对齐 macOS ConnectionManagerView）
 export default function ManagerView({
   bookmarks,
@@ -142,7 +156,7 @@ export default function ManagerView({
     folderNames.sort((a, b) => a.localeCompare(b));
     const ungrouped = filtered
       .filter((bookmark) => !bookmark.category)
-      .sort((a, b) => b.createdAt - a.createdAt);
+      .sort(hostOrder);
     return { folderNames, map, ungrouped };
   }, [bookmarks, folders, search]);
 
@@ -319,8 +333,8 @@ export default function ManagerView({
                         </button>
                       </div>
                       {!isCollapsed &&
-                        items
-                          .sort((a, b) => b.createdAt - a.createdAt)
+                        [...items]
+                          .sort(hostOrder)
                           .map((bookmark) => (
                             <div
                               key={bookmark.id}
