@@ -15,7 +15,7 @@ import TunnelPanel from "./TunnelPanel";
 import { useTransferQueue } from "./useTransferQueue";
 import SplitLayout, { updateRatio } from "./SplitLayout";
 import { LanguageContext, makeT, resolveLanguage } from "./L10n";
-import { SplitCloseMarks, presetCount, presetNode } from "./SplitChrome";
+import { SplitCloseMarks, SplitPresetPicker, presetCount, presetNode } from "./SplitChrome";
 import type { AppSettings, Bookmark, Connection, SshConfigEntry, SplitPresetKey, Tab, TunnelConfig, TunnelRun } from "./types";
 import "./styles.css";
 
@@ -159,6 +159,18 @@ export default function App() {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [pendingSplit]);
+
+  // 预设选择器 Esc 关闭
+  useEffect(() => {
+    if (!splitMenu) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setSplitMenu(false);
+    }
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [splitMenu]);
 
   // 目标 tab 被关闭时收起确认层
   useEffect(() => {
@@ -603,16 +615,6 @@ export default function App() {
   const pendingPaneRef = useRef<{ tabId: string; paneIndex: number } | null>(null);
 
 
-  const PRESET_LABELS: SplitPresetKey[] = [
-    "single",
-    "twoColumns",
-    "twoRows",
-    "threeColumns",
-    "threeRows",
-    "twoTopOneBottom",
-    "oneTopTwoBottom",
-
-  ];
 
 
   /// 收缩时先弹自绘确认层；扩张直接应用
@@ -954,21 +956,6 @@ export default function App() {
             >
               {t("tab.split")}
             </button>
-            {splitMenu && activeTab && (
-              <div className="split-menu">
-                {PRESET_LABELS.map((preset) => (
-                  <button
-                    key={preset}
-                    onClick={() => {
-                      requestSplitPreset(activeTab.id, preset);
-                      setSplitMenu(false);
-                    }}
-                  >
-                    {t(`split.`)}
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
 
           <div className="content" ref={contentRef}>
@@ -1077,6 +1064,17 @@ export default function App() {
                 </div>
               ))}
             </div>
+
+            {splitMenu && activeTab && (
+              <SplitPresetPicker
+                currentLayout={activeTab.split}
+                onPick={(preset) => {
+                  requestSplitPreset(activeTab.id, preset);
+                  setSplitMenu(false);
+                }}
+                onClose={() => setSplitMenu(false)}
+              />
+            )}
 
             {showHome && (
               <HomeView

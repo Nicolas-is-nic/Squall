@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+import { useT } from "./L10n";
 import { layoutPanes } from "./SplitLayout";
 import type { SplitNode, SplitPresetKey } from "./types";
 
@@ -91,6 +93,92 @@ export function presetCount(preset: SplitPresetKey): number {
     : preset === "twoColumns" || preset === "twoRows"
       ? 2
       : 3;
+}
+
+/// 预设顺序：3 列 x 3 行，预览与选择器共用
+export const PRESET_KEYS: SplitPresetKey[] = [
+  "single",
+  "twoColumns",
+  "twoRows",
+  "threeColumns",
+  "threeRows",
+  "twoTopOneBottom",
+  "oneTopTwoBottom",
+];
+
+/// 当前布局判定：只比结构（轴向与窗格索引），忽略 ratio。
+/// 用户拖过分隔条后 ratio 变化，直接深比较会误判「不是当前预设」
+export function presetMatches(preset: SplitPresetKey, node: SplitNode): boolean {
+  return structureEquals(presetNode(preset), node);
+}
+
+function structureEquals(a: SplitNode, b: SplitNode): boolean {
+  if (a.kind === "pane" && b.kind === "pane") return a.index === b.index;
+  if (a.kind === "split" && b.kind === "split") {
+    return (
+      a.axis === b.axis &&
+      structureEquals(a.top, b.top) &&
+      structureEquals(a.bottom, b.bottom)
+    );
+  }
+  return false;
+}
+
+/// 图示预设选择器：3 列 x 3 行磁贴，缩略图由同一份布局算法生成
+export function SplitPresetPicker({
+  currentLayout,
+  onPick,
+  onClose,
+}: {
+  currentLayout: SplitNode;
+  onPick: (preset: SplitPresetKey) => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const current = useMemo(
+    () => PRESET_KEYS.find((preset) => presetMatches(preset, currentLayout)) ?? null,
+    [currentLayout],
+  );
+  return (
+    <>
+      <div className="split-menu-backdrop" onClick={onClose} />
+      <div className="split-preset-picker">
+        <div className="split-preset-cap">{t("tab.split")}</div>
+        <div className="split-preset-grid">
+          {PRESET_KEYS.map((preset) => {
+            const label = t(`split.${preset}`);
+            const active = preset === current;
+            const blocks = layoutPanes(presetNode(preset), { x: 0, y: 0, w: 64, h: 22 });
+            return (
+              <button
+                key={preset}
+                type="button"
+                className={`split-preset-tile ${active ? "current" : ""}`}
+                title={label}
+                onClick={() => onPick(preset)}
+              >
+                <span className="split-preset-thumb">
+                  {blocks.map((block) => (
+                    <span
+                      key={block.index}
+                      className="split-preset-block"
+                      style={{
+                        left: block.rect.x + 1,
+                        top: block.rect.y + 1,
+                        width: Math.max(1, block.rect.w - 2),
+                        height: Math.max(1, block.rect.h - 2),
+                      }}
+                    />
+                  ))}
+                </span>
+                <span className="split-preset-label">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </>
+  );
 }
 
 /// 被关闭窗格的红色标记层：夹在遮罩之上、确认卡片之下。
