@@ -187,7 +187,13 @@ impl Session {
                         let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
                         return;
                     }
-                    worker.attach_ssh(handle, write_half, read_half);
+                    worker.attach_ssh(
+                        handle,
+                        write_half,
+                        read_half,
+                        std::time::Duration::from_millis(cfg.keepalive_interval_ms),
+                        cfg.keepalive_count_max,
+                    );
                     worker.emit_event(
                         "session_opened",
                         &serde_json::json!({ "kind": "ssh", "host": ssh_cfg.host }),
@@ -195,12 +201,8 @@ impl Session {
                 }
                 Err(e) => {
                     worker.mark_closed();
-                    worker.emit_event(
-                        "session_closed",
-                        &serde_json::json!({
-                            "reason": "error", "code": e.code, "message": e.message,
-                        }),
-                    );
+                    // 建连失败也要走 once：watchdog 不会启动，但 close() 可能并发
+                    worker.emit_closed_once("error", e.code as u32, Some(&e.message));
                 }
             }
         });
@@ -412,7 +414,7 @@ async fn authenticate(
             match step {
                 AuthResult::Success => {}
                 AuthResult::Failure { .. } => {
-                    return Err(ScError::new(codes::CONNECT_FAILED, "公钥认证被拒绝"));
+                    return Err(ScError::new(codes::AUTH_FAILED, "公钥认证被拒绝"));
                 }
             }
         }
@@ -442,7 +444,7 @@ async fn authenticate(
                 }
             }
             if !success {
-                return Err(ScError::new(codes::CONNECT_FAILED, "ssh-agent 无可用身份或全部被拒"));
+                return Err(ScError::new(codes::AUTH_FAILED, "ssh-agent 无可用身份或全部被拒"));
             }
         }
     }
@@ -565,7 +567,7 @@ async fn interactive_auth(
         match resp {
             KeyboardInteractiveAuthResponse::Success => return Ok(()),
             KeyboardInteractiveAuthResponse::Failure { .. } => {
-                return Err(ScError::new(codes::CONNECT_FAILED, "认证被拒绝"));
+                return Err(ScError::new(codes::AUTH_FAILED, "认证被拒绝"));
             }
             KeyboardInteractiveAuthResponse::InfoRequest { name, instructions, prompts } => {
                 let pending = session.pending_confirm();

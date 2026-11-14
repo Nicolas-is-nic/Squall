@@ -63,9 +63,36 @@ final class TelemetryStoreTests: XCTestCase {
         XCTAssertNil(s.err)
     }
 
+    // MARK: 磁盘帧（ver 4）
+
+    func test磁盘项解析与单位换算() {
+        let item: [String: Any] = ["mount": "/data", "fs": "/dev/sdb1",
+                                   "total_kb": 524288000, "avail_kb": 398458880]
+        let disk = TelemetryStore.parseDisk(item)
+        XCTAssertEqual(disk?.mount, "/data")
+        XCTAssertEqual(disk?.fs, "/dev/sdb1")
+        XCTAssertEqual(disk?.usageText, "380.0G/500.0G")
+        // 水位 = 1 - avail/total，保留块不影响口径
+        XCTAssertEqual(disk?.usedFraction ?? 0, 0.2400, accuracy: 0.001)
+    }
+
+    func test磁盘项缺字段或零总量被丢弃() {
+        XCTAssertNil(TelemetryStore.parseDisk(["mount": "/", "fs": "/dev/a"]))       // 缺 total
+        XCTAssertNil(TelemetryStore.parseDisk(["fs": "/dev/a", "total_kb": 10]))     // 缺 mount
+        XCTAssertNil(TelemetryStore.parseDisk(["mount": "/", "fs": "x", "total_kb": 0]))  // 总量 0
+    }
+
+    func test磁盘单位收敛() {
+        XCTAssertEqual(DiskUsage.sizeText(0), "0K")
+        XCTAssertEqual(DiskUsage.sizeText(512), "512K")
+        XCTAssertEqual(DiskUsage.sizeText(2048), "2M")
+        XCTAssertEqual(DiskUsage.sizeText(8 * 1024 * 1024), "8.0G")
+        XCTAssertEqual(DiskUsage.sizeText(3 * 1024 * 1024 * 1024), "3.0T")
+    }
+
     // MARK: 事件信封版本告警（D6 第三层）
 
-    func test事件信封版本常量为3() {
-        XCTAssertEqual(ScEvent.contractVer, 3, "与 schema ver 及 Rust emit_event 同步")
+    func test事件信封版本常量为4() {
+        XCTAssertEqual(ScEvent.contractVer, 4, "与 schema ver 及 Rust emit_event 同步")
     }
 }

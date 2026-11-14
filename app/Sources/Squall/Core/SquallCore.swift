@@ -21,10 +21,10 @@ func scCheck(_ result: inout sc_result) throws {
     throw ScErrorFfi(code: code, message: message)
 }
 
-/// 事件信封（契约：common/events.schema.json ver 3；信封 ver 与 schema、Rust emit_event 三层同步）
+/// 事件信封（契约：common/events.schema.json ver 4；信封 ver 与 schema、Rust emit_event 三层同步）
 struct ScEvent: Sendable {
     /// 当前契约版本（D6 第三层：不匹配记日志不硬拒，保持前向兼容）
-    static let contractVer = 3
+    static let contractVer = 4
     let ver: Int
     let type: String
     let payload: [String: Any]
@@ -49,6 +49,9 @@ struct SessionConfigSwift: Codable {
     var kind: String
     var command: String?
     var args: [String] = []
+    /// 本地会话环境变量（Rust SessionConfig.env: Vec<(String, String)> 的 JSON 形态即二维数组）。
+    /// 目前只用于下发 TERM（终端类型设置项）；Rust 侧「缺 TERM 才补默认」逻辑不动
+    var env: [[String]] = []
     var cols: UInt16 = 80
     var rows: UInt16 = 24
     var ssh: SshParamsSwift?
@@ -66,9 +69,11 @@ struct SessionConfigSwift: Codable {
         var hops: [SshHopSwift]?
         /// 连接代理（M5b；socks5:// http://）
         var proxy: String?
+        /// 终端类型（request_pty 的 TERM；Rust 侧已有默认值，nil 时省略该键）
+        var term: String?
 
         enum CodingKeys: String, CodingKey {
-            case host, port, username, auth, hops, proxy
+            case host, port, username, auth, hops, proxy, term
             case knownHostsPath = "known_hosts_path"
         }
     }
@@ -130,7 +135,7 @@ struct SessionConfigSwift: Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case kind, command, args, cols, rows, ssh
+        case kind, command, args, env, cols, rows, ssh
         case sshReadyTimeout = "ssh_ready_timeout"
         case keepaliveIntervalMs = "keepalive_interval_ms"
         case keepaliveCountMax = "keepalive_count_max"
@@ -138,7 +143,9 @@ struct SessionConfigSwift: Codable {
 
     static func local(shell: String? = nil) -> SessionConfigSwift {
         let sh = shell ?? UserDefaults.standard.string(forKey: "execMac") ?? "/bin/zsh"
-        return SessionConfigSwift(kind: "local", command: sh, ssh: nil)
+        // 终端类型下发：GUI 启动的 app 环境无 TERM，Rust 侧缺省时才补 xterm-256color
+        let term = UserDefaults.standard.string(forKey: "terminalType") ?? "xterm-256color"
+        return SessionConfigSwift(kind: "local", command: sh, env: [["TERM", term]], ssh: nil)
     }
 
     static func ssh(host: String, port: UInt16?, username: String, password: String,

@@ -43,10 +43,17 @@ struct TerminalViewRepresentable: NSViewRepresentable {
     var onFocusPick: (() -> Void)?
     /// 浮层命中门（见 SquallTerminalView.overlayHitTestGate 注释）
     var overlayHitTestGate = false
+    /// 终端外观设置：由 TerminalTabView 观察 SettingsStore 后以「值」传入。
+    /// 直接在这里读 SettingsStore 单例不会触发 updateNSView（全仓只有设置抽屉观察它），
+    /// 曾致字号/回滚行数/光标样式改完不生效
+    var fontSize: Double = 16
+    var scrollback: Int = 3000
+    var cursorStyleKey: String = "block"
+    var cursorBlink: Bool = false
 
     func makeNSView(context: Context) -> SquallTerminalView {
         let view = SquallTerminalView(frame: .zero)
-        view.font = Self.terminalFont(size: SettingsStore.shared.fontSize)
+        view.font = Self.terminalFont(size: fontSize)
         view.terminalDelegate = context.coordinator
         // 终端配色：按当前 UI 主题应用（3.2；UI 暗 → 琥珀暗，UI 亮 → 纸白）
         Self.applyTerminalTheme(to: view)
@@ -71,17 +78,41 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         }
         return view
     }
-
     func updateNSView(_ nsView: SquallTerminalView, context: Context) {
         Self.applyTerminalTheme(to: nsView)
-        let size = SettingsStore.shared.fontSize
-        if abs(nsView.font.pointSize - size) > 0.5 {
-            nsView.font = Self.terminalFont(size: size)
-        }
+        Self.applyAppearance(to: nsView, fontSize: fontSize, scrollback: scrollback,
+                             cursorStyleKey: cursorStyleKey, cursorBlink: cursorBlink)
         nsView.onRightClick = onRightClick
         nsView.onFocusPick = onFocusPick
         nsView.overlayHitTestGate = overlayHitTestGate
     }
+
+    /// 外观下发：逐项比对后应用。没有比对时每次 body 求值都会重建调色板并触发终端重排
+    @MainActor
+    static func applyAppearance(to view: SquallTerminalView, fontSize: Double, scrollback: Int,
+                                cursorStyleKey: String, cursorBlink: Bool) {
+        if abs(view.font.pointSize - fontSize) > 0.5 {
+            view.font = terminalFont(size: fontSize)
+        }
+        if view.terminal.options.scrollback != scrollback {
+            view.terminal.changeScrollback(max(100, scrollback))
+        }
+        let style = cursorStyle(key: cursorStyleKey, blink: cursorBlink)
+        if view.terminal.options.cursorStyle != style {
+            // 必须走 setCursorStyle：直接写 options.cursorStyle 不会触发 cursorStyleChanged，光标不重绘
+            view.terminal.setCursorStyle(style)
+        }
+    }
+
+    /// 设置项 → SwiftTerm 光标样式（block/bar/underline × 闪烁）
+    static func cursorStyle(key: String, blink: Bool) -> CursorStyle {
+        switch key {
+        case "bar": return blink ? .blinkBar : .steadyBar
+        case "underline": return blink ? .blinkUnderline : .steadyUnderline
+        default: return blink ? .blinkBlock : .steadyBlock
+        }
+    }
+
     /// 终端字体：Maple Mono（3.4，默认 16，设置可调 12~24）；缺失回退系统等宽
     static func terminalFont(size: CGFloat) -> NSFont {
         NSFont(name: "Maple Mono", size: size)
@@ -90,8 +121,16 @@ struct TerminalViewRepresentable: NSViewRepresentable {
 
     /// 应用终端主题（背景/前景/光标/选区/ANSI 16 色）
     @MainActor
+    /// 应用终端主题（背景/前景/光标/选区/ANSI 16 色）；已一致时直接返回，
+    /// 否则任何设置项变化都会重建调色板并触发整屏重排
     static func applyTerminalTheme(to view: TerminalView) {
         let theme = ThemeManager.shared.terminalTheme
+        if view.nativeBackgroundColor == theme.background,
+           view.nativeForegroundColor == theme.foreground,
+           view.caretColor == theme.cursor,
+           view.selectedTextBackgroundColor == theme.selection {
+            return
+        }
         view.nativeBackgroundColor = theme.background
         view.nativeForegroundColor = theme.foreground
         view.caretColor = theme.cursor

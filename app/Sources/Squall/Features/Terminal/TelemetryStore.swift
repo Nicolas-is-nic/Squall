@@ -4,6 +4,32 @@ import Observation
 // MARK: - 遥测仓库（M-T3；设计 agent_docs/2026-11-09-Squall遥测侧栏设计方案.md §6.3）
 
 /// 单条样本（事件 payload 解包；err 非空时数值字段缺省）
+/// 挂载盘用量（ver 4 新增事件 telemetry_disks 的单条记录；KB 口径与 df -Pk 一致）
+struct DiskUsage: Identifiable, Equatable {
+    let mount: String
+    let fs: String
+    let totalKb: UInt64
+    let availKb: UInt64
+
+    var id: String { "\(fs)|\(mount)" }
+    /// 已用比例（0~1）：avail 是权威值，保留块不影响口径
+    var usedFraction: Double {
+        guard totalKb > 0 else { return 0 }
+        return min(1, max(0, 1 - Double(availKb) / Double(totalKb)))
+    }
+    /// 「可用/大小」文案：KB→M→G→T，1 位小数（与 TREND 内存口径一致）
+    var usageText: String { "\(Self.sizeText(availKb))/\(Self.sizeText(totalKb))" }
+
+    nonisolated static func sizeText(_ kb: UInt64) -> String {
+        let m = Double(kb) / 1024
+        if m >= 1024 * 1024 { return String(format: "%.1fT", m / 1024 / 1024) }
+        if m >= 1024 { return String(format: "%.1fG", m / 1024) }
+        if m >= 1 { return String(format: "%.0fM", m) }
+        return "\(kb)K"
+    }
+}
+
+/// 单条样本（事件 payload 解包；err 非空时数值字段缺省）
 struct TelemetrySample: Equatable {
     var cpuPct: Double?
     var memUsedMb: Int?
@@ -38,6 +64,10 @@ final class TelemetryStore: ObservableObject {
     @Published private(set) var latest: TelemetrySample?
     @Published private(set) var cpuSeries: [Double] = []
     @Published private(set) var memSeries: [Int] = []
+    /// 挂载盘用量（60s 一帧，与 CPU/内存的 10s 心跳解耦）
+    @Published private(set) var disks: [DiskUsage] = []
+    /// 被截断的挂载点数量（Rust 侧最多上报 8 条）
+    @Published private(set) var diskOmitted = 0
 
     private let session: TerminalSession
     private var pumpTask: Task<Void, Never>?
@@ -69,8 +99,12 @@ final class TelemetryStore: ObservableObject {
         pumpTask = Task { [weak self] in
             let stream = await session.subscribeTelemetryEvents()
             for await event in stream {
-                guard event.type == "telemetry_sample" else { continue }
-                self?.handle(event)
+                switch event.type {
+                case "telemetry_sample", "telemetry_disks":
+                    self?.handle(event)
+                default:
+                    continue
+                }
                 if Task.isCancelled { break }
             }
         }
@@ -131,10 +165,17 @@ final class TelemetryStore: ObservableObject {
             session.telemetryStopBridge()
         }
         phase = .idle
+        // 切走/断线后不保留上一帧磁盘数据（否则侧栏会显示过期快照）
+        disks = []
+        diskOmitted = 0
     }
 
-    /// 事件处理：解析 payload → 推环形缓冲 → 相位迁移
+    /// 事件处理：按 type 分派（disks 走独立节奏，不能用它推进样心健康度）
     private func handle(_ event: ScEvent) {
+        if event.type == "telemetry_disks" {
+            handleDisks(event)
+            return
+        }
         if let err = event.payload["err"] as? String {
             phase = .unavailable(reason: err)
             return
@@ -149,6 +190,31 @@ final class TelemetryStore: ObservableObject {
         if let used = sample.memUsedMb {
             memSeries = Self.appendCapped(memSeries, value: used)
         }
+    }
+
+    /// 磁盘帧：失败只清空区块，不动 CPU/内存相位（Rust 侧链路已隔离）
+    private func handleDisks(_ event: ScEvent) {
+        if event.payload["err"] is String {
+            disks = []
+            diskOmitted = 0
+            return
+        }
+        guard let raw = event.payload["disks"] as? [[String: Any]] else {
+            disks = []
+            diskOmitted = 0
+            return
+        }
+        disks = raw.compactMap { Self.parseDisk($0) }
+        diskOmitted = (event.payload["omitted"] as? NSNumber)?.intValue ?? 0
+    }
+
+    /// payload 单项 → 挂载点（缺字段整条丢弃，不让半截数据进 UI）
+    nonisolated static func parseDisk(_ p: [String: Any]) -> DiskUsage? {
+        guard let mount = p["mount"] as? String, let fs = p["fs"] as? String else { return nil }
+        let total = (p["total_kb"] as? NSNumber)?.uint64Value ?? 0
+        let avail = (p["avail_kb"] as? NSNumber)?.uint64Value ?? 0
+        guard total > 0 else { return nil }
+        return DiskUsage(mount: mount, fs: fs, totalKb: total, availKb: avail)
     }
 
     /// payload → 样本（nonisolated 纯函数供单测：字段缺省/err 语义）

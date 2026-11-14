@@ -8,10 +8,14 @@ struct TerminalTabView: View {
     let session: TerminalSession
     let title: String
     let onClose: () -> Void
-    /// M5b：会话仓库（断线自动重连重开 tab 用）
+    /// 会话仓库（断线判定/重连状态由它收口）
     var store: SessionStore? = nil
-    /// M5b：断线重连配置（由外部传入；避免 TabItem 双向依赖）
+    /// 窗格槽位稳定标识：重连状态键、命中 gate 与「立即重试/取消」回调都用它（会话会换，槽位不变）
+    var slotID: UUID? = nil
+    /// 断线重连配置（由外部传入；避免 TabItem 双向依赖）
     var reconnectConfig: SessionConfigSwift? = nil
+    /// 终端外观设置：观察 SettingsStore 后才能触发 updateNSView（见 TerminalViewRepresentable 注释）
+    @ObservedObject private var settings = SettingsStore.shared
     /// 分屏焦点环（M5a；nil = 单窗格不画）
     var focused: Bool? = nil
     /// 点击窗格回调（分屏焦点跟随；单窗格无影响）
@@ -33,6 +37,13 @@ struct TerminalTabView: View {
     @State private var contextMenu: ContextMenuState?
     /// Esc 本地监听句柄（右键菜单期间生效；SwiftTerm 的 keyDown 不可跨模块覆写）
     @State private var escMonitor: Any?
+    /// 保活探针报告「无应答」：链路可能已断但 TCP 还没报错（Wi-Fi 掉线典型表现）
+    @State private var unstable = false
+    /// 该窗格是否处于重连状态（覆盖层在窗格容器层渲染，这里只用于让出命中）
+    private var reconnectOverlayActive: Bool {
+        guard let slotID else { return false }
+        return store?.reconnectStates[slotID] != nil
+    }
 
     struct ContextMenuState {
         let point: CGPoint
@@ -68,8 +79,28 @@ struct TerminalTabView: View {
                     overlayHitTestGate: floatingLayerActive
                                  || hostKeyPrompt != nil || authPrompt != nil
                                  || showSearch || contextMenu != nil
+                                 || reconnectOverlayActive,
+                    // 外观设置以值传入：设置抽屉改动后本视图重算，updateNSView 才会真正下发
+                    fontSize: settings.fontSize,
+                    scrollback: settings.scrollback,
+                    cursorStyleKey: settings.cursorStyle,
+                    cursorBlink: settings.cursorBlink
                 )
                 .id(session.id)
+
+                // 无响应提示条：链路已断但 TCP 未报错时，至少让用户知道「不是卡了，是网络没了」
+                if unstable {
+                    Text(L10n.t("ssh.unstable"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.amber)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .background(p.ink2)
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(p.amber.opacity(0.5)).frame(height: 1)
+                        }
+                        .allowsHitTesting(false)
+                }
 
                 // 分屏焦点环（M5a：wave 1px；单窗格不画）
                 if focused == true {
@@ -281,6 +312,7 @@ struct TerminalTabView: View {
         for await event in stream {
             switch event.type {
             case "host_key_prompt":
+                store?.markReconnectingAuth(session)
                 hostKeyPrompt = HostKeyPrompt(
                     fingerprint: str(event.payload, "fingerprint"),
                     keyType: str(event.payload, "key_type"),
@@ -288,6 +320,7 @@ struct TerminalTabView: View {
                     knownKind: str(event.payload, "known_kind")
                 )
             case "auth_prompt":
+                store?.markReconnectingAuth(session)
                 let prompts = (event.payload["prompts"] as? [[String: Any]] ?? []).map {
                     (prompt: $0["prompt"] as? String ?? "", echo: $0["echo"] as? Bool ?? false)
                 }
@@ -317,23 +350,36 @@ struct TerminalTabView: View {
                 let ok = event.payload["ok"] as? Bool ?? false
                 ToastManager.shared.show(ok ? .success : .error,
                                          ok ? L10n.t("xfer.trzsz.done") : L10n.t("xfer.trzsz.failed"))
+            case "session_unstable":
+                unstable = event.payload["unstable"] as? Bool ?? false
             case "session_opened":
+                unstable = false
                 // 真实连接就绪（Rust 在 attach_ssh 之后发）：相位改由事件驱动。
                 // 遥测启动须等 SSH 传输挂接完成，否则会误判「本地会话无遥测通道」
                 // （2026-11-10 阿里云冷连接整场无数据根因）
                 store?.markConnected(session)
+                // 重连尝试的会话真正连上了：在这里收口（不能在建连调用返回时就认定成功）
+                store?.confirmReconnected(session)
             case "session_closed":
-                // 断线提示 → toast（方案 6 章）；关闭 tab。
-                // 先置 closed 相位（圆点即刻消失，spec §5.2）再走 tab 关闭
+                unstable = false
+                // 断开通知必须送达（Rust 侧豁免抑制）；是否自动重连由 SessionStore 单点判定，
+                // 这里只负责相位、提示与转交（重连失败/不重连时才回空窗格引导页）
                 store?.markClosed(session)
                 let reason = str(event.payload, "reason")
                 if reason == "error" {
                     let detail = str(event.payload, "message")
                     ToastManager.shared.show(.error, detail.isEmpty ? L10n.t("ssh.error.closed") : detail)
-                } else {
+                } else if reason != "normal" {
                     ToastManager.shared.show(.info, L10n.t("ssh.error.closed"))
                 }
-                onClose()
+                if let store {
+                    // 是否重连由 SessionStore 单点判定；返回 false 时它已把槽位退回引导页
+                    _ = store.handleSessionClosed(session, reason: reason,
+                                                  code: (event.payload["code"] as? NSNumber)?.int32Value ?? 0,
+                                                  message: str(event.payload, "message"))
+                } else {
+                    onClose()
+                }
             default:
                 break // 未知事件忽略（契约）
             }

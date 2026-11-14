@@ -8,10 +8,15 @@ final class SessionStore: ObservableObject {
     struct PaneSlot: Identifiable {
         let id: UUID
         var session: TerminalSession?
+        /// 建连参数留存（断线自动重连用；分屏窗格也必须能拿到）
+        var reconnectConfig: SessionConfigSwift?
 
-        init(id: UUID = UUID(), session: TerminalSession? = nil) {
+        init(id: UUID = UUID(), session: TerminalSession? = nil,
+             reconnectConfig: SessionConfigSwift? = nil) {
             self.id = id
             self.session = session
+            // 曾漏赋值：书签/快速连接建的会话配置被丢弃，断开时判成 cfg=nil 而不重连
+            self.reconnectConfig = reconnectConfig
         }
     }
 
@@ -35,7 +40,7 @@ final class SessionStore: ObservableObject {
         init(id: UUID = UUID(), session: TerminalSession, title: String, kind: String,
              layout: SplitNode = .pane(0), reconnectConfig: SessionConfigSwift? = nil) {
             self.id = id
-            self.panes = [PaneSlot(session: session)]
+            self.panes = [PaneSlot(session: session, reconnectConfig: reconnectConfig)]
             self.title = title
             self.kind = kind
             self.layout = layout
@@ -85,6 +90,223 @@ final class SessionStore: ObservableObject {
     /// 断开圆点靠 tab 关闭兜底存在短暂绿点窗口，review P2）
     func markClosed(_ session: TerminalSession) {
         sessionStates[session.id] = .closed
+    }
+
+    // MARK: - 断线自动重连
+
+    /// 重连相位（key = 窗格槽位 id；会话会换，槽位不变）
+    enum ReconnectPhase: Equatable {
+        case waiting(attempt: Int, nextRetryAt: Date)
+        case connecting(attempt: Int)
+        case authenticating(attempt: Int)
+    }
+
+    /// 最多尝试次数与退避等待（秒）；等待合计 31s，不含每次建连的 sshReadyTimeout
+    static let reconnectMaxAttempts = 5
+    static let reconnectDelays: [UInt64] = [1, 2, 4, 8, 16]
+
+    @Published private(set) var reconnectStates: [UUID: ReconnectPhase] = [:]
+    private var reconnectAttempts: [UUID: Int] = [:]
+    private var reconnectTasks: [UUID: Task<Void, Never>] = [:]
+    /// 用户显式关闭的会话：其 session_closed 不得触发重连
+    private var userClosedSessions: Set<UUID> = []
+
+    /// session_closed 收口：决定重连还是结束会话。返回 true 表示已进入重连流程（槽位保留）
+    @discardableResult
+    func handleSessionClosed(_ session: TerminalSession, reason: String, code: Int32,
+                             message: String) -> Bool {
+        let explicit = userClosedSessions.contains(session.id)
+        userClosedSessions.remove(session.id)
+        guard let tabIdx = tabItems.firstIndex(where: { tab in
+            tab.panes.contains { $0.session?.id == session.id }
+        }), let paneIdx = tabItems[tabIdx].panes.firstIndex(where: { $0.session?.id == session.id })
+        else { return false }
+        let item = tabItems[tabIdx]
+        let slot = item.panes[paneIdx]
+        // 认证被拒（2xxx）与本地会话重试无意义；normal 是远端主动结束（exit）
+        let retryable = ["error", "peer_closed", "buffer_overflow"].contains(reason)
+        let authFailed = code >= 2000 && code < 3000
+        let config = slot.reconnectConfig
+        let inFlight = reconnectStates[slot.id] != nil
+        // 重连途中又断开：这次断开的是「重连尝试建的新会话」。
+        // 建连失败不会从 TerminalSession.start() 抛错（连接是异步的），失败只以本事件回来，
+        // 所以退避续接必须在这里推进，否则一次失败就停摆（覆盖层永久停在第 2 次）
+        if inFlight {
+            Task { await session.close() }
+            if authFailed {
+                cancelReconnect(slotID: slot.id)
+                finishReconnect(slotID: slot.id)
+                return true
+            }
+            if retryable, let config, SettingsStore.shared.autoReconnect {
+                scheduleReconnect(tabID: item.id, slotID: slot.id, config: config)
+            } else {
+                cancelReconnect(slotID: slot.id)
+                finishReconnect(slotID: slot.id)
+            }
+            return true
+        }
+        guard !explicit, retryable, !authFailed,
+              let config, config.kind == "ssh", SettingsStore.shared.autoReconnect else {
+            cancelReconnect(slotID: slot.id)
+            Task { await session.close() }   // 幂等；结束的会话也要释放 C 句柄
+            endPaneSession(session)
+            return false
+        }
+        Task { await session.close() }   // 幂等；不 close 会漏 C 句柄（每次尝试一个）
+        reconnectAttempts[slot.id] = 0
+        scheduleReconnect(tabID: item.id, slotID: slot.id, config: config)
+        return true
+    }
+
+    /// 立即重试（覆盖层按钮）：跳过当前退避等待
+    func retryReconnectNow(slotID: UUID) {
+        // 正在连接中不重复触发：会并起第二条建连任务（连点/长按）
+        if case .connecting = reconnectStates[slotID] { return }
+        guard let tabIdx = tabItems.firstIndex(where: { $0.panes.contains { $0.id == slotID } }),
+              let config = tabItems[tabIdx].panes.first(where: { $0.id == slotID })?.reconnectConfig
+        else { return }
+        let tabID = tabItems[tabIdx].id
+        reconnectTasks[slotID]?.cancel()
+        reconnectTasks[slotID] = nil
+        let attempt = max(1, reconnectAttempts[slotID] ?? 1)
+        reconnectAttempts[slotID] = attempt
+        reconnectStates[slotID] = .connecting(attempt: attempt)
+        reconnectTasks[slotID] = Task { [weak self] in
+            await self?.attemptReconnect(tabID: tabID, slotID: slotID, config: config, attempt: attempt)
+        }
+    }
+
+    /// 重连过程中收到 host key / 2FA 提示：覆盖层切到「等待认证」
+    func markReconnectingAuth(_ session: TerminalSession) {
+        guard let tabIdx = tabItems.firstIndex(where: { tab in
+            tab.panes.contains { $0.session?.id == session.id }
+        }), let paneIdx = tabItems[tabIdx].panes.firstIndex(where: { $0.session?.id == session.id })
+        else { return }
+        let slotID = tabItems[tabIdx].panes[paneIdx].id
+        guard let phase = reconnectStates[slotID] else { return }
+        let attempt: Int
+        switch phase {
+        case .waiting(let a, _): attempt = a
+        case .connecting(let a): attempt = a
+        case .authenticating(let a): attempt = a
+        }
+        reconnectStates[slotID] = .authenticating(attempt: attempt)
+    }
+
+    /// 剪掉「用户关闭」标记里已不存在于任何槽位的会话（关 tab 后 session_closed 未必再到）
+    func pruneClosedMarks() {
+        let live = Set(tabItems.flatMap(\.panes).compactMap(\.session).map(\.id))
+        userClosedSessions.formIntersection(live)
+    }
+
+    /// 取消重连并回到空窗格引导页（覆盖层「取消」/关 tab/关窗格/关开关）
+    func cancelReconnect(slotID: UUID) {
+        reconnectTasks[slotID]?.cancel()
+        reconnectTasks[slotID] = nil
+        reconnectStates[slotID] = nil
+        reconnectAttempts[slotID] = nil
+    }
+
+    /// 排下一次尝试：等待退避后建连（次数用尽则结束会话）
+    private func scheduleReconnect(tabID: UUID, slotID: UUID, config: SessionConfigSwift) {
+        let next = (reconnectAttempts[slotID] ?? 0) + 1
+        guard next <= Self.reconnectMaxAttempts else {
+            reconnectStates[slotID] = nil
+            finishReconnect(slotID: slotID)
+            return
+        }
+        reconnectAttempts[slotID] = next
+        let delay = Self.reconnectDelays[min(next - 1, Self.reconnectDelays.count - 1)]
+        reconnectStates[slotID] = .waiting(attempt: next,
+                                          nextRetryAt: Date().addingTimeInterval(TimeInterval(delay)))
+        reconnectTasks[slotID]?.cancel()
+        reconnectTasks[slotID] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            await self.attemptReconnect(tabID: tabID, slotID: slotID, config: config, attempt: next)
+        }
+    }
+
+    /// 只在「建连真正就绪」时收口：由 TerminalTabView 的 session_opened 调用。
+    /// 不能拿 `TerminalSession.start()` 的返回当成功——它是同步函数，Rust 侧连接是异步的，
+    /// 失败只以 session_closed 事件回来（曾把 start() 返回当成功，导致 5 次上限失效 + 误报已重连）
+    func confirmReconnected(_ session: TerminalSession) {
+        guard let tabIdx = tabItems.firstIndex(where: { tab in
+            tab.panes.contains { $0.session?.id == session.id }
+        }), let paneIdx = tabItems[tabIdx].panes.firstIndex(where: { $0.session?.id == session.id })
+        else { return }
+        let slotID = tabItems[tabIdx].panes[paneIdx].id
+        guard reconnectStates[slotID] != nil else { return }
+        reconnectStates[slotID] = nil
+        reconnectTasks[slotID] = nil
+        reconnectAttempts[slotID] = nil
+        ToastManager.shared.show(.success, L10n.t("ssh.reconnect.ok"))
+    }
+
+    /// 单次建连尝试：只负责「发起」并把新会话挂进槽位（终端立刻显示连接中），
+    /// 成功/失败分别由 session_opened / session_closed 推进
+    private func attemptReconnect(tabID: UUID, slotID: UUID, config: SessionConfigSwift,
+                                  attempt: Int) async {
+        guard reconnectStates[slotID] != nil else { return }   // 已取消
+        // 关掉设置开关后不再发起（父级取消入口另有覆盖层/关 tab）
+        guard SettingsStore.shared.autoReconnect else {
+            cancelReconnect(slotID: slotID)
+            finishReconnect(slotID: slotID)
+            return
+        }
+        reconnectStates[slotID] = .connecting(attempt: attempt)
+        var created: TerminalSession?
+        do {
+            let session = try TerminalSession(config: config)
+            created = session
+            guard let idx = tabItems.firstIndex(where: { $0.id == tabID }),
+                  let k = tabItems[idx].panes.firstIndex(where: { $0.id == slotID }) else {
+                // 槽位已消失：回收刚建的会话
+                unregisterPane(session)
+                await session.close()
+                cancelReconnect(slotID: slotID)
+                return
+            }
+            // 换新会话前先注销旧会话的状态链，否则每次尝试累积一条死会话条目
+            if let old = tabItems[idx].panes[k].session, old.id != session.id {
+                unregisterPane(old)
+            }
+            registerPane(session, config: config)
+            tabItems[idx].panes[k].session = session
+            tabItems[idx].focusedPane = k
+            // start() 只是装回调泵（actor 跳一次），不等建连；连上与否经 session_opened/session_closed 回来
+            await session.start()
+        } catch {
+            if let created {
+                unregisterPane(created)
+                await created.close()
+            }
+            let code = (error as? ScErrorFfi)?.code ?? 0
+            // 认证类错误重试必然同样失败：立即收尾
+            if code >= 2000 && code < 3000 {
+                reconnectStates[slotID] = nil
+                reconnectTasks[slotID] = nil
+                reconnectAttempts[slotID] = nil
+                finishReconnect(slotID: slotID)
+                return
+            }
+            scheduleReconnect(tabID: tabID, slotID: slotID, config: config)
+        }
+    }
+
+    /// 重连失败收尾：清状态并把该槽位退回引导页
+    private func finishReconnect(slotID: UUID) {
+        guard let tabIdx = tabItems.firstIndex(where: { $0.panes.contains { $0.id == slotID } }),
+              let k = tabItems[tabIdx].panes.firstIndex(where: { $0.id == slotID }) else { return }
+        reconnectAttempts[slotID] = nil
+        if let session = tabItems[tabIdx].panes[k].session {
+            Task { await session.close() }   // 幂等：失败收尾也要释放句柄
+            endPaneSession(session)
+        } else {
+            tabItems[tabIdx].panes[k].session = nil
+        }
+        ToastManager.shared.show(.error, L10n.t("ssh.reconnect.failed"))
     }
 
     /// 窗格移除时清理状态链（tab/窗格消失 → 侧栏回占位态）
@@ -173,6 +395,11 @@ final class SessionStore: ObservableObject {
     /// 关闭整个 tab
     func closeTab(_ item: TabItem) {
         Task {
+            // 显式关闭：先登记，避免 session_closed 触发自动重连；并撤掉在途重连
+            for slot in item.panes {
+                if let session = slot.session { userClosedSessions.insert(session.id) }
+                cancelReconnect(slotID: slot.id)
+            }
             for slot in item.panes {
                 if let session = slot.session {
                     unregisterPane(session)
@@ -211,6 +438,8 @@ final class SessionStore: ObservableObject {
                         return
                     }
                     self.tabItems[idx].panes[k].session = session
+                    // 配置随槽位留存：分屏窗格也能断线重连
+                    self.tabItems[idx].panes[k].reconnectConfig = config
                     self.tabItems[idx].focusedPane = k
                 }
             } catch {
@@ -300,7 +529,10 @@ final class SessionStore: ObservableObject {
             closeTab(tabItems[idx])
             return
         }
+        // 显式关窗格：登记用户关闭（不得触发重连）并撤掉在途重连
+        cancelReconnect(slotID: slotID)
         if let session = tabItems[idx].panes[k].session {
+            userClosedSessions.insert(session.id)
             Task { await session.close() }
             unregisterPane(session)
         }

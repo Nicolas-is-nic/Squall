@@ -74,7 +74,9 @@ fn default_keepalive_interval() -> u64 {
     10000
 }
 fn default_keepalive_max() -> u32 {
-    10
+    // 10s × 3 ≈ 30s 判定死亡。旧值 10（≈100s）在 Wi-Fi 掉线时窗口过长：
+    // TCP 不报错、终端看着还活着，用户敲的字进缓冲，网络恢复后被补执行
+    3
 }
 
 /// 交互挂起句柄：host key 确认与键盘交互答案的 Swift 回填通道
@@ -120,6 +122,9 @@ pub struct Session {
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     child: Mutex<Option<Box<dyn Child + Send + Sync>>>,
     pub(crate) closed: std::sync::atomic::AtomicBool,
+    /// session_closed 是否已发过：读泵、保活看门狗、溢出路径可能同时发现断开，
+    /// 只允许第一条生效（否则 UI 会收到两次断开，重连计数被打乱）
+    close_emitted: std::sync::atomic::AtomicBool,
     /// 本地 PTY 读泵线程句柄（close 时 join）
     pump: Mutex<Option<std::thread::JoinHandle<()>>>,
     // SSH 传输
@@ -166,6 +171,7 @@ impl Session {
             master: Mutex::new(None),
             child: Mutex::new(None),
             closed: std::sync::atomic::AtomicBool::new(false),
+            close_emitted: std::sync::atomic::AtomicBool::new(false),
             pump: Mutex::new(None),
             ssh: Mutex::new(None),
             sftp: Mutex::new(None),
@@ -247,9 +253,62 @@ impl Session {
         handle: russh::client::Handle<SquallHandler>,
         write_half: russh::ChannelWriteHalf<russh::client::Msg>,
         mut read_half: russh::ChannelReadHalf,
+        keepalive_interval: std::time::Duration,
+        keepalive_max: u32,
     ) {
         let session = Arc::clone(self);
+        // 保活探针：russh 自带的 keepalive 只负责最终断开，中间不给任何信号。
+        // Wi-Fi 掉线时 TCP 不报错，终端看起来还活着、敲字没反应、网络回来自动补执行，
+        // 因此这里主动 ping：连续 2 次无应答先发 session_unstable（UI 出琥珀色提示），
+        // 达到 keepalive_max 次则判定断开（emit_closed_once 保证只发一次）
+        let ping_session = Arc::clone(self);
+        let ping_handle = Arc::new(handle);
+        let ping_handle_inner = Arc::clone(&ping_handle);
+        let interval = keepalive_interval.max(std::time::Duration::from_secs(1));
+        let max_miss = keepalive_max.max(1);
+        crate::ssh::runtime().spawn(async move {
+            let mut streak: u32 = 0;
+            let mut warned = false;
+            loop {
+                tokio::time::sleep(interval).await;
+                if ping_session.is_closed() {
+                    return;
+                }
+                // 应答等待上限取 1 个间隔：keepalive 应答只该花一个 RTT，
+                // 等满一个间隔还没回音就已经说明链路有问题（旧值 2 个间隔让提示最晚到 60s 才出现）
+                let pong = tokio::time::timeout(interval, ping_handle_inner.send_ping()).await;
+                if matches!(pong, Ok(Ok(()))) && !ping_session.is_closed() {
+                    if warned {
+                        warned = false;
+                        ping_session.emit_event(
+                            "session_unstable",
+                            &serde_json::json!({ "unstable": false }),
+                        );
+                    }
+                    streak = 0;
+                    continue;
+                }
+                streak += 1;
+                if streak >= 2 && !warned {
+                    warned = true;
+                    ping_session.emit_event(
+                        "session_unstable",
+                        &serde_json::json!({ "unstable": true, "missed": streak }),
+                    );
+                }
+                if streak >= max_miss {
+                    ping_session.emit_closed_once("peer_closed", codes::PEER_CLOSED as u32, None);
+                    ping_session.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if let Some(state) = ping_session.sftp.lock().unwrap().as_ref() {
+                        state.cancel_all();
+                    }
+                    return;
+                }
+            }
+        });
         let pump = crate::ssh::runtime().spawn(async move {
+            // 远端退出码（收到即视为远端主动结束，reason=normal）
+            let mut last_exit: Option<u32> = None;
             loop {
                 match read_half.wait().await {
                     Some(russh::ChannelMsg::Data { data }) => {
@@ -258,11 +317,17 @@ impl Session {
                     Some(russh::ChannelMsg::ExtendedData { data, .. }) => {
                         session.dispatch_bytes(&data);
                     }
+                    Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
+                        // 退出码只在远端主动结束时出现；记下来用于区分「正常登出」与「网络断开」
+                        // （Swift 侧据此决定是否自动重连：normal 不重连）
+                        last_exit = Some(exit_status);
+                    }
+                    Some(russh::ChannelMsg::ExitSignal { .. }) => {
+                        // 信号结束（被 kill 等）不记退出码，按异常断开处理
+                    }
                     Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => {
-                        session.emit_event(
-                            "session_closed",
-                            &serde_json::json!({ "reason": "peer_closed" }),
-                        );
+                        let reason = if last_exit.is_some() { "normal" } else { "peer_closed" };
+                        session.emit_closed_once(reason, last_exit.unwrap_or(0), None);
                         session.closed.store(true, std::sync::atomic::Ordering::SeqCst);
                         break;
                     }
@@ -270,7 +335,7 @@ impl Session {
                 }
             }
         });
-        *self.ssh.lock().unwrap() = Some(SshTransport { write_half, handle: Arc::new(handle), pump });
+        *self.ssh.lock().unwrap() = Some(SshTransport { write_half, handle: ping_handle, pump });
     }
 
     /// 注册数据回调；注册后补投缓冲数据（先发待发事件保证 opened 先行）
@@ -418,6 +483,21 @@ impl Session {
         std::mem::take(&mut self.xfer_bridge.lock().unwrap())
     }
 
+    /// 断开通知只发一次（读泵/看门狗/溢出路径竞争时以先到者为准）
+    pub(crate) fn emit_closed_once(&self, reason: &str, code: u32, message: Option<&str>) {
+        if self
+            .close_emitted
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let mut payload = serde_json::json!({ "reason": reason, "code": code });
+        if let Some(message) = message {
+            payload["message"] = serde_json::json!(message);
+        }
+        self.emit_event("session_closed", &payload);
+    }
+
     pub fn is_closed(&self) -> bool {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -553,30 +633,23 @@ impl Session {
                 return;
             }
         }
-        // 正常 EOF 或 close 触发退出
-        self.emit_event(
-            "session_closed",
-            &serde_json::json!({
-                "reason": if self.state.lock().unwrap().overflowed { "buffer_overflow" } else { "peer_closed" }
-            }),
-        );
+        // 正常 EOF 或 close 触发退出（与看门狗竞争时只发一次）
+        let reason = if self.state.lock().unwrap().overflowed { "buffer_overflow" } else { "peer_closed" };
+        self.emit_closed_once(reason, 0, None);
     }
 
     /// 溢出路径：发 session_closed(buffer_overflow) 后结束
     fn finish_with_overflow(&self) {
         self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.emit_event(
-            "session_closed",
-            &serde_json::json!({ "reason": "buffer_overflow", "code": codes::BUFFER_OVERFLOW }),
-        );
+        self.emit_closed_once("buffer_overflow", codes::BUFFER_OVERFLOW as u32, None);
     }
 
     /// 投递事件：回调已注册则直发，否则入待发队列
     pub(crate) fn emit_event(&self, type_name: &str, payload: &serde_json::Value) {
         let envelope = serde_json::json!({
-            // 信封版本（契约 2）：与 common/events.schema.json 同步（2026-11-09 D6 升 3，
-            // 顺带消除既有 ver:1 vs schema ver:2 的历史漂移）
-            "ver": 3,
+            // 信封版本（契约 2）：与 common/events.schema.json 同步
+            // （2026-11-14 升 4：新增 telemetry_disks，session_closed 开始实际发 normal）
+            "ver": 4,
             "type": type_name,
             "payload": payload,
         });

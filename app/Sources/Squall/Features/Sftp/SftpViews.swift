@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -8,6 +9,10 @@ struct SftpPanelView: View {
     @Environment(\.palette) private var p
     @ObservedObject var store: SftpStore
     @ObservedObject var transfers: TransferQueue
+    /// 外部编辑状态单独观察：它不走 SftpStore 的 @Published，绑定到 store 不会触发刷新
+    @ObservedObject var editor: ExternalEditStore
+    /// 设置项观察（显示隐藏文件等需要随设置即时生效，见 onChange）
+    @ObservedObject private var settings = SettingsStore.shared
 
     /// 本地面板状态（本地直查 FileManager，独立小状态机）
     @StateObject private var local = LocalPaneModel()
@@ -34,6 +39,25 @@ struct SftpPanelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if editor.dirtyCount > 0 {
+                HStack(spacing: 8) {
+                    Text(L10n.t("sftp.edit.pending", editor.dirtyCount))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.amber)
+                    Spacer(minLength: 4)
+                    PaneIconButton(title: L10n.t("sftp.edit.uploadAll"), disabled: false) {
+                        Task {
+                            for item in editor.items where item.dirty {
+                                await store.uploadEdited(item)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 26)
+                .background(p.ink1)
+                .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
+            }
             HStack(spacing: 0) {
                 FilePaneView(
                     title: L10n.t("sftp.local"),
@@ -74,6 +98,9 @@ struct SftpPanelView: View {
                             }
                             store.transfers.endBatch()
                         }
+                    },
+                    onEditExternal: { entry in
+                        NSWorkspace.shared.open(URL(fileURLWithPath: entry.fullPath(under: local.path)))
                     },
                     showSizeColumn: SettingsStore.shared.fileProps.contains("size"),
                     showDateColumn: SettingsStore.shared.fileProps.contains("modifyTime")
@@ -126,6 +153,22 @@ struct SftpPanelView: View {
                             store.transfers.endBatch()
                         }
                     },
+                    onEditExternal: { entry in
+                        Task { await store.editRemote(entry: entry) }
+                    },
+                    onUploadEdited: { entry in
+                        let remotePath = entry.fullPath(under: store.path)
+                        if let item = editor.items.first(where: { $0.remotePath == remotePath }) {
+                            Task { await store.uploadEdited(item) }
+                        }
+                    },
+                    onDiscardEdited: { entry in
+                        let remotePath = entry.fullPath(under: store.path)
+                        if let item = store.editor.items.first(where: { $0.remotePath == remotePath }) {
+                            editor.discard(item)
+                        }
+                    },
+                    editedPaths: Set(editor.items.filter(\.dirty).map(\.remotePath)),
                     showSizeColumn: SettingsStore.shared.fileProps.contains("size"),
                     showDateColumn: SettingsStore.shared.fileProps.contains("modifyTime")
                 )
@@ -146,6 +189,11 @@ struct SftpPanelView: View {
             if SettingsStore.shared.autoRefreshSftp && !store.entries.isEmpty {
                 await store.reload()
             }
+        }
+        // 显示隐藏文件：设置项变化即刻作用于两个已打开的面板（此前只在面板创建时读一次）
+        .onChange(of: settings.sftpShowHidden) { value in
+            local.showHidden = value
+            storeRemoteHidden = value
         }
         .sheet(item: $renameTarget) { target in
             RenameSheet(target: target) { newName in
@@ -178,6 +226,17 @@ struct SftpPanelView: View {
                     newFolderPane = nil
                 }
             } onCancel: { newFolderPane = nil }
+        }
+        .sheet(isPresented: Binding(
+            get: { editor.pendingOpenURL != nil },
+            set: { if !$0 { editor.resolvePendingOpen(appURL: nil) } }
+        )) {
+            EditorPickSheet { url in editor.resolvePendingOpen(appURL: url) }
+        }
+        .sheet(item: $store.editConflict) { conflict in
+            EditConflictSheet(name: conflict.item.displayName) { decision in
+                store.resolveEditConflict(decision)
+            }
         }
         .sheet(item: $permTarget) { target in
             PermissionEditor(entryName: target.entry.name, initial: target.entry.permissions, onApply: { perm in
@@ -236,6 +295,14 @@ struct FilePaneView: View {
     let dragSide: SftpPanelView.PaneSide
     /// 放落处理：收到拖入条目（来自对侧面板或 Finder）
     var onDropEntries: (([DragPayload]) -> Void)?
+    /// 外部编辑器入口（本地：直接打开；远端：暂存下载后打开）
+    var onEditExternal: ((FileEntry) -> Void)?
+    /// 回传 / 放弃（仅远端且该文件有未回传修改时可用）
+    var onUploadEdited: ((FileEntry) -> Void)?
+    var onDiscardEdited: ((FileEntry) -> Void)?
+    /// 有未回传修改的条目完整路径（行首黄点 + 右键菜单切换；按全路径而不是文件名，
+    /// 否则浏览 / 时 /root/x/b.txt 的标记会串到 /b.txt）
+    var editedPaths: Set<String> = []
 
     /// 列显隐（P1 filePropsEnabled）
     var showSizeColumn = true
@@ -268,7 +335,8 @@ struct FilePaneView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(visible) { entry in
                             FileRow(entry: entry, selected: selected?.name == entry.name,
-                                    showSize: showSizeColumn, showDate: showDateColumn)
+                                    showSize: showSizeColumn, showDate: showDateColumn,
+                                    edited: editedPaths.contains(entry.fullPath(under: path)))
                                 .contentShape(Rectangle())
                                 .onDrag {
                                     let payload = DragPayload(side: dragSide, name: entry.name,
@@ -390,6 +458,14 @@ struct FilePaneView: View {
         } else {
             Button(L10n.t(dragSide == .local ? "sftp.upload" : "sftp.download")) { onTransfer(entry) }
         }
+        if !entry.isDir {
+            if editedPaths.contains(entry.fullPath(under: path)) {
+                Button(L10n.t("sftp.edit.upload")) { onUploadEdited?(entry) }
+                Button(L10n.t("sftp.edit.discard")) { onDiscardEdited?(entry) }
+            } else if onEditExternal != nil {
+                Button(L10n.t("sftp.edit.open")) { onEditExternal?(entry) }
+            }
+        }
         Button(L10n.t("sftp.rename")) { onRename(entry) }
         Button(L10n.t("sftp.perm")) { onPerms(entry) }
         Divider()
@@ -432,6 +508,8 @@ struct FileRow: View {
     let selected: Bool
     var showSize = true
     var showDate = true
+    /// 有未回传的外部编辑修改
+    var edited = false
 
     @State private var hover = false
 
@@ -447,6 +525,12 @@ struct FileRow: View {
                     .foregroundStyle(entry.isDir ? p.amber : p.snow)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if edited {
+                    Circle()
+                        .fill(p.amber)
+                        .frame(width: 5, height: 5)
+                        .help(L10n.t("sftp.edit.dirty"))
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if showSize {
@@ -639,5 +723,116 @@ extension SftpStore {
         if entries.isEmpty && backStack.isEmpty && path == "/" {
             await loadHome()
         }
+    }
+}
+
+// MARK: - 外部编辑器选择（设置里未配置时）
+
+/// 首次用外部编辑器时请用户选定应用：NSOpenPanel 以窗口 sheet 挂载，选中后写回设置
+struct EditorPickSheet: View {
+    @Environment(\.palette) private var p
+    let onPicked: (URL?) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L10n.t("sftp.edit.pick.title"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(p.snow)
+            Text(L10n.t("sftp.edit.pick.body"))
+                .font(.system(size: 11.5))
+                .foregroundStyle(p.fog)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Spacer()
+                pickButton(L10n.t("common.cancel")) { onPicked(nil) }
+                pickButton(L10n.t("sftp.edit.pick.choose"), primary: true) {
+                    presentPanel { url in onPicked(url) }
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 420)
+        .background(p.ink2)
+    }
+
+    /// 以 sheet 形式挂到当前窗口（不用 runModal：连点会被重放）
+    private func presentPanel(completion: @escaping (URL?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else {
+            completion(nil)
+            return
+        }
+        panel.beginSheetModal(for: window) { response in
+            completion(response == .OK ? panel.url : nil)
+        }
+    }
+
+    private func pickButton(_ title: String, primary: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5))
+                .foregroundStyle(primary ? p.priText : p.fog)
+                .padding(.horizontal, 12)
+                .frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: Radii.small)
+                    .fill(primary ? p.amber : Color.clear))
+                .overlay(RoundedRectangle(cornerRadius: Radii.small)
+                    .stroke(primary ? Color.clear : p.line, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 外部编辑回传冲突（编辑期间远端被改）
+
+/// 三选：覆盖 / 放弃本地修改 / 另存为远端副本（`<名>-edited`）
+struct EditConflictSheet: View {
+    @Environment(\.palette) private var p
+    let name: String
+    let onDecide: (SftpStore.EditDecision) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L10n.t("sftp.edit.conflict.title"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(p.snow)
+            Text(L10n.t("sftp.edit.conflict.body", name))
+                .font(.system(size: 11.5))
+                .foregroundStyle(p.fog)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Spacer()
+                sheetButton(L10n.t("sftp.edit.conflict.overwrite")) { onDecide(.overwrite) }
+                sheetButton(L10n.t("sftp.edit.conflict.saveAs")) { onDecide(.saveAsCopy) }
+                sheetButton(L10n.t("sftp.edit.conflict.discard"), primary: true) { onDecide(.discard) }
+            }
+        }
+        .padding(18)
+        .frame(width: 420)
+        .background(p.ink2)
+    }
+
+    private func sheetButton(_ title: String, primary: Bool = false,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5))
+                .foregroundStyle(primary ? p.priText : p.fog)
+                .padding(.horizontal, 12)
+                .frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: Radii.small)
+                    .fill(primary ? p.amber : Color.clear))
+                .overlay(RoundedRectangle(cornerRadius: Radii.small)
+                    .stroke(primary ? Color.clear : p.line, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

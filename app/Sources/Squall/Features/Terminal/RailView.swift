@@ -31,6 +31,8 @@ struct RailView: View {
             targetBlock
             if let telemetry {
                 RailTrendBlock(store: telemetry)
+                // 磁盘区块（ver 4）：60s 独立节奏，无数据/本地会话/降级时整块隐藏
+                RailDiskBlock(store: telemetry)
             }
             Spacer(minLength: 0)
             // 底部：脚注 + 设置按钮
@@ -301,5 +303,75 @@ struct SparklineShape: Shape {
             path.closeSubpath()
         }
         return path
+    }
+}
+
+// MARK: - DISK 区块（ver 4：挂载盘用量）
+
+/// 独立子视图（@ObservedObject 观察 TelemetryStore），视觉基准见
+/// agent_docs/1.2.0-Mac端-遥测磁盘区块-样式预览.html 的方案 A：
+/// 路径 + 可用/大小 一行，其下 4px 水位条；条与数值按水位同色，≥92% 时路径也转 alert
+struct RailDiskBlock: View {
+    @Environment(\.palette) private var palette
+    @ObservedObject var store: TelemetryStore
+
+    var body: some View {
+        if !store.disks.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                capText(L10n.t("rail.disk"))
+                    .padding(.bottom, 6)
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(store.disks) { disk in
+                        row(disk)
+                    }
+                    if store.diskOmitted > 0 {
+                        Text(L10n.t("rail.disk.more", "\(store.diskOmitted)"))
+                            .font(.system(size: 10))
+                            .foregroundStyle(palette.fog.opacity(0.75))
+                            .padding(.top, 1)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 10)
+        }
+    }
+
+    private func row(_ disk: DiskUsage) -> some View {
+        let fraction = disk.usedFraction
+        let fill: Color = fraction >= 0.92 ? palette.alert
+            : (fraction >= 0.80 ? palette.amber : palette.wave)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(disk.mount)
+                    .font(FontAssets.plexMono(11.5))
+                    .foregroundStyle(fraction >= 0.92 ? palette.alert : palette.snow)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(disk.fs)
+                Spacer(minLength: 4)
+                Text(disk.usageText)
+                    .font(FontAssets.plexMono(11))
+                    .foregroundStyle(fraction >= 0.80 ? fill : palette.fog)
+                    .lineLimit(1)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(palette.rail)
+                    Capsule()
+                        .fill(fill)
+                        .frame(width: max(1, geo.size.width * fraction))
+                }
+            }
+            .frame(height: 4)
+        }
+    }
+
+    private func capText(_ key: String) -> some View {
+        Text(key)
+            .font(FontAssets.plexMono(10))
+            .kerning(2)
+            .textCase(.uppercase)
+            .foregroundStyle(palette.fog)
     }
 }

@@ -107,6 +107,10 @@ pub mod codes {
     pub const NULL_HANDLE: i32 = 1003;
     pub const ANSWER_WITHOUT_PROMPT: i32 = 1004;
 
+
+    // 2xxx 认证失败（2026-11-14 落地：此前该段只写在文档里，实际全部落到 3001）
+    /// 认证被拒：密码/公钥被拒、无可用认证方式、agent 无可用身份
+    pub const AUTH_FAILED: i32 = 2001;
     // 3xxx 网络与传输层
     pub const CONNECT_FAILED: i32 = 3001;
     pub const TIMEOUT: i32 = 3002;

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "squall:events",
-  "title": "Squall 事件契约（ver 3）",
-  "description": "Rust 核心经 on_event_json 回调投递给 Swift 侧的事件信封与负载。两侧共享本文件作为契约；变更需升 ver 字段。Swift 侧对未知 type 一律忽略并记日志。 ver 3 变更（2026-11-09）：新增 telemetry_sample 类型（遥测采样，独立 exec 通道周期上报 CPU/内存；设计见 agent_docs/2026-11-09-Squall遥测侧栏设计方案.md）；信封 ver 与 Rust 侧 emit_event 三层同步（顺带消除 ver:1 vs ver:2 历史漂移）。 ver 2 变更：sftp_task_done 新增可选 data 字段（list 任务结果经此送达），其余不变。",
+  "title": "Squall 事件契约（ver 4）",
+  "description": "ver 4 变更（2026-11-14）：新增 telemetry_disks（挂载盘用量，独立 60s 采样链路）与 session_unstable（保活中间态）两个类型；session_closed.reason 开始实际发送 normal（远端 ExitStatus 结束，UI 不自动重连）；keepalive 默认上限由 10 降为 3（约 30s 判定断开）。 Rust 核心经 on_event_json 回调投递给 Swift 侧的事件信封与负载。两侧共享本文件作为契约；变更需升 ver 字段。Swift 侧对未知 type 一律忽略并记日志。 ver 3 变更（2026-11-09）：新增 telemetry_sample 类型（遥测采样，独立 exec 通道周期上报 CPU/内存；设计见 agent_docs/2026-11-09-Squall遥测侧栏设计方案.md）；信封 ver 与 Rust 侧 emit_event 三层同步（顺带消除 ver:1 vs ver:2 历史漂移）。 ver 2 变更：sftp_task_done 新增可选 data 字段（list 任务结果经此送达），其余不变。",
   "type": "object",
   "required": [
     "ver",
@@ -12,7 +12,7 @@
   "properties": {
     "ver": {
       "type": "integer",
-      "const": 3
+      "const": 4
     },
     "type": {
       "$ref": "#/$defs/eventType"
@@ -27,6 +27,7 @@
       "enum": [
         "session_opened",
         "session_closed",
+        "session_unstable",
         "auth_prompt",
         "host_key_prompt",
         "sftp_result",
@@ -38,7 +39,8 @@
         "trzsz_start",
         "trzsz_end",
         "log",
-        "telemetry_sample"
+        "telemetry_sample",
+        "telemetry_disks"
       ]
     },
     "telemetry_sample": {
@@ -50,6 +52,36 @@
         "mem_total_mb": { "type": ["integer", "null"] },
         "err": { "type": ["string", "null"] }
       }
+    },
+    "telemetry_disks": {
+      "type": "object",
+      "description": "挂载盘用量（ver 4 新增）：独立 exec 通道，60s 节奏，与 CPU/内存链路互不影响。磁盘总量/可用均为 1024 字节块（df -Pk 口径）；disks 最多 8 条，被截断数量在 omitted；err 非空（unsupported/timeout/closed）时 disks 缺省，UI 整块隐藏",
+      "properties": {
+        "disks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["mount", "fs", "total_kb", "avail_kb"],
+            "properties": {
+              "mount": { "type": "string" },
+              "fs": { "type": "string" },
+              "total_kb": { "type": "integer" },
+              "avail_kb": { "type": "integer" }
+            }
+          }
+        },
+        "omitted": { "type": "integer" },
+        "err": { "type": ["string", "null"] }
+      }
+    },
+    "session_unstable": {
+      "type": "object",
+      "description": "连接健康度中间态（ver 4 新增）：保活探针连续 2 次无应答时 unstable=true（UI 出「连接无响应」提示），恢复应答后 unstable=false。此时会话仍未断开，达到 keepalive 上限才发 session_closed",
+      "properties": {
+        "unstable": { "type": "boolean" },
+        "missed": { "type": "integer" }
+      },
+      "required": ["unstable"]
     },
     "session_closed": {
       "type": "object",
@@ -65,10 +97,12 @@
             "peer_closed",
             "panic",
             "buffer_overflow"
-          ]
+          ],
+          "description": "normal=远端 ExitStatus 主动结束（用户 exit，不自动重连）；error=建连/传输错误；peer_closed=对端断开；buffer_overflow=缓冲溢出；panic=内部 panic"
         },
         "code": {
-          "type": "integer"
+          "type": "integer",
+          "description": "reason=normal 时为远端退出码，其余为 common/error-codes.md 的错误码"
         },
         "message": {
           "type": "string"

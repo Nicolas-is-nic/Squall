@@ -26,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 注册打包字体（Maple Mono / IBM Plex Mono，SIL OFL）
         FontAssets.registerAll()
+        // 外部编辑暂存清理：上次退出遗留的暂存没有基线可依，启动即清
+        ExternalEditStore.wipeStale()
         // 前台激活（swift run 启动时确保成为常规应用并开窗）
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)

@@ -237,6 +237,9 @@ struct MainWindowView: View {
         .onChange(of: store.sessionStates) { _ in syncTelemetry() }
         .onChange(of: store.sessionMetas) { _ in syncTelemetry() }
         .onChange(of: focusedPaneKey) { _ in syncTelemetry() }
+        // SFTP 缓存剪枝：会话换掉（断线重连）或窗格关闭后，旧 store 必须释放
+        .onChange(of: store.tabItems.map(\.id)) { _ in pruneSftpStores() }
+        .onChange(of: store.sessionStates) { _ in pruneSftpStores() }
         // 全局 toast 层（5.9）：最高层级
         .overlay {
             ToastOverlay()
@@ -380,6 +383,20 @@ struct MainWindowView: View {
             }
         }
     }
+    /// SFTP 缓存清理：按存活会话 id 剪掉死条目（断线/重连会换会话 id）。
+    /// store 强引用 TerminalSession 与其 C 句柄，不清会累积（契约 8：必须在事件回调上下文执行）
+    private func pruneSftpStores() {
+        let liveIDs = Set(store.tabItems.flatMap(\.panes).compactMap(\.session).map(\.id))
+        sftpStores = sftpStores.filter { liveIDs.contains($0.key) }
+        // 断线重连换了会话 id：停在 SFTP 页的 tab 必须重建 store，
+        // 否则该页只剩空背景（面板创建只发生在切换按钮的回调里）
+        store.pruneClosedMarks()
+        for item in store.tabItems where item.showsSftp {
+            for session in item.panes.compactMap(\.session) where sftpStores[session.id] == nil {
+                _ = sftpStore(for: session)
+            }
+        }
+    }
 
     /// 焦点窗格键（tab + 窗格索引）：变化时重算遥测 start/stop
     private var focusedPaneKey: String? {
@@ -464,7 +481,7 @@ struct MainWindowView: View {
                         // 打开过即随 tab 保活，切回终端页不销毁（传输不中断）
                         if item.kind == "ssh", let session = item.session,
                            let sftp = sftpStores[session.id] {
-                            SftpPanelView(store: sftp, transfers: transfers)
+                            SftpPanelView(store: sftp, transfers: transfers, editor: sftp.editor)
                                 .opacity(item.id == store.selectedTabID && item.showsSftp ? 1 : 0)
                                 .allowsHitTesting(item.id == store.selectedTabID && item.showsSftp)
                                 .accessibilityHidden(!(item.id == store.selectedTabID && item.showsSftp))
@@ -504,7 +521,9 @@ struct MainWindowView: View {
                                 // 断线/退出回空窗格引导页（槽位保留）；显式 × 才关窗格
                                 onClose: { store.endPaneSession(session) },
                                 store: store,
-                                reconnectConfig: item.reconnectConfig,
+                                slotID: slot.id,
+                                // 配置以槽位为准（connectPane 已随槽位留存），tab 级字段仅兼容旧数据
+                                reconnectConfig: slot.reconnectConfig ?? item.reconnectConfig,
                                 focused: paneIdx == item.focusedPane,
                                 onFocus: { store.focusPane(session) },
                                 onOpenQuickCommands: { showQuickCommands = true },
@@ -532,6 +551,20 @@ struct MainWindowView: View {
                             .onTapGesture {
                                 store.focusSlot(tabID: item.id, slotID: slot.id)
                             }
+                        }
+                    }
+                    // 重连覆盖层：挂在窗格容器层（键 = 槽位 id），不能放进被 .id(session.id) 重建的子树
+                    .overlay {
+                        if let phase = store.reconnectStates[slot.id] {
+                            ReconnectOverlay(
+                                phase: phase,
+                                onRetry: { store.retryReconnectNow(slotID: slot.id) },
+                                onCancel: {
+                                    store.cancelReconnect(slotID: slot.id)
+                                    if let session = slot.session { store.endPaneSession(session) }
+                                }
+                            )
+                            .padding(24)
                         }
                     }
                     .padding(LayoutMetrics.terminalPadding)

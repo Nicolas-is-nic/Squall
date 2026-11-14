@@ -246,7 +246,7 @@ struct TransferFloatView: View {
     }
 
     private func stateColor(_ item: TransferItem) -> Color {
-        item.state == .failed ? p.alert : p.fog
+        item.state == .failed || item.pauseStalled ? p.alert : p.fog
     }
 
     private func stateText(_ item: TransferItem) -> String {
@@ -256,7 +256,11 @@ struct TransferFloatView: View {
         case .running:
             return L10n.t("sftp.state.running")
         case .paused:
-            return L10n.t("sftp.state.paused")
+            if item.pauseStalled {
+                return L10n.t("sftp.state.pauseStalled")
+            }
+            // 取消回执未回时旧任务仍在收尾，此刻不能续传（防两任务写同一文件）
+            return item.taskId != nil ? L10n.t("sftp.state.pausing") : L10n.t("sftp.state.paused")
         case .done:
             return L10n.t("sftp.state.done")
         case .failed:

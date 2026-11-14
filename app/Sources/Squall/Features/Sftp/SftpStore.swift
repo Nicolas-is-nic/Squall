@@ -22,6 +22,19 @@ final class SftpStore: ObservableObject {
     /// 传输队列（窗口级共享）
     let transfers: TransferQueue
 
+    /// 外部编辑器（该会话的暂存与变更监听）
+    let editor = ExternalEditStore()
+    /// 回传冲突（编辑期间远端被改）：等 UI 三选
+    @Published var editConflict: EditConflict?
+
+    enum EditDecision { case overwrite, discard, saveAsCopy }
+
+    struct EditConflict: Identifiable {
+        let id = UUID()
+        let item: ExternalEditStore.Item
+        var continuation: CheckedContinuation<EditDecision, Never>?
+    }
+
     init(session: TerminalSession, transfers: TransferQueue) {
         self.session = session
         self.transfers = transfers
@@ -42,8 +55,12 @@ final class SftpStore: ObservableObject {
                 break
             }
         }
-        // 会话结束：清掉该会话的队列条目，避免剩余任务逐条失败刷 toast
+        // 会话结束：清掉该会话的队列条目与外部编辑暂存
         transfers.dropSession(session.id)
+        // 冲突对话框还挂着：必须先恢复续体，否则 Task 永久悬挂
+        resolveEditConflict(.discard)
+        editor.discardAll()
+        ExternalEditStore.wipeSession(session.id)
     }
 
     private func handleDone(_ event: ScEvent) {
@@ -174,6 +191,11 @@ final class SftpStore: ObservableObject {
         }
     }
 
+    /// 回传后静默刷新：失败不覆盖当前错误提示（回传本身已有 toast）
+    func reloadSilently() async {
+        await reload()
+    }
+
     func reload() async {
         errorText = nil
         loading = true
@@ -213,10 +235,19 @@ final class SftpStore: ObservableObject {
     }
 
     /// 远端 stat（冲突检查用；不存在返回 nil）
-    func stat(path: String) async -> (size: UInt64, isDir: Bool)? {
+    struct RemoteStat {
+        let size: UInt64
+        let isDir: Bool
+        /// 远端 mtime（秒）：外部编辑器回传前判「编辑期间远端是否被改」用
+        let mtime: Int64
+    }
+
+    func stat(path: String) async -> RemoteStat? {
         do {
             let out = try await call(["op": "stat", "path": path])
-            return ((out["size"] as? NSNumber)?.uint64Value ?? 0, out["is_dir"] as? Bool ?? false)
+            return RemoteStat(size: (out["size"] as? NSNumber)?.uint64Value ?? 0,
+                              isDir: out["is_dir"] as? Bool ?? false,
+                              mtime: (out["mtime"] as? NSNumber)?.int64Value ?? 0)
         } catch {
             return nil
         }
@@ -257,6 +288,100 @@ final class SftpStore: ObservableObject {
         if stem.hasSuffix("-1") { stem = String(stem.dropLast(2)) }
         return ext.isEmpty ? "\(stem)-\(n)" : "\(stem)-\(n).\(ext)"
     }
+    // MARK: - 外部编辑器（暂存下载 → 打开 → 回传）
+
+    /// 远端文件用外部编辑器打开：暂存下载走队列（有进度/可取消），下载完成回调里打开
+    func editRemote(entry: FileEntry) async {
+        let remotePath = entry.fullPath(under: path)
+        guard entry.size <= ExternalEditStore.maxBytes else {
+            ToastManager.shared.show(.error, L10n.t("sftp.edit.tooLarge", FileFormat.size(entry.size)))
+            return
+        }
+        // 已有暂存：直接打开，不再重复下载（未回传的修改仍在）
+        if let existing = editor.items.first(where: { $0.remotePath == remotePath }) {
+            editor.openStaged(existing)
+            return
+        }
+        let staged = ExternalEditStore.stagedURL(sessionId: session.id, remotePath: remotePath)
+        // 基线取「打开前那一刻」的远端状态：列表可能是几分钟前的，
+        // 用列表值会让「列表→下载」之间被改过的文件在回传时必然误报冲突
+        let baseline = await stat(path: remotePath)
+        let baseSize = baseline?.size ?? entry.size
+        let baseMtime = baseline?.mtime ?? entry.mtime
+        await transfers.enqueue(.download, localPath: staged.path, remotePath: remotePath,
+                                total: baseSize, offset: 0, session: session) { [weak self] ok in
+            guard ok, let self else { return }
+            self.editor.register(remotePath: remotePath, staged: staged,
+                                 size: baseSize, mtime: baseMtime)
+            if let item = self.editor.items.first(where: { $0.id == staged.path }) {
+                self.editor.openStaged(item)
+            }
+        }
+    }
+
+    /// 回传中的暂存 id：连点/「全部回传」并发时避免同一文件起两条上传
+    private var uploadingEdits: Set<String> = []
+
+    /// 回传：先 stat 比对基线，远端被动过则交给用户三选（覆盖/放弃/另存）
+    func uploadEdited(_ item: ExternalEditStore.Item) async {
+        guard !uploadingEdits.contains(item.id) else { return }
+        uploadingEdits.insert(item.id)
+        defer { uploadingEdits.remove(item.id) }
+        editor.refreshDirty()
+        guard let current = editor.item(forID: item.id) else { return }
+        guard let remote = await stat(path: current.remotePath) else {
+            ToastManager.shared.show(.error, L10n.t("sftp.edit.remoteMissing"))
+            return
+        }
+        if remote.size != current.baselineSize || remote.mtime != current.baselineMtime {
+            let decision = await withCheckedContinuation { cont in
+                editConflict = EditConflict(item: current, continuation: cont)
+            }
+            switch decision {
+            case .discard:
+                editor.discard(current)
+                return
+            case .overwrite:
+                break
+            case .saveAsCopy:
+                await uploadEditedAsCopy(current)
+                return
+            }
+        }
+        await uploadStaged(current, remotePath: current.remotePath)
+    }
+
+    /// UI 提交冲突决策
+    func resolveEditConflict(_ decision: EditDecision) {
+        guard var req = editConflict else { return }
+        editConflict = nil
+        req.continuation?.resume(returning: decision)
+        req.continuation = nil
+    }
+
+    /// 另存为远端副本：`<原名>-edited[.ext]`，被占则递增
+    private func uploadEditedAsCopy(_ item: ExternalEditStore.Item) async {
+        let dir = (item.remotePath as NSString).deletingLastPathComponent
+        let ns = item.remotePath as NSString
+        let stem = ns.deletingPathExtension
+        let ext = ns.pathExtension
+        let preferred = ext.isEmpty ? "\(ns.lastPathComponent)-edited"
+            : "\(stem.components(separatedBy: "/").last ?? stem)-edited.\(ext)"
+        let unique = await uniqueRemoteName(preferred: preferred, dir: dir)
+        await uploadStaged(item, remotePath: SftpPath.join(dir, unique))
+    }
+
+    private func uploadStaged(_ item: ExternalEditStore.Item, remotePath: String) async {
+        let size = LocalFileStore.size(item.id)
+        await transfers.enqueue(.upload, localPath: item.id, remotePath: remotePath,
+                                total: size, offset: 0, session: session) { [weak self] ok in
+            guard ok, let self else { return }
+            self.editor.finish(item)
+            ToastManager.shared.show(.success, L10n.t("sftp.edit.uploaded", item.displayName))
+            Task { await self.reloadSilently() }
+        }
+    }
+
     // MARK: - 传输派发
 
     /// 拖拽路径版：按本地绝对路径上传

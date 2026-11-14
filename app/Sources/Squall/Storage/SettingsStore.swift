@@ -99,7 +99,8 @@ final class SettingsStore: ObservableObject {
         execMac = defaults.string(forKey: "execMac") ?? "/bin/zsh"
         sshReadyTimeout = defaults.object(forKey: "sshReadyTimeout") as? Double ?? 50000
         keepaliveInterval = defaults.object(forKey: "keepaliveInterval") as? Double ?? 10000
-        keepaliveCountMax = defaults.object(forKey: "keepaliveCountMax") as? Int ?? 10
+        // 10s × 3 ≈ 30s 判定断开。旧默认 10（≈100s）在 Wi-Fi 掉线时窗口过长
+        keepaliveCountMax = defaults.object(forKey: "keepaliveCountMax") as? Int ?? 3
         language = defaults.string(forKey: "uiLanguage") ?? "system"
         sftpShowHidden = defaults.object(forKey: "sftpShowHidden") as? Bool ?? true
         dragDropBehavior = defaults.string(forKey: "dragDropBehavior") ?? "ask"
@@ -113,13 +114,15 @@ final class SettingsStore: ObservableObject {
         dblClickTransfer = defaults.object(forKey: "sftpDblClickTransfer") as? Bool ?? false
     }
 
-    /// 把连接参数应用到会话配置（超时与 keepalive）
+    /// 把连接参数应用到会话配置（超时、keepalive、终端类型）
     func apply(to config: inout SessionConfigSwift) {
         config.sshReadyTimeout = UInt64(sshReadyTimeout)
         config.keepaliveIntervalMs = UInt64(keepaliveInterval)
         config.keepaliveCountMax = UInt32(keepaliveCountMax)
         if config.kind == "ssh", var ssh = config.ssh {
             ssh.knownHostsPath = nil
+            // 终端类型：request_pty 的 TERM（已连接会话无法热改，UI 已注明「新会话生效」）
+            ssh.term = terminalType
             config.ssh = ssh
         }
     }

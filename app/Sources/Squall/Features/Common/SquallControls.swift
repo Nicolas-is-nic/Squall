@@ -167,16 +167,22 @@ struct CollapseSection<Content: View>: View {
 
     @State private var expanded = false
     @State private var headerHover = false
+    /// 内容淡入用的透明度（高度不参与动画，见下面展开分支的注释）
+    @State private var contentOpacity: Double = 1
 
     var body: some View {
         VStack(spacing: 0) {
-            Button(action: { withAnimation(p.menuAnimation) { expanded.toggle() } }) {
+            // 高度变化不进动画：折叠区在 ScrollView 里，全部收起时内容高度小于可视区，
+            // ScrollView 没有可滚动余量就不会重新测量——最后一个区块会停在 0 高
+            // （表现为「点了没反应，先展开别的区块才出现」）。这里改成立刻布局 + 内容淡入
+            Button(action: { expanded.toggle() }) {
                 HStack(spacing: 6) {
                     // ▸ 展开 90° 旋转（0.15s）
                     Text("▸")
                         .font(.system(size: 10))
                         .foregroundStyle(p.fog)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .animation(p.menuAnimation, value: expanded)
                     Text(title)
                         .font(.system(size: 12.5))
                         .foregroundStyle(headerHover ? p.amber : p.snow)
@@ -196,6 +202,14 @@ struct CollapseSection<Content: View>: View {
                 .padding(.leading, 12)
                 .padding(.trailing, 12)
                 .padding(.bottom, 12)
+                // 先量出真实高度（不参与动画），再单独做透明度淡入
+                .fixedSize(horizontal: false, vertical: true)
+                .opacity(contentOpacity)
+                .onAppear {
+                    contentOpacity = 0
+                    withAnimation(.easeOut(duration: 0.12)) { contentOpacity = 1 }
+                }
+                .onDisappear { contentOpacity = 1 }
             }
         }
         .background(

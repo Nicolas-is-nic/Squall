@@ -20,6 +20,15 @@ use crate::session::Session;
 pub(crate) const SAMPLE_CMD: &str = "cat /proc/stat /proc/meminfo";
 /// 连续失败熔断阈值
 const MAX_FAIL_STREAK: u32 = 5;
+/// 磁盘采样命令：POSIX 口径（不依赖 GNU 的 -T；不用 `||` 兜底——GNU df 在个别挂载点
+/// stat 失败时仍会输出完整表却返回非零，兜底命令会把第二张表混进同一份 stdout）
+pub(crate) const DISK_CMD: &str = "df -Pk";
+/// 磁盘采样间隔（秒）：水位变化慢，独立低频，不给远端添额外负担
+const DISK_INTERVAL_SECS: u64 = 60;
+/// 磁盘链路独立熔断阈值（不连坐 CPU/内存）
+const DISK_MAX_FAIL_STREAK: u32 = 3;
+/// 单轮最多上报的挂载点
+const DISK_MAX_ENTRIES: usize = 8;
 
 /// exec 结果（stdout + exit code）
 pub(crate) type ExecOutput = (String, i32);
@@ -124,6 +133,97 @@ pub(crate) fn parse_proc(text: &str) -> Option<RawSample> {
     Some(RawSample { cpu, mem_total_kb, mem_avail_kb })
 }
 
+/// 单个挂载点用量（KB 口径，与 df -Pk 一致）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiskEntry {
+    pub mount: String,
+    pub fs: String,
+    pub total_kb: u64,
+    pub avail_kb: u64,
+}
+
+/// 解析 `df -Pk` 输出。设备名与挂载点都可能含空格（macOS `map auto_home`、容器长设备名），
+/// 因此不按固定下标切：先定位唯一以 `%` 结尾的 Capacity 列，再从右往左取三列数字。
+/// 返回（真实块设备优先 + 总量降序，截断到上限；被截断数量）
+pub(crate) fn parse_df(text: &str) -> (Vec<DiskEntry>, usize) {
+    let mut out: Vec<DiskEntry> = Vec::new();
+    for line in text.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        // 表头（多表混入时会出现多次）直接跳过
+        if tokens.is_empty() || tokens[0] == "Filesystem" {
+            continue;
+        }
+        let pct_positions: Vec<usize> = tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.ends_with('%') && t[..t.len() - 1].bytes().all(|b| b.is_ascii_digit()))
+            .map(|(i, _)| i)
+            .collect();
+        // 一个都没有（非 df 行）或多个（畸形行）都丢弃
+        if pct_positions.len() != 1 {
+            continue;
+        }
+        let c = pct_positions[0];
+        if c < 4 || c + 1 >= tokens.len() {
+            continue;
+        }
+        let (Ok(total), Ok(_used), Ok(avail)) = (
+            tokens[c - 3].parse::<u64>(),
+            tokens[c - 2].parse::<u64>(),
+            tokens[c - 1].parse::<u64>(),
+        ) else {
+            continue;
+        };
+        let fs = tokens[..c - 3].join(" ");
+        let mount = tokens[c + 1..].join(" ");
+        // 零容量（macOS devfs / map auto_home）没有展示价值，且会挤占 8 条名额
+        if fs.is_empty() || mount.is_empty() || total == 0 {
+            continue;
+        }
+        if out
+            .iter()
+            .any(|e| e.fs == fs && e.mount == mount && e.total_kb == total && e.avail_kb == avail)
+        {
+            continue;
+        }
+        out.push(DiskEntry { mount, fs, total_kb: total, avail_kb: avail });
+    }
+    out.sort_by(|a, b| {
+        is_real_fs(&b.fs)
+            .cmp(&is_real_fs(&a.fs))
+            .then(b.total_kb.cmp(&a.total_kb))
+    });
+    let omitted = out.len().saturating_sub(DISK_MAX_ENTRIES);
+    out.truncate(DISK_MAX_ENTRIES);
+    (out, omitted)
+}
+
+/// 真实块设备判定（用于排序优先；虚拟挂载照常展示，只是排在后面）
+fn is_real_fs(fs: &str) -> bool {
+    fs.starts_with("/dev/") || fs.starts_with("//") || (fs.contains(':') && !fs.starts_with('/'))
+}
+
+/// 磁盘事件 payload
+fn build_disks_payload(entries: &[DiskEntry], omitted: usize) -> serde_json::Value {
+    let disks: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|d| {
+            json!({
+                "mount": d.mount,
+                "fs": d.fs,
+                "total_kb": d.total_kb,
+                "avail_kb": d.avail_kb,
+            })
+        })
+        .collect();
+    json!({ "disks": disks, "omitted": omitted, "err": serde_json::Value::Null })
+}
+
+/// 采样循环是否仍有效（running 且代际匹配）
+fn alive(state: &TelemetryState, gen_id: u64) -> bool {
+    state.running.load(Ordering::SeqCst) && state.gen_id_counter.load(Ordering::SeqCst) == gen_id
+}
+
 /// 会话级采样状态（挂在 Session；close 时置停）
 pub(crate) struct TelemetryState {
     pub running: AtomicBool,
@@ -185,6 +285,22 @@ pub fn start(session: &Arc<Session>, interval_secs: u32) -> Result<(), ScError> 
     let inner = crate::ssh::runtime().spawn(async move {
         run_loop(session_inner, state_inner, gen_id, interval).await;
     });
+    // 磁盘采样：独立链路、独立节奏、独立熔断。df 在不可达挂载点上会阻塞到 3s 超时，
+    // 拼进主命令会让 CPU/内存一起降级，所以必须与上一条循环完全隔离
+    let disk_session = session.clone();
+    let disk_state = state.clone();
+    let disk_inner = crate::ssh::runtime().spawn(async move {
+        run_disk_loop(disk_session, disk_state, gen_id).await;
+    });
+    let disk_watch_session = session.clone();
+    crate::ssh::runtime().spawn(async move {
+        if let Err(err) = disk_inner.await
+            && err.is_panic()
+        {
+            // 只让磁盘链路消失：running 是两条循环共用的，置 false 会连坐 CPU/内存静默停采
+            disk_watch_session.emit_event("telemetry_disks", &json!({ "err": "panic" }));
+        }
+    });
     let session_watch = session.clone();
     let state_watch = state.clone();
     // 外层守护：捕获内层 panic（FFI panic_guard 覆盖不到 spawn 任务）；
@@ -212,10 +328,6 @@ pub fn stop(session: &Session) {
 /// 采样主循环：失败分类见模块注释；running/代际双检（stop 或新 start 后旧循环退出，
 /// 在途轮结果丢弃不 emit）
 async fn run_loop(session: Arc<Session>, state: Arc<TelemetryState>, gen_id: u64, interval: Duration) {
-    /// 本循环是否仍有效（running 且代际匹配）
-    fn alive(state: &TelemetryState, gen_id: u64) -> bool {
-        state.running.load(Ordering::SeqCst) && state.gen_id_counter.load(Ordering::SeqCst) == gen_id
-    }
     let mut fail_streak: u32 = 0;
     // 首拍标志：首轮后短睡 1s 补一拍，立刻建立 CPU 基准（CPU% 需两拍差值；
     // 曾要等满一个间隔才出 CPU，主观「15 秒才出来」）
@@ -274,6 +386,50 @@ async fn run_loop(session: Arc<Session>, state: Arc<TelemetryState>, gen_id: u64
     }
 }
 
+
+/// 磁盘采样循环：独立节奏（60s）与独立熔断，任何失败都不影响 CPU/内存链路。
+/// df 在不可达的 NFS/FUSE 挂载点上会阻塞，单轮由传输层 3s 超时兜住，
+/// 连续 3 轮失败只发一次 err 并退出本循环（不触碰 state.running）
+async fn run_disk_loop(session: Arc<Session>, state: Arc<TelemetryState>, gen_id: u64) {
+    let mut fail_streak: u32 = 0;
+    loop {
+        if !alive(&state, gen_id) {
+            return;
+        }
+        match state.transport.exec(DISK_CMD).await {
+            Ok((text, _code)) => {
+                if !alive(&state, gen_id) {
+                    return;
+                }
+                let (entries, omitted) = parse_df(&text);
+                if entries.is_empty() {
+                    session.emit_event("telemetry_disks", &json!({ "err": "unsupported" }));
+                    return;
+                }
+                session.emit_event("telemetry_disks", &build_disks_payload(&entries, omitted));
+                fail_streak = 0;
+            }
+            Err(TransportFailure::Channel) => {
+                if session.is_closed() {
+                    return;
+                }
+                fail_streak += 1;
+                if fail_streak >= DISK_MAX_FAIL_STREAK {
+                    session.emit_event("telemetry_disks", &json!({ "err": "timeout" }));
+                    return;
+                }
+            }
+            Err(TransportFailure::Timeout) => {
+                fail_streak += 1;
+                if fail_streak >= DISK_MAX_FAIL_STREAK {
+                    session.emit_event("telemetry_disks", &json!({ "err": "timeout" }));
+                    return;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(DISK_INTERVAL_SECS)).await;
+    }
+}
 /// 组装 payload：CPU% 与基准差值（基准缺失只发内存）；mem KB → MB
 fn build_payload(state: &TelemetryState, sample: &RawSample) -> serde_json::Value {
     let mut payload = json!({
@@ -509,6 +665,72 @@ mod tests {
         let evs = events_of(&session);
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0]["payload"]["err"], json!("panic"));
+    }
+
+    #[test]
+    fn 测试_解析df标准行与设备名空格() {
+        // 标准 6 列 + macOS automount 的「设备名含空格」行
+        // 第三行是 macOS automount（设备名含空格、容量为 0）：解析成功但零容量不占名额
+        let text = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+/dev/sda1 41106432 27246592 13859840 67% /\n\
+map auto_home 0 0 0 100% /System/Volumes/Data/home\n";
+        let (entries, omitted) = parse_df(text);
+        assert_eq!(omitted, 0);
+        assert_eq!(entries.len(), 1);
+        // 真实块设备优先
+        assert_eq!(entries[0].mount, "/");
+        assert_eq!(entries[0].fs, "/dev/sda1");
+        assert_eq!(entries[0].total_kb, 41106432);
+        assert_eq!(entries[0].avail_kb, 13859840);
+    }
+
+    #[test]
+    fn 测试_解析df设备名含空格且容量非零() {
+        let text = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+map auto_home 1024 0 1024 0% /System/Volumes/Data/home\n";
+        let (entries, _) = parse_df(text);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].fs, "map auto_home");
+        assert_eq!(entries[0].mount, "/System/Volumes/Data/home");
+    }
+
+    #[test]
+    fn 测试_解析df挂载点含空格与多表混入() {
+        let text = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+/dev/sdb1 1048576 1024 1047552 1% /mnt/my disk\n\
+Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+tmpfs 200704 1024 199680 1% /run\n\
+bad line without percent\n";
+        let (entries, _) = parse_df(text);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].mount, "/mnt/my disk");
+        assert_eq!(entries[1].mount, "/run");
+    }
+
+    #[test]
+    fn 测试_解析df截断与排序() {
+        let mut text = String::from("Filesystem 1024-blocks Used Available Capacity Mounted on\n");
+        // 12 条虚拟挂载 + 1 条真实块设备：真实优先且总量降序，最多 8 条
+        for i in 0..12 {
+            text.push_str(&format!("tmpfs {} 0 {} 0% /run/{i}\n", 1000 + i, 1000 + i));
+        }
+        text.push_str("/dev/big 9999999 1 9999998 1% /data\n");
+        let (entries, omitted) = parse_df(&text);
+        assert_eq!(entries.len(), 8);
+        assert_eq!(omitted, 5);
+        assert_eq!(entries[0].mount, "/data");
+        assert_eq!(entries[1].mount, "/run/11");
+        assert_eq!(entries[7].mount, "/run/5");
+    }
+
+    #[test]
+    fn 测试_解析df空输出与畸形行() {
+        assert!(parse_df("").0.is_empty());
+        assert!(parse_df("Filesystem 1024-blocks Used Available Capacity Mounted on\n").0.is_empty());
+        // 列数不足
+        assert!(parse_df("tmpfs 1 2 3% /x\n").0.is_empty());
+        // 数字列非数字
+        assert!(parse_df("tmpfs abc 0 0 0% /x\n").0.is_empty());
     }
 
     #[test]

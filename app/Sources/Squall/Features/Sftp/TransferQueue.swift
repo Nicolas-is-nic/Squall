@@ -32,6 +32,11 @@ struct TransferItem: Identifiable {
     /// 任务号尚在受理中（窗口期内的暂停/继续要等它落定，避免双任务同写）
     var creating = false
 
+    /// 暂停回执迟迟不回（取消被网络阻塞拖住）时为 true，仅供 UI 提示，不影响状态机
+    var pauseStalled = false
+    /// 完成回调（外部编辑器「下载后打开」等一次性挂载点；成功 true，失败/取消 false）
+    var onFinish: ((Bool) -> Void)?
+
     var sessionId: UUID { session.id }
 
     /// 显示名（取路径尾段）
@@ -113,13 +118,15 @@ final class TransferQueue: ObservableObject {
 
     /// 入队并驱动执行
     func enqueue(_ kind: TransferItem.Kind, localPath: String, remotePath: String,
-                 total: UInt64, offset: UInt64, session: TerminalSession) async {
-        let item = TransferItem(
+                 total: UInt64, offset: UInt64, session: TerminalSession,
+                 onFinish: ((Bool) -> Void)? = nil) async {
+        var item = TransferItem(
             session: session, taskId: nil, kind: kind, localPath: localPath, remotePath: remotePath,
             total: total > 0 ? max(total, offset) : 0, offset: offset,
             transferred: offset,
             state: .queued
         )
+        item.onFinish = onFinish
         items.append(item)
         await pump()
     }
@@ -202,13 +209,17 @@ final class TransferQueue: ObservableObject {
         var item = items[idx]
         item.taskId = nil
         item.speed = 0
+        // 完成回调先取出再置空：回调里可能重新入队（外部编辑器回传）
+        let onFinish = item.onFinish
+        item.onFinish = nil
         if ok {
             item.state = .done
             item.transferred = item.total
             item.finishedAt = Date()
             appendHistory(item, ok: true, message: "")
         } else if code == 4004, item.state == .paused {
-            // 暂停触发的取消：保留偏移与暂停态，等用户继续
+            // 暂停触发的取消：保留偏移与暂停态，等用户继续（回执已到，「暂停中」提示撤掉）
+            item.pauseStalled = false
         } else if code == 4004 {
             item.state = .cancelled
         } else {
@@ -226,6 +237,10 @@ final class TransferQueue: ObservableObject {
             items[idx] = item
             if item.finishedAt != nil { scheduleSweep() }
         }
+        // 暂停触发的取消（4004 + paused）不算完成，回调留给用户「继续」之后的真正结束
+        if !(code == 4004 && item.state == .paused) {
+            onFinish?(ok)
+        }
         Task { await pump() }
     }
 
@@ -238,9 +253,42 @@ final class TransferQueue: ObservableObject {
         items[idx].state = .paused
         items[idx].offset = items[idx].transferred
         items[idx].speed = 0
+        items[idx].pauseStalled = false
         if let tid = items[idx].taskId {
             let session = items[idx].session
             _ = try? await Task.detached { session.sftpCancelBridge(taskId: tid) }.value
+            scheduleStallWatch(item.id, pausedTaskId: tid)
+        }
+        // 放行兜底：回执（finish 内的 pump）与 1s 定时器谁先到谁拉起队首。
+        // 取消回执受 chunk 边界与 60s 请求超时约束，链路抖动时可能很慢，队列不能一直等
+        scheduleReleasePump()
+    }
+
+    /// 1s 后无条件尝试放行队首（pump 幂等：有 running 项时空转）
+    private func scheduleReleasePump() {
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            await self?.pump()
+        }
+    }
+
+    /// 回执等待监视：30s 仍未确认则标记「停止中（网络阻塞）」。
+    /// 刻意不清 taskId —— 上传续传按内存 offset 追加写，提前放开会让远端重复字节（方案 4.3）
+    private func scheduleStallWatch(_ id: UUID, pausedTaskId: Int64) {
+        Task { [weak self] in
+            for _ in 0..<30 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self else { return }
+                guard let idx = self.items.firstIndex(where: { $0.id == id }) else { return }
+                // 回执已到（taskId 被清）或已续传出新任务：都不再算「卡住」
+                if self.items[idx].taskId != pausedTaskId || self.items[idx].state != .paused {
+                    return
+                }
+            }
+            guard let self, let idx = self.items.firstIndex(where: { $0.id == id }) else { return }
+            if self.items[idx].taskId == pausedTaskId, self.items[idx].state == .paused {
+                self.items[idx].pauseStalled = true
+            }
         }
     }
 
@@ -258,6 +306,7 @@ final class TransferQueue: ObservableObject {
                 items[idx].transferred = items[idx].offset
             }
         }
+        items[idx].pauseStalled = false
         items[idx].state = .queued
         await pump()
     }
@@ -267,7 +316,9 @@ final class TransferQueue: ObservableObject {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
         let taskId = items[idx].taskId
         let session = items[idx].session
+        let onFinish = items[idx].onFinish
         items.remove(at: idx)
+        onFinish?(false)
         if let taskId {
             _ = try? await Task.detached { session.sftpCancelBridge(taskId: taskId) }.value
         }
@@ -276,12 +327,15 @@ final class TransferQueue: ObservableObject {
 
     /// 取消全部排队项（进行中/已暂停不动）
     func cancelQueued() {
+        // 回调失败：外部编辑器的等待方不能在静默移除后永久悬挂
+        items.filter { $0.state == .queued }.forEach { $0.onFinish?(false) }
         items.removeAll { $0.state == .queued }
         Task { await pump() }
     }
 
     /// 会话结束：清掉该会话的全部条目（含停留态），让其他会话的队列继续
     func dropSession(_ sessionId: UUID) {
+        items.filter { $0.sessionId == sessionId }.forEach { $0.onFinish?(false) }
         items.removeAll { $0.sessionId == sessionId }
         Task { await pump() }
     }
