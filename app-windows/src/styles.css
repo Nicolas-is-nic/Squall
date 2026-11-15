@@ -1112,6 +1112,15 @@ button.danger {
   color: var(--amber);
 }
 
+
+/* 状态明细行（断开原因/重连进度）：TARGET 区块尾部，单行省略 */
+.rail-detail {
+  overflow: hidden;
+  color: var(--fog);
+  font-size: 10px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .rail-empty,
 .rail-footer {
   color: var(--faint);
@@ -2144,8 +2153,10 @@ mark {
   font-size: 11px;
 }
 
+/* 按钮行允许换行：窄视口（高 DPI 缩放）下四按钮不溢出弹窗（VM 验收遗留 b 的成因） */
 .dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
 }

@@ -7,7 +7,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
-import type { AuthPrompt, Connection, Envelope, HostKeyPrompt } from "./types";
+import type { AuthPrompt, Connection, Envelope, HostKeyPrompt, PanePhase } from "./types";
 import { clearEditSession, removeSessionStaging } from "./ExternalEdit";
 import "@xterm/xterm/css/xterm.css";
 
@@ -94,7 +94,8 @@ type Props = {
   autoReconnect: boolean;
   onToast: (kind: "ok" | "err" | "info", text: string) => void;
   onOpenQuickCommands: (broadcast: boolean) => void;
-  onStatus: (tabId: string, status: string) => void;
+  /// 连接相位上报（行为判定走枚举，显示文案走 detail）
+  onPhase: (tabId: string, phase: PanePhase, detail?: string) => void;
   onSession: (tabId: string, sessionId: number | null) => void;
   /// 放弃窗格：重连失败/取消/正常退出时把窗格退回引导页
   onAbandon: (tabId: string) => void;
@@ -116,7 +117,7 @@ export default function TerminalPane({
   localShell,
   clientKey,
   autoReconnect,
-  onStatus,
+  onPhase,
   onSession,
   onToast,
   onOpenQuickCommands,
@@ -130,7 +131,7 @@ export default function TerminalPane({
   const lastSessionRef = useRef<number | null>(null);
   const dataDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const activeRef = useRef(active);
-  const onStatusRef = useRef(onStatus);
+  const onPhaseRef = useRef(onPhase);
   const connectionRef = useRef(connection);
   const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyPrompt | null>(null);
   const [authPrompt, setAuthPrompt] = useState<AuthPrompt | null>(null);
@@ -145,7 +146,7 @@ export default function TerminalPane({
   tRef.current = t;
 
   activeRef.current = active;
-  onStatusRef.current = onStatus;
+  onPhaseRef.current = onPhase;
   const themeRef = useRef(theme);
   themeRef.current = theme;
 
@@ -173,15 +174,23 @@ export default function TerminalPane({
   };
 
   /// 重连内部状态（state 只负责渲染，判定一律读 ref）
-  const phaseRef = useRef<ReconnectPhase | null>(null);
+  const reconPhaseRef = useRef<ReconnectPhase | null>(null);
   const attemptsRef = useRef(0);
   const timerRef = useRef<number | null>(null);
   const disposedRef = useRef(false);
   const retryNowRef = useRef<() => void>(() => {});
   const cancelRef = useRef<() => void>(() => {});
 
-  function report(status: string) {
-    onStatusRef.current(tabId, status);
+  /// 当前连接相位镜像：瞬态失败（写入失败/应答失败）只换 detail、相位不回退
+  const phaseRef = useRef<PanePhase>("connecting");
+
+  function reportPhase(phase: PanePhase, detail?: string) {
+    phaseRef.current = phase;
+    onPhaseRef.current(tabId, phase, detail);
+  }
+
+  function reportDetail(detail: string) {
+    onPhaseRef.current(tabId, phaseRef.current, detail);
   }
 
   useEffect(() => {
@@ -240,16 +249,16 @@ export default function TerminalPane({
     const connection = connectionRef.current;
     const label =
       connection.kind === "local"
-        ? "本地终端"
+        ? tRef.current("pane.localTerminal")
         : `${connection.username}@${connection.host}:${connection.port}`;
-    term.writeln(`Squall 疾风终端 / ${label}`);
+    term.writeln(tRef.current("pane.terminalBanner", label));
     term.writeln("");
 
     const dataDisposable = term.onData((data) => {
       const id = sessionRef.current;
       if (id !== null) {
         void invoke("write_session", { sessionId: id, data }).catch((error) => {
-          report(`写入失败：${String(error)}`);
+          reportDetail(tRef.current("pane.writeFailed", String(error)));
         });
       }
     });
@@ -281,7 +290,7 @@ export default function TerminalPane({
     }
 
     function setPhase(next: ReconnectPhase | null) {
-      phaseRef.current = next;
+      reconPhaseRef.current = next;
       setReconnect(next);
     }
 
@@ -348,12 +357,13 @@ export default function TerminalPane({
         });
       }
 
-      report(
+      reportPhase(
+        "connecting",
         conn.kind === "local"
-          ? "正在启动本地终端..."
+          ? tRef.current("pane.startingLocal")
           : reconnectAttempt
-            ? `正在重连（第 ${reconnectAttempt}/${MAX_ATTEMPTS} 次）`
-            : "正在连接...",
+            ? tRef.current("pane.reconnecting", reconnectAttempt, MAX_ATTEMPTS)
+            : tRef.current("pane.connecting"),
       );
       void create
         .then((id) => {
@@ -366,8 +376,8 @@ export default function TerminalPane({
           onSession(tabId, id);
         })
         .catch((error) => {
-          term.writeln(`连接失败：${String(error)}`);
-          report(`连接失败：${String(error)}`);
+          term.writeln(tRef.current("pane.connectFailed", String(error)));
+          reportPhase("closed", tRef.current("pane.connectFailed", String(error)));
           onSession(tabId, null);
           if (reconnectAttempt !== undefined) {
             // 建连调用本身抛错（配置/句柄），认证类不再重试
@@ -425,13 +435,13 @@ export default function TerminalPane({
 
     /// 立即重试：connecting/authenticating 态忽略，避免并起第二条建连
     retryNowRef.current = () => {
-      const phase = phaseRef.current;
+      const phase = reconPhaseRef.current;
       if (!phase || phase.kind !== "waiting") return;
       clearTimers();
       attemptReconnect(phase.attempt);
     };
     cancelRef.current = () => {
-      if (!phaseRef.current) return;
+      if (!reconPhaseRef.current) return;
       abandon();
     };
 
@@ -450,11 +460,11 @@ export default function TerminalPane({
           }
           if (envelope.type === "session_opened") {
             setUnstable(false);
-            if (phaseRef.current) {
+            if (reconPhaseRef.current) {
               clearReconnect();
               onToastRef.current("ok", tRef.current("ssh.reconnect.ok"));
             }
-            report("已连接");
+            reportPhase("connected");
           } else if (envelope.type === "session_closed") {
             setHostKeyPrompt(null);
             setAuthPrompt(null);
@@ -463,7 +473,14 @@ export default function TerminalPane({
             const reason = String(payload.reason ?? envelope.reason ?? "");
             const code = Number(payload.code ?? envelope.code ?? 0);
             const message = String(payload.message ?? envelope.message ?? "");
-            report(`已断开${reason ? `（${reason}）` : ""}${message ? `：${message}` : ""}`);
+            reportPhase(
+              "closed",
+              message
+                ? tRef.current("pane.closedWith", reason, message)
+                : reason
+                  ? tRef.current("pane.closed", reason)
+                  : undefined,
+            );
             sessionRef.current = null;
             onSession(tabId, null);
             void invoke("close_session", { sessionId }).catch(() => {});
@@ -473,7 +490,7 @@ export default function TerminalPane({
             const retryable = ["error", "peer_closed", "buffer_overflow"].includes(reason);
             // normal 下 code 是远端退出码（exit 2001 不是认证失败）
             const authFailed = reason !== "normal" && code >= 2000 && code < 3000;
-            const inFlight = phaseRef.current !== null;
+            const inFlight = reconPhaseRef.current !== null;
             if (inFlight) {
               // 这次断开的是「重连尝试新建的会话」：推进下一次
               if (authFailed) {
@@ -508,16 +525,16 @@ export default function TerminalPane({
           } else if (envelope.type === "session_unstable") {
             setUnstable(payload.unstable === true);
           } else if (envelope.type === "host_key_prompt") {
-            if (phaseRef.current) {
-              setPhase({ kind: "authenticating", attempt: phaseRef.current.attempt });
+            if (reconPhaseRef.current) {
+              setPhase({ kind: "authenticating", attempt: reconPhaseRef.current.attempt });
             }
             setHostKeyPrompt({
               ...(payload as unknown as Omit<HostKeyPrompt, "session_id">),
               session_id: sessionId,
             });
           } else if (envelope.type === "auth_prompt") {
-            if (phaseRef.current) {
-              setPhase({ kind: "authenticating", attempt: phaseRef.current.attempt });
+            if (reconPhaseRef.current) {
+              setPhase({ kind: "authenticating", attempt: reconPhaseRef.current.attempt });
             }
             const prompt = payload as unknown as Omit<AuthPrompt, "session_id">;
             setAuthPrompt({ ...prompt, session_id: sessionId });
@@ -561,7 +578,7 @@ export default function TerminalPane({
           startSession();
         }
       })
-      .catch((error) => report(`事件订阅失败：${String(error)}`));
+      .catch((error) => reportDetail(tRef.current("pane.subscribeFailed", String(error))));
 
     return () => {
       disposed = true;
@@ -648,7 +665,7 @@ export default function TerminalPane({
       sessionId: prompt.session_id,
       accept,
       writeKnownHosts,
-    }).catch((error) => report(`host key 应答失败：${String(error)}`));
+    }).catch((error) => reportDetail(tRef.current("pane.hostKeyFailed", String(error))));
   }
 
   function respondAuth() {
@@ -658,7 +675,7 @@ export default function TerminalPane({
     void invoke("answer_auth_prompt", {
       sessionId: prompt.session_id,
       answers: authAnswers,
-    }).catch((error) => report(`认证应答失败：${String(error)}`));
+    }).catch((error) => reportDetail(tRef.current("pane.authSubmitFailed", String(error))));
   }
 
   /// 文件选择并发起 zmodem/trzsz 发送（远端需先运行 rz/trz）
@@ -812,13 +829,13 @@ export default function TerminalPane({
       {hostKeyPrompt && (
         <div className="modal-backdrop">
           <div className="modal">
-            <h2>主机密钥确认</h2>
+            <h2>{t("hostkey.title")}</h2>
             <p className="hint">
               {hostKeyPrompt.known_kind === "unknown"
-                ? "首次连接此主机"
+                ? t("hostkey.unknown")
                 : hostKeyPrompt.known_kind === "changed"
-                  ? "主机密钥与已知记录不一致"
-                  : "与其他记录冲突"}
+                  ? t("hostkey.changed")
+                  : t("hostkey.conflict")}
             </p>
             <pre className="fingerprint">
               {hostKeyPrompt.host}:{hostKeyPrompt.port}
@@ -828,10 +845,10 @@ export default function TerminalPane({
               {hostKeyPrompt.fingerprint}
             </pre>
             <div className="modal-actions">
-              <button onClick={() => respondHostKey(false, false)}>拒绝</button>
-              <button onClick={() => respondHostKey(true, false)}>仅本次接受</button>
+              <button onClick={() => respondHostKey(false, false)}>{t("hostkey.reject")}</button>
+              <button onClick={() => respondHostKey(true, false)}>{t("hostkey.acceptOnce")}</button>
               <button className="primary" onClick={() => respondHostKey(true, true)}>
-                接受并写入
+                {t("hostkey.acceptWrite")}
               </button>
             </div>
           </div>
@@ -841,7 +858,7 @@ export default function TerminalPane({
       {authPrompt && (
         <div className="modal-backdrop">
           <div className="modal">
-            <h2>{authPrompt.name || "身份验证"}</h2>
+            <h2>{authPrompt.name || t("auth.title")}</h2>
             {authPrompt.instruction && <p className="hint">{authPrompt.instruction}</p>}
             {authPrompt.prompts.map((item, index) => (
               <label key={index}>
@@ -859,9 +876,9 @@ export default function TerminalPane({
               </label>
             ))}
             <div className="modal-actions">
-              <button onClick={() => setAuthPrompt(null)}>取消</button>
+              <button onClick={() => setAuthPrompt(null)}>{t("common.cancel")}</button>
               <button className="primary" onClick={respondAuth}>
-                提交
+                {t("common.ok")}
               </button>
             </div>
           </div>

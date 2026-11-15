@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useT } from "./L10n";
 import { invoke } from "@tauri-apps/api/core";
 import type { TunnelConfig, TunnelRun } from "./types";
 
@@ -32,6 +33,8 @@ export default function TunnelPanel({ sessionId, configs, runs, onStart, onStop,
   }, [editing, onClose]);
 
 
+  const t = useT();
+
   async function commit(config: TunnelConfig) {
     const saved = await invoke<TunnelConfig[]>("save_tunnel", { config });
     onConfigs(saved);
@@ -42,7 +45,7 @@ export default function TunnelPanel({ sessionId, configs, runs, onStart, onStop,
     <div className="modal-backdrop" onClick={editing ? undefined : onClose}>
       <div className="modal tunnel-panel" onClick={(event) => event.stopPropagation()}>
         <div className="tunnel-head">
-          <h2>L/R/D 隧道</h2>
+          <h2>{t("tab.tunnel")}</h2>
           <span className="spacer" />
           <button
             className="primary"
@@ -59,15 +62,15 @@ export default function TunnelPanel({ sessionId, configs, runs, onStart, onStop,
               })
             }
           >
-            新建隧道
+            {t("tunnel.new")}
           </button>
-          <button className="tunnel-close" onClick={onClose} aria-label="关闭隧道面板">
+          <button className="tunnel-close" onClick={onClose} aria-label={t("tunnel.close")}>
             ×
           </button>
         </div>
 
         {configs.length === 0 ? (
-          <div className="sftp-hint tunnel-empty">暂无隧道配置，点击「新建隧道」创建</div>
+          <div className="sftp-hint tunnel-empty">{t("tunnel.empty")}</div>
         ) : (
           <div className="tunnel-list">
             {configs.map((config) => {
@@ -88,11 +91,11 @@ export default function TunnelPanel({ sessionId, configs, runs, onStart, onStop,
                     </span>
                   )}
                   <button onClick={() => (run ? onStop(run) : onStart(config))}>
-                    {run ? "停止" : "启动"}
+                    {run ? t("tunnel.stop") : t("tunnel.start")}
                   </button>
-                  <button onClick={() => setEditing(config)}>编辑</button>
+                  <button onClick={() => setEditing(config)}>{t("common.edit")}</button>
                   <button className="danger-text" onClick={() => onRemove(config)}>
-                    删除
+                    {t("common.delete")}
                   </button>
                 </div>
               );
@@ -128,6 +131,7 @@ function TunnelEditSheet({
   onCommit: (config: TunnelConfig) => void;
   onCancel: () => void;
 }) {
+  const t = useT();
   const [kind, setKind] = useState<TunnelConfig["kind"]>(config.kind);
   const [name, setName] = useState(config.name);
   const [bindHost, setBindHost] = useState(config.bind_host);
@@ -138,11 +142,11 @@ function TunnelEditSheet({
 
   function submit() {
     if (!bindHost.trim()) {
-      setError("绑定地址不能为空");
+      setError(t("tunnel.bindRequired"));
       return;
     }
     if (kind !== "D" && !destHost.trim()) {
-      setError("目标地址不能为空");
+      setError(t("tunnel.destRequired"));
       return;
     }
     onCommit({
@@ -167,46 +171,46 @@ function TunnelEditSheet({
           submit();
         }}
       >
-        <h2>隧道配置</h2>
+        <h2>{t("tunnel.configTitle")}</h2>
         <label>
-          类型
+          {t("tunnel.field.type")}
           <select value={kind} onChange={(event) => setKind(event.target.value as TunnelConfig["kind"])}>
-            <option value="L">L 本地转发</option>
-            <option value="R">R 远程转发</option>
-            <option value="D">D 动态 SOCKS</option>
+            <option value="L">{t("tunnel.kind.L")}</option>
+            <option value="R">{t("tunnel.kind.R")}</option>
+            <option value="D">{t("tunnel.kind.D")}</option>
           </select>
         </label>
         <label>
-          名称
-          <input value={name} onChange={(event) => setName(event.target.value)} placeholder="可选" />
+          {t("tunnel.field.name")}
+          <input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("tunnel.optional")} />
         </label>
         <div className="split">
           <label>
-            绑定地址
+            {t("tunnel.field.bindHost")}
             <input value={bindHost} onChange={(event) => setBindHost(event.target.value)} placeholder="127.0.0.1" />
           </label>
           <label>
-            绑定端口
+            {t("tunnel.field.bindPort")}
             <input
               value={bindPort}
               onChange={(event) => setBindPort(event.target.value)}
               inputMode="numeric"
-              placeholder="0 自动"
+              placeholder={t("tunnel.portAuto")}
             />
           </label>
         </div>
         <div className="split">
           <label>
-            目标地址
+            {t("tunnel.field.destHost")}
             <input
               value={destHost}
               onChange={(event) => setDestHost(event.target.value)}
-              placeholder={kind === "D" ? "动态模式无需" : "host"}
+              placeholder={kind === "D" ? t("tunnel.destDisabled") : "host"}
               disabled={kind === "D"}
             />
           </label>
           <label>
-            目标端口
+            {t("tunnel.field.destPort")}
             <input
               value={destPort}
               onChange={(event) => setDestPort(event.target.value)}
@@ -219,10 +223,10 @@ function TunnelEditSheet({
         {error && <div className="modal-error">{error}</div>}
         <div className="modal-actions">
           <button type="button" onClick={onCancel}>
-            取消
+            {t("common.cancel")}
           </button>
           <button type="submit" className="primary">
-            确定
+            {t("common.ok")}
           </button>
         </div>
       </form>

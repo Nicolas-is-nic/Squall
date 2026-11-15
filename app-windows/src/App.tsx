@@ -17,7 +17,7 @@ import { useTransferQueue } from "./useTransferQueue";
 import SplitLayout, { updateRatio } from "./SplitLayout";
 import { LanguageContext, makeT, resolveLanguage } from "./L10n";
 import { SplitCloseMarks, SplitPresetPicker, presetCount, presetNode } from "./SplitChrome";
-import type { AppSettings, Bookmark, Connection, SplitPresetKey, Tab, TunnelConfig, TunnelRun } from "./types";
+import type { AppSettings, Bookmark, Connection, PanePhase, SplitPresetKey, Tab, TunnelConfig, TunnelRun } from "./types";
 import "./styles.css";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -73,9 +73,9 @@ function hopCountOf(bookmarks: Bookmark[], id: string, seen: Set<string>): numbe
   );
 }
 
-function dotClass(status: string): string {
-  if (status === "已连接") return "connected";
-  if (status.startsWith("正在")) return "connecting";
+function dotClass(phase: PanePhase): string {
+  if (phase === "connected") return "connected";
+  if (phase === "connecting") return "connecting";
   return "";
 }
 
@@ -90,6 +90,9 @@ export default function App() {
   const [modalError, setModalError] = useState("");
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  // 语言与翻译函数提前声明：railTarget 等渲染派生值需要 t（语言切换热生效）
+  const lang = resolveLanguage(settings.language);
+  const t = useMemo(() => makeT(lang), [lang]);
   const [showManager, setShowManager] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [managerDraft, setManagerDraft] = useState<Bookmark>(emptyBookmark);
@@ -100,7 +103,7 @@ export default function App() {
   const [showExport, setShowExport] = useState(false);
   const [showImport, setShowImport] = useState(false);
   /// 窗口级传输队列：SFTP 各 tab 派发任务，浮窗跨 tab 常驻
-  const transfers = useTransferQueue();
+  const transfers = useTransferQueue(lang);
   /// 隧道：配置持久化在 tunnels.json，运行表按 (sessionId, tunnelId) 匹配事件
   const [tunnelConfigs, setTunnelConfigs] = useState<TunnelConfig[]>([]);
   const [tunnelRuns, setTunnelRuns] = useState<TunnelRun[]>([]);
@@ -236,10 +239,11 @@ export default function App() {
   const railTarget: RailTarget | null = activeConnection
     ? {
         username: activeConnection.kind === "ssh" ? activeConnection.username : "local",
-        host: activeConnection.kind === "ssh" ? activeConnection.host : "本地",
+        host: activeConnection.kind === "ssh" ? activeConnection.host : t("rail.local"),
         port: activeConnection.kind === "ssh" ? activeConnection.port : 0,
         isLocal: activeConnection.kind === "local",
-        status: activePane?.status ?? "",
+        phase: activePane?.phase ?? "closed",
+        detail: activePane?.detail,
         hopCount: activeTab?.hopCount ?? 0,
       }
     : null;
@@ -247,7 +251,7 @@ export default function App() {
     activeConnection?.kind === "ssh" &&
     activePane &&
     activePane.sessionId !== null &&
-    activePane.status === "已连接"
+    activePane.phase === "connected"
       ? { sessionId: activePane.sessionId, clientKey: activePane.clientKey }
       : null;
 
@@ -265,6 +269,10 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = settings.theme === "light" ? "light" : "dark";
   }, [settings.theme]);
+  // 窗口标题随界面语言（main.tsx 的系统语言占位在设置加载后被覆盖）
+  useEffect(() => {
+    document.title = t("app.title");
+  }, [t]);
 
 
   // 全局拦截 WebView2 默认右键菜单（返回/刷新/另存为/打印）：刷新会重载页面清空全部会话
@@ -341,13 +349,13 @@ export default function App() {
             id: crypto.randomUUID(),
             clientKey: crypto.randomUUID(),
             connection,
-            status: "正在连接...",
+            phase: "connecting" as PanePhase,
             sessionId: null,
           },
         ],
         split: { kind: "pane", index: 0 },
         focusedPane: 0,
-        status: "正在连接...",
+        phase: "connecting" as PanePhase,
         view: "terminal",
         sftpOpened: false,
         hopCount,
@@ -356,27 +364,27 @@ export default function App() {
     setActiveId(id);
   }
 
-  /// 窗格级状态更新（paneId 由 TerminalPane 上报）
-  function setStatus(paneId: string, status: string) {
+  /// 窗格级相位更新（paneId 由 TerminalPane 上报；detail 为已翻译明细）
+  function setPhase(paneId: string, phase: PanePhase, detail?: string) {
     setTabs((prev) =>
       prev.map((tab) => {
         if (!tab.panes.some((pane) => pane.id === paneId)) return tab;
-        const panes = tab.panes.map((pane) => (pane.id === paneId ? { ...pane, status } : pane));
-        return { ...tab, panes, status: panes[0]?.status ?? tab.status };
+        const panes = tab.panes.map((pane) => (pane.id === paneId ? { ...pane, phase, detail } : pane));
+        return { ...tab, panes, phase: panes[0]?.phase ?? tab.phase };
       }),
     );
   }
 
   function createLocal() {
     localSeq.current += 1;
-    addTab({ kind: "local" }, `本地终端 ${localSeq.current}`);
+    addTab({ kind: "local" }, t("ssh.form.localTab", localSeq.current));
   }
 
   function createSsh() {
     const host = sshHost.trim();
     const username = sshUser.trim();
     if (!host || !username) {
-      setModalError("主机与用户名不能为空");
+      setModalError(t("ssh.form.hostRequired"));
       return;
     }
     const port = Number(sshPort) || 22;
@@ -447,10 +455,10 @@ export default function App() {
         if (!tab.panes.some((pane) => pane.id === paneId)) return tab;
         const panes = tab.panes.map((pane) =>
           pane.id === paneId
-            ? { ...pane, connection: null, status: "", sessionId: null }
+            ? { ...pane, connection: null, phase: "closed" as PanePhase, detail: undefined, sessionId: null }
             : pane,
         );
-        return { ...tab, panes, status: panes[0]?.status ?? "" };
+        return { ...tab, panes, phase: panes[0]?.phase ?? "closed" };
       }),
     );
   }
@@ -594,14 +602,14 @@ export default function App() {
         { configId: config.id, sessionId, tunnelId, state: "starting", message: "" },
       ]);
     } catch (error) {
-      showToast("err", `隧道启动失败：${String(error)}`);
+      showToast("err", t("tunnel.startFailed", String(error)));
     }
   }
 
   async function stopTunnel(run: TunnelRun) {
     if (run.tunnelId <= 0) return;
     await invoke("tunnel_close", { sessionId: run.sessionId, tunnelId: run.tunnelId }).catch((error) =>
-      showToast("err", `隧道停止失败：${String(error)}`),
+      showToast("err", t("tunnel.stopFailed", String(error))),
     );
     setTunnelRuns((prev) => prev.filter((item) => item.configId !== run.configId));
   }
@@ -647,7 +655,7 @@ export default function App() {
             id: crypto.randomUUID(),
             clientKey: crypto.randomUUID(),
             connection: null,
-            status: "",
+            phase: "closed" as PanePhase,
             sessionId: null,
           });
         }
@@ -672,7 +680,7 @@ export default function App() {
             ? {
                 ...pane,
                 connection,
-                status: "正在连接...",
+                phase: "connecting" as PanePhase,
                 sessionId: null,
                 clientKey: crypto.randomUUID(),
               }
@@ -815,8 +823,6 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [tabs, activeId, pendingSplit]);
 
-  const lang = resolveLanguage(settings.language);
-  const t = useMemo(() => makeT(lang), [lang]);
   const pendingTab = pendingSplit
     ? tabs.find((tab) => tab.id === pendingSplit.tabId) ?? null
     : null;
@@ -879,7 +885,7 @@ export default function App() {
                     setTabMenu({ x: event.clientX, y: event.clientY, id: tab.id });
                   }}
                 >
-                  <span className={`tab-dot ${dotClass(tab.status)}`} />
+                  <span className={`tab-dot ${dotClass(tab.phase)}`} />
                   {renamingId === tab.id ? (
                     <input
                       className="tab-rename-input"
@@ -928,7 +934,7 @@ export default function App() {
               disabled={
                 activeConnection?.kind !== "ssh" ||
                 activePane?.sessionId == null ||
-                activePane.status !== "已连接"
+                activePane.phase !== "connected"
               }
               onClick={() => activeTab && toggleSftp(activeTab.id)}
             >
@@ -939,7 +945,7 @@ export default function App() {
               disabled={
                 activeConnection?.kind !== "ssh" ||
                 activePane?.sessionId == null ||
-                activePane.status !== "已连接"
+                activePane.phase !== "connected"
               }
               onClick={() => setShowTunnel(true)}
             >
@@ -993,7 +999,7 @@ export default function App() {
                                 className="primary"
                                 onClick={() => {
                                   localSeq.current += 1;
-                                  fillPane(tab.id, index, { kind: "local" }, `本地终端 ${localSeq.current}`);
+                                  fillPane(tab.id, index, { kind: "local" }, t("ssh.form.localTab", localSeq.current));
                                 }}
                               >
                                 {t("guide.local")}
@@ -1041,7 +1047,7 @@ export default function App() {
                               autoReconnect={settings.autoReconnect}
                               localShell={settings.localShell}
                               clientKey={pane.clientKey}
-                              onStatus={setStatus}
+                              onPhase={setPhase}
                               onSession={setSession}
                               onAbandon={abandonPane}
                               onToast={showToast}
@@ -1053,7 +1059,7 @@ export default function App() {
                             {tab.panes.length > 1 && (
                               <button
                                 className="pane-close"
-                                aria-label="关闭窗格"
+                                aria-label={t("app.closePane")}
                                 onClick={(event) => {
                                   event.stopPropagation();
                                   closePane(tab.id, index);
@@ -1185,28 +1191,28 @@ export default function App() {
               createSsh();
             }}
           >
-            <h2>SSH 连接</h2>
+            <h2>{t("ssh.form.title")}</h2>
             <label>
-              主机
+              {t("ssh.form.host")}
               <input
                 autoFocus
                 value={sshHost}
                 onChange={(event) => setSshHost(event.target.value)}
-                placeholder="192.168.1.10 或 example.com"
+                placeholder={t("ssh.form.hostPlaceholder")}
               />
             </label>
             <div className="split">
               <label>
-                端口
+                {t("ssh.form.port")}
                 <input value={sshPort} onChange={(event) => setSshPort(event.target.value)} inputMode="numeric" />
               </label>
               <label>
-                用户名
+                {t("ssh.form.user")}
                 <input value={sshUser} onChange={(event) => setSshUser(event.target.value)} placeholder="root" />
               </label>
             </div>
             <label>
-              密码
+              {t("ssh.form.password")}
               <input
                 type="password"
                 value={sshPassword}
@@ -1216,10 +1222,10 @@ export default function App() {
             {modalError && <div className="modal-error">{modalError}</div>}
             <div className="modal-actions">
               <button type="button" onClick={() => setShowSsh(false)}>
-                取消
+                {t("common.cancel")}
               </button>
               <button type="submit" className="primary">
-                连接
+                {t("ssh.form.connect")}
               </button>
             </div>
           </form>

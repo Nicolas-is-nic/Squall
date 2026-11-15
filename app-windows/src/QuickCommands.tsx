@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useT } from "./L10n";
 
 /// 快速命令条目（localStorage 持久化）
 export type QuickCommand = {
@@ -35,6 +36,7 @@ type Props = {
 /// 快速命令面板（对齐 macOS QuickCommandPanel）：搜索 + 增删 + 发送（可广播到全部会话）
 export default function QuickCommandPanel({ broadcast, onSend, onClose }: Props) {
   const [commands, setCommands] = useState<QuickCommand[]>([]);
+  const t = useT();
   const [search, setSearch] = useState("");
   const [newName, setNewName] = useState("");
   const [newCommand, setNewCommand] = useState("");
@@ -77,10 +79,10 @@ export default function QuickCommandPanel({ broadcast, onSend, onClose }: Props)
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal quickcmd-panel" onClick={(event) => event.stopPropagation()}>
         <div className="quickcmd-head">
-          <h2>快速命令</h2>
-          {broadcast && <span className="quickcmd-broadcast">广播</span>}
+          <h2>{t("quick.title")}</h2>
+          {broadcast && <span className="quickcmd-broadcast">{t("quick.broadcast")}</span>}
           <span className="spacer" />
-          <button className="tunnel-close" onClick={onClose} aria-label="关闭快速命令">
+          <button className="tunnel-close" onClick={onClose} aria-label={t("quick.close")}>
             ×
           </button>
         </div>
@@ -89,31 +91,31 @@ export default function QuickCommandPanel({ broadcast, onSend, onClose }: Props)
           <input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="搜索"
+            placeholder={t("quick.search")}
             style={{ width: 150 }}
           />
           <input
             value={newName}
             onChange={(event) => setNewName(event.target.value)}
-            placeholder="名称"
+            placeholder={t("quick.name")}
             style={{ width: 110 }}
           />
           <input
             value={newCommand}
             onChange={(event) => setNewCommand(event.target.value)}
-            placeholder="命令，如 df -h"
+            placeholder={t("quick.commandPlaceholder")}
             className="quickcmd-cmd-input"
             onKeyDown={(event) => {
               if (event.key === "Enter") add();
             }}
           />
           <button className="primary" onClick={add}>
-            添加
+            {t("quick.add")}
           </button>
         </div>
 
         {filtered.length === 0 ? (
-          <div className="sftp-hint tunnel-empty">暂无快速命令</div>
+          <div className="sftp-hint tunnel-empty">{t("quick.empty")}</div>
         ) : (
           <div className="quickcmd-list">
             {filtered.map((item) => (
@@ -127,13 +129,13 @@ export default function QuickCommandPanel({ broadcast, onSend, onClose }: Props)
                     onClose();
                   }}
                 >
-                  发送
+                  {t("quick.send")}
                 </button>
                 <button
                   className="danger-text"
                   onClick={() => persist(commands.filter((entry) => entry.id !== item.id))}
                 >
-                  删除
+                  {t("quick.delete")}
                 </button>
               </div>
             ))}

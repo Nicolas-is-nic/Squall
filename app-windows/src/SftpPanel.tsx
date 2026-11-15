@@ -267,7 +267,7 @@ export default function SftpPanel({
             if (waiter) {
               listWaiters.current.delete(taskId);
               if (ok && entries) waiter.resolve(entries);
-              else waiter.reject(new Error((payload.message as string) || "列目录失败"));
+              else waiter.reject(new Error((payload.message as string) || t("sftp.listFailed")));
             } else if (entries) {
               earlyDone.current.set(taskId, {
                 ok,
@@ -323,20 +323,20 @@ export default function SftpPanel({
           if (early) {
             earlyDone.current.delete(taskId);
             if (early.ok && early.data) resolve(early.data);
-            else reject(new Error(early.message || "列目录失败"));
+            else reject(new Error(early.message || t("sftp.listFailed")));
             return;
           }
           const failed = doneCache.current.get(taskId);
           if (failed) {
             doneCache.current.delete(taskId);
-            reject(new Error(failed.message || "列目录失败"));
+            reject(new Error(failed.message || t("sftp.listFailed")));
             return;
           }
           listWaiters.current.set(taskId, { resolve, reject });
           window.setTimeout(() => {
             if (listWaiters.current.delete(taskId)) {
               earlyDone.current.delete(taskId);
-              reject(new Error("列目录超时"));
+              reject(new Error(t("sftp.listTimeout")));
             }
           }, 60000);
         } catch (error) {
@@ -501,7 +501,7 @@ export default function SftpPanel({
               remotePath: fullRemote, total: size, offset: 0, transferred: size, speed: 0,
               state: "done", message: "" },
             true,
-            "目标已为最新，跳过",
+            t("sftp.skipSameSize"),
           );
           return;
         }
@@ -629,7 +629,7 @@ export default function SftpPanel({
               message: "",
             },
             true,
-            "目标已为最新，跳过",
+            t("sftp.skipSameSize"),
           );
           return;
         }
@@ -1011,12 +1011,12 @@ export default function SftpPanel({
       const paths = (payload as { paths?: string[] }).paths ?? [];
       if (paths.length === 0) return;
       if (side === "local") {
-        onToast("info", "拖到右侧远程栏即可上传");
+        onToast("info", t("sftp.dragToRemote"));
         return;
       }
       for (const item of paths) {
         void uploadFile(item, remoteJoin(remotePath, baseName(item))).catch((error) => {
-          onToast("err", `上传失败：${baseName(item)} · ${String(error)}`);
+          onToast("err", t("sftp.uploadFailedName", baseName(item), String(error)));
         });
       }
     }).then((fn) => {
@@ -1061,7 +1061,8 @@ export default function SftpPanel({
       ))}
       <div className={`sftp-panes ${externalDrag ? "external-drag" : ""}`}>
         <FilePane
-          title="本地"
+          title={t("sftp.pane.local")}
+          side="local"
           path={localPath}
           entries={localEntries}
           loading={false}
@@ -1133,7 +1134,8 @@ export default function SftpPanel({
         <div className="sftp-divider" />
 
         <FilePane
-          title="远程"
+          title={t("sftp.pane.remote")}
+          side="remote"
           path={remotePath}
           entries={remoteEntries}
           loading={remoteLoading}
@@ -1212,7 +1214,7 @@ export default function SftpPanel({
                   setMenu(null);
                 }}
               >
-                打开
+                {t("sftp.menu.open")}
               </button>
             ) : (
               <button
@@ -1222,7 +1224,7 @@ export default function SftpPanel({
                   setMenu(null);
                 }}
               >
-                {menu.side === "local" ? "上传" : "下载"}
+                {menu.side === "local" ? t("sftp.menu.upload") : t("sftp.menu.download")}
               </button>
             )}
             {!menu.entry.isDir &&
@@ -1275,7 +1277,7 @@ export default function SftpPanel({
                 setMenu(null);
               }}
             >
-              重命名
+              {t("common.rename")}
             </button>
             {menu.side === "remote" && (
               <button
@@ -1284,7 +1286,7 @@ export default function SftpPanel({
                   setMenu(null);
                 }}
               >
-                权限
+                {t("sftp.menu.perms")}
               </button>
             )}
             <button
@@ -1301,7 +1303,7 @@ export default function SftpPanel({
                 setMenu(null);
               }}
             >
-              删除
+              {t("common.delete")}
             </button>
           </div>
         </>
@@ -1316,8 +1318,8 @@ export default function SftpPanel({
 
       {renameTarget && (
         <TextDialog
-          title="重命名"
-          placeholder="新名称"
+          title={t("sftp.dialog.renameTitle")}
+          placeholder={t("sftp.dialog.renamePlaceholder")}
           initial={renameTarget.name}
           onCancel={() => setRenameTarget(null)}
           onConfirm={(name) => {
@@ -1340,8 +1342,8 @@ export default function SftpPanel({
 
       {newFolderSide && (
         <TextDialog
-          title="新建文件夹"
-          placeholder="文件夹名"
+          title={t("sftp.dialog.mkdirTitle")}
+          placeholder={t("sftp.dialog.mkdirPlaceholder")}
           initial=""
           onCancel={() => setNewFolderSide(null)}
           onConfirm={(name) => {
@@ -1413,6 +1415,7 @@ function removeGhost() {
 }
 function FilePane({
   title,
+  side,
   path,
   entries,
   loading,
@@ -1442,6 +1445,8 @@ function FilePane({
   onMenu,
 }: {
   title: string;
+  /// 栏侧（title 已入 L10n，判定一律用本字段）
+  side: PaneSide;
   path: string;
   entries: Entry[];
   loading: boolean;
@@ -1484,7 +1489,7 @@ function FilePane({
     [entries, showHidden, useHiddenFlag],
   );
   const [dragOver, setDragOver] = useState(false);
-  const ownSide: PaneSide = title === "本地" ? "local" : "remote";
+  const ownSide = side;
   /// 页内拖拽自实现（dragDropEnabled 开启后 HTML5 dragstart 被原生拖放拦截）：
   /// 模块级：页内拖动源栏标记（两栏实例共享，目标栏高亮用）
   /// pointerdown 记录起点，move 超阈值激活 ghost，up 时按落点栏派发
@@ -1556,31 +1561,31 @@ function FilePane({
         <button onClick={onUp} disabled={path === "/" || path === localParent(path)}>
           ↑
         </button>
-        <button onClick={onHome}>主目录</button>
-        <button onClick={onMkdir}>新建文件夹</button>
-        <button onClick={onRefresh}>刷新</button>
+        <button onClick={onHome}>{t("sftp.toolbar.home")}</button>
+        <button onClick={onMkdir}>{t("sftp.toolbar.mkdir")}</button>
+        <button onClick={onRefresh}>{t("sftp.toolbar.refresh")}</button>
         <span className="sftp-path" title={path}>
           {path}
         </span>
         <input
           className="toggle"
           type="checkbox"
-          title="隐藏文件"
+          title={t("sftp.toolbar.hidden")}
           checked={showHidden}
           onChange={(event) => onToggleHidden(event.target.checked)}
         />
       </div>
 
       <div className="sftp-head">
-        <span className="sftp-col-name">名称</span>
-        {showSize && <span className="sftp-col-size">大小</span>}
-        {showDate && <span className="sftp-col-date">修改时间</span>}
-        {showMode && <span className="sftp-col-mode">权限</span>}
+        <span className="sftp-col-name">{t("sftp.col.name")}</span>
+        {showSize && <span className="sftp-col-size">{t("sftp.col.size")}</span>}
+        {showDate && <span className="sftp-col-date">{t("sftp.col.mtime")}</span>}
+        {showMode && <span className="sftp-col-mode">{t("sftp.col.mode")}</span>}
       </div>
 
       {error && <div className="sftp-error">{error}</div>}
-      {loading && <div className="sftp-hint">加载中…</div>}
-      {!loading && visible.length === 0 && <div className="sftp-hint">目录为空</div>}
+      {loading && <div className="sftp-hint">{t("sftp.loading")}</div>}
+      {!loading && visible.length === 0 && <div className="sftp-hint">{t("sftp.emptyDir")}</div>}
 
       <div className="sftp-list">
         {visible.map((entry) => (
@@ -1639,21 +1644,22 @@ function ConflictDialog({
   request: ConflictRequest;
   onDecision: (decision: ConflictDecision, applyAll: boolean) => void;
 }) {
+  const t = useT();
   const [applyAll, setApplyAll] = useState(false);
   const renamed = bumpedName(request.name, 1);
   return (
     <div className="modal-backdrop">
-      <div className="modal dialog" style={{ width: 440 }}>
-        <h2>文件已存在</h2>
-        <p className="dialog-text">目标已存在同名文件：{request.name}</p>
+      <div className="modal dialog" style={{ width: "min(440px, 92vw)" }}>
+        <h2>{t("sftp.conflict.title")}</h2>
+        <p className="dialog-text">{t("sftp.conflict.text", request.name)}</p>
         <div className="conflict-sizes">
           <div>
-            <span>{request.isUpload ? "源(本地)" : "源(远程)"}</span>
+            <span>{request.isUpload ? t("sftp.conflict.sourceLocal") : t("sftp.conflict.sourceRemote")}</span>
             {/* 下载方向大小来自目录列表，拖拽入队时可能未知（0）——按 mac 口径显示 "-" */}
             <b>{request.sourceSize > 0 ? formatSize(request.sourceSize) : "-"}</b>
           </div>
           <div>
-            <span>{request.isUpload ? "目标(远程)" : "目标(本地)"}</span>
+            <span>{request.isUpload ? t("sftp.conflict.destRemote") : t("sftp.conflict.destLocal")}</span>
             <b>{formatSize(request.destSize)}</b>
           </div>
         </div>
@@ -1664,19 +1670,19 @@ function ConflictDialog({
             checked={applyAll}
             onChange={(event) => setApplyAll(event.target.checked)}
           />
-          <span>全部应用</span>
+          <span>{t("sftp.conflict.applyAll")}</span>
         </label>
         <div className="dialog-actions">
-          <button onClick={() => onDecision({ type: "skip" }, applyAll)}>跳过</button>
-          <button onClick={() => onDecision({ type: "merge" }, applyAll)}>合并(续传)</button>
+          <button onClick={() => onDecision({ type: "skip" }, applyAll)}>{t("sftp.conflict.skip")}</button>
+          <button onClick={() => onDecision({ type: "merge" }, applyAll)}>{t("sftp.conflict.merge")}</button>
           <button onClick={() => onDecision({ type: "rename", name: renamed }, applyAll)}>
-            重命名
+            {t("common.rename")}
           </button>
           <button className="primary" onClick={() => onDecision({ type: "overwrite" }, applyAll)}>
-            覆盖
+            {t("sftp.conflict.overwrite")}
           </button>
         </div>
-        <div className="form-hint">重命名将保存为「{renamed}」，重名时自动递增序号</div>
+        <div className="form-hint">{t("sftp.conflict.renameHint", renamed)}</div>
       </div>
     </div>
   );
@@ -1695,10 +1701,11 @@ function TextDialog({
   onCancel: () => void;
   onConfirm: (value: string) => void;
 }) {
+  const t = useT();
   const [value, setValue] = useState(initial);
   return (
     <div className="modal-backdrop" onClick={onCancel}>
-      <div className="modal dialog" style={{ width: 360 }} onClick={(event) => event.stopPropagation()}>
+      <div className="modal dialog" style={{ width: "min(360px, 92vw)" }} onClick={(event) => event.stopPropagation()}>
         <h2>{title}</h2>
         <input
           className="dialog-input"
@@ -1711,9 +1718,9 @@ function TextDialog({
           }}
         />
         <div className="dialog-actions">
-          <button onClick={onCancel}>取消</button>
+          <button onClick={onCancel}>{t("common.cancel")}</button>
           <button className="primary" onClick={() => onConfirm(value)}>
-            确定
+            {t("common.ok")}
           </button>
         </div>
       </div>
@@ -1733,11 +1740,12 @@ function PermissionDialog({
   onConfirm: (perm: number) => void;
 }) {
   const [perm, setPerm] = useState(initial & 0o777);
-  const rows = ["所有者", "组", "其他"];
+  const t = useT();
+  const rows = [t("sftp.perm.owner"), t("sftp.perm.group"), t("sftp.perm.other")];
   return (
     <div className="modal-backdrop" onClick={onCancel}>
-      <div className="modal dialog" style={{ width: 380 }} onClick={(event) => event.stopPropagation()}>
-        <h2>权限 · {name}</h2>
+      <div className="modal dialog" style={{ width: "min(380px, 92vw)" }} onClick={(event) => event.stopPropagation()}>
+        <h2>{t("sftp.perm.title", name)}</h2>
         <div className="perm-grid">
           <div className="perm-head">
             <span />
@@ -1768,12 +1776,12 @@ function PermissionDialog({
           ))}
         </div>
         <div className="perm-octal">
-          八进制 <b>{formatMode(perm)}</b>
+          {t("sftp.perm.octal")} <b>{formatMode(perm)}</b>
         </div>
         <div className="dialog-actions">
-          <button onClick={onCancel}>取消</button>
+          <button onClick={onCancel}>{t("common.cancel")}</button>
           <button className="primary" onClick={() => onConfirm(perm)}>
-            确定
+            {t("common.ok")}
           </button>
         </div>
       </div>

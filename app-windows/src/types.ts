@@ -10,6 +10,10 @@ export type Connection =
       bookmarkId?: string;
     };
 
+/// 窗格连接相位：行为判定（圆点/遥测就绪/按钮禁用）一律用枚举，勿与显示文案耦合。
+/// 注意与 TerminalPane 内部重连状态机 ReconnectPhase 同名不同义：本类型是对外上报的连接相位。
+export type PanePhase = "connected" | "connecting" | "closed";
+
 export type Tab = {
   id: string;
   title: string;
@@ -19,8 +23,8 @@ export type Tab = {
   split: SplitNode;
   /// 聚焦窗格下标（点击窗格切换；SFTP/遥测/发送以它为准）
   focusedPane: number;
-  /// 首窗格状态（tab 标签圆点用）
-  status: string;
+  /// 首窗格连接相位（tab 标签圆点用；由 panes[0] 派生）
+  phase: PanePhase;
   view: "terminal" | "sftp";
   /// 是否已打开过 SFTP（打开后常驻，切视图不销毁）
   sftpOpened: boolean;
@@ -159,7 +163,10 @@ export type PaneSlot = {
   /// 窗格级事件通道键（每窗格独立订阅，避免多窗格事件互串）
   clientKey: string;
   connection: Connection | null;
-  status: string;
+  /// 连接相位（行为判定一律用它，与显示文案解耦）
+  phase: PanePhase;
+  /// 状态明细（断开原因/瞬态错误等，已翻译）
+  detail?: string;
   sessionId: number | null;
 };
 

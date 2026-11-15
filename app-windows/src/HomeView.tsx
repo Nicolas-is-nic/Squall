@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useT } from "./L10n";
 import type { Bookmark } from "./types";
 
 type QuickTarget = { host: string; port: number; username: string };
@@ -13,6 +14,7 @@ type Props = {
 };
 
 export default function HomeView({ bookmarks, onConnect, onLocal, onOpenManager, onNewHost, onQuickConnect }: Props) {
+  const t = useT();
   const [showAll, setShowAll] = useState(true);
   const [quickText, setQuickText] = useState("");
   const items = showAll ? bookmarks : bookmarks.slice(0, 5);
@@ -28,8 +30,8 @@ export default function HomeView({ bookmarks, onConnect, onLocal, onOpenManager,
     <div className="home-page">
       <div className="home-inner">
         <div className="home-head">
-          <h1>快速连接</h1>
-          <p>选择主机立即建立连接</p>
+          <h1>{t("home.quickConnect")}</h1>
+          <p>{t("home.quickConnectHint")}</p>
         </div>
 
         <div className="qc-panel">
@@ -41,10 +43,10 @@ export default function HomeView({ bookmarks, onConnect, onLocal, onOpenManager,
               {showAll ? "RECENT" : "ALL HOSTS"}
             </button>
             <button className="hint-btn" onClick={onLocal}>
-              本地终端
+              {t("home.localTerminal")}
             </button>
             <button className="hint-btn" onClick={onNewHost}>
-              新建主机
+              {t("home.newHost")}
             </button>
           </div>
 
@@ -56,19 +58,19 @@ export default function HomeView({ bookmarks, onConnect, onLocal, onOpenManager,
               onKeyDown={(event) => {
                 if (event.key === "Enter") submitQuickConnect();
               }}
-              placeholder="user@host 快速连接"
+              placeholder={t("home.placeholder")}
             />
           </div>
 
           {items.length === 0 ? (
             <div className="qc-empty">
-              <div className="qc-empty-title">暂无主机</div>
-              <div className="qc-empty-sub">添加主机后可在此快速连接</div>
+              <div className="qc-empty-title">{t("home.noHosts")}</div>
+              <div className="qc-empty-sub">{t("home.noHostsHint")}</div>
               <div className="qc-empty-actions">
                 <button className="primary" onClick={onOpenManager}>
-                  打开连接管理器
+                  {t("home.openManager")}
                 </button>
-                <button onClick={onNewHost}>新建主机</button>
+                <button onClick={onNewHost}>{t("home.newHost")}</button>
               </div>
             </div>
           ) : (

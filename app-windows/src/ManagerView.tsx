@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useT } from "./L10n";
 import type { Bookmark } from "./types";
 
 type Props = {
@@ -37,10 +38,10 @@ type DeleteRequest =
 
 type MenuState = { x: number; y: number; folder: string } | null;
 
-const AUTH_OPTIONS: { key: Bookmark["authKind"]; label: string }[] = [
-  { key: "password", label: "密码" },
-  { key: "key", label: "私钥" },
-  { key: "agent", label: "Agent" },
+const AUTH_OPTIONS: { key: Bookmark["authKind"]; labelKey: string }[] = [
+  { key: "password", labelKey: "manager.auth.password" },
+  { key: "key", labelKey: "manager.auth.key" },
+  { key: "agent", labelKey: "manager.auth.agent" },
 ];
 
 /// 同一层级的主机自然序：host -> port -> title -> id（对齐 macOS HostOrder）
@@ -80,6 +81,7 @@ export default function ManagerView({
   startInNewMode = false,
   escSuspended = false,
 }: Props) {
+  const t = useT();
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Selection>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -242,19 +244,19 @@ export default function ManagerView({
               setNewFolderOpen(true);
             }}
           >
-            + 文件夹
+            {t("manager.newFolderBtn")}
           </button>
           <button className="manager-tool" onClick={onExport}>
-            导出
+            {t("bookmark.export.button")}
           </button>
           <button className="manager-tool" onClick={onImport}>
-            导入
+            {t("bookmark.import.button")}
           </button>
           <input
             className="manager-search"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="搜索主机"
+            placeholder={t("manager.searchHost")}
           />
         </div>
 
@@ -263,12 +265,12 @@ export default function ManagerView({
             {isEmpty ? (
               <div className="manager-empty">
                 <FolderIcon />
-                <span>暂无主机，点击「+ 主机」新建</span>
+                <span>{t("manager.empty")}</span>
               </div>
             ) : noMatch ? (
               <div className="manager-empty">
                 <FolderIcon />
-                <span>没有匹配的主机</span>
+                <span>{t("manager.noMatch")}</span>
               </div>
             ) : (
               <>
@@ -298,7 +300,7 @@ export default function ManagerView({
                             event.stopPropagation();
                             setDeleteRequest({ kind: "folder", name, count: total });
                           }}
-                          aria-label={`删除文件夹 ${name}`}
+                          aria-label={t("manager.deleteFolder", name)}
                         >
                           ×
                         </button>
@@ -333,7 +335,7 @@ export default function ManagerView({
                                     openEdit(bookmark);
                                   }}
                                 >
-                                  编辑
+                                  {t("common.edit")}
                                 </button>
                                 <button
                                   className="row-action danger"
@@ -341,7 +343,7 @@ export default function ManagerView({
                                     event.stopPropagation();
                                     setDeleteRequest({ kind: "host", bookmark });
                                   }}
-                                  aria-label={`删除 ${bookmark.title}`}
+                                  aria-label={t("manager.deleteHost", bookmark.title)}
                                 >
                                   ×
                                 </button>
@@ -375,7 +377,7 @@ export default function ManagerView({
                           openEdit(bookmark);
                         }}
                       >
-                        编辑
+                        {t("common.edit")}
                       </button>
                       <button
                         className="row-action danger"
@@ -383,7 +385,7 @@ export default function ManagerView({
                           event.stopPropagation();
                           setDeleteRequest({ kind: "host", bookmark });
                         }}
-                        aria-label={`删除 ${bookmark.title}`}
+                        aria-label={t("manager.deleteHost", bookmark.title)}
                       >
                         ×
                       </button>
@@ -419,7 +421,7 @@ export default function ManagerView({
         </div>
 
         <div className="manager-foot">
-          {!isEmpty && <span>双击连接</span>}
+          {!isEmpty && <span>{t("manager.doubleClickHint")}</span>}
         </div>
       </div>
 
@@ -437,14 +439,14 @@ export default function ManagerView({
                 openNewHost(folder);
               }}
             >
-              新建连接
+              {t("manager.newHost")}
             </button>
           </div>
         </>
       )}
 
       {newFolderOpen && (
-        <Modal title="新建文件夹" onDismiss={() => setNewFolderOpen(false)} width={320}>
+        <Modal title={t("manager.newFolder")} onDismiss={() => setNewFolderOpen(false)} width={320}>
           <input
             className="dialog-input"
             autoFocus
@@ -455,16 +457,16 @@ export default function ManagerView({
             }}
           />
           <div className="dialog-actions">
-            <button onClick={() => setNewFolderOpen(false)}>取消</button>
+            <button onClick={() => setNewFolderOpen(false)}>{t("common.cancel")}</button>
             <button className="primary" onClick={() => void confirmNewFolder()}>
-              保存
+              {t("common.save")}
             </button>
           </div>
         </Modal>
       )}
 
       {newCategoryOpen && (
-        <Modal title="新建分类" onDismiss={() => setNewCategoryOpen(false)} width={280}>
+        <Modal title={t("manager.newCategory")} onDismiss={() => setNewCategoryOpen(false)} width={280}>
           <input
             className="dialog-input"
             autoFocus
@@ -475,9 +477,9 @@ export default function ManagerView({
             }}
           />
           <div className="dialog-actions">
-            <button onClick={() => setNewCategoryOpen(false)}>取消</button>
+            <button onClick={() => setNewCategoryOpen(false)}>{t("common.cancel")}</button>
             <button className="primary" onClick={() => void confirmNewCategory()}>
-              保存
+              {t("common.save")}
             </button>
           </div>
         </Modal>
@@ -485,21 +487,21 @@ export default function ManagerView({
 
       {deleteRequest && (
         <Modal
-          title={deleteRequest.kind === "host" ? "删除主机" : "删除文件夹"}
+          title={deleteRequest.kind === "host" ? t("manager.deleteHostTitle") : t("manager.deleteFolderTitle")}
           onDismiss={() => setDeleteRequest(null)}
           width={380}
         >
           <p className="dialog-text">
             {deleteRequest.kind === "host"
-              ? `确定删除「${deleteRequest.bookmark.title}」及其保存的密码？`
+              ? t("manager.deleteHostConfirm", deleteRequest.bookmark.title)
               : deleteRequest.count > 0
-                ? `文件夹「${deleteRequest.name}」内有 ${deleteRequest.count} 个主机，将一并删除。`
-                : `确定删除空文件夹「${deleteRequest.name}」？`}
+                ? t("manager.deleteFolderConfirm", deleteRequest.name, deleteRequest.count)
+                : t("manager.deleteEmptyFolderConfirm", deleteRequest.name)}
           </p>
           <div className="dialog-actions">
-            <button onClick={() => setDeleteRequest(null)}>取消</button>
+            <button onClick={() => setDeleteRequest(null)}>{t("common.cancel")}</button>
             <button className="primary danger" onClick={() => void confirmDelete()}>
-              删除
+              {t("common.delete")}
             </button>
           </div>
         </Modal>
@@ -532,6 +534,7 @@ function ManagerForm({
   onSave: (bookmark: Bookmark) => Promise<void>;
   onNewCategory: () => void;
 }) {
+  const t = useT();
   const [hopsOpen, setHopsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [portText, setPortText] = useState(String(draft.port || 22));
@@ -551,7 +554,7 @@ function ManagerForm({
     }
   }, [draft.id, draft.port, draft.keepaliveInterval]);
 
-  const categoryValue = draft.category || "未分组";
+  const categoryValue = draft.category || t("manager.uncategorized");
 
   function setHops(next: string[]) {
     onDraft({ ...draft, hops: next });
@@ -585,32 +588,32 @@ function ManagerForm({
     <div className="manager-form">
       <div className="manager-form-scroll">
 
-      <Field label="标题">
+      <Field label={t("manager.field.title")}>
         <input
           value={draft.title}
           onChange={(event) => onDraft({ ...draft, title: event.target.value })}
         />
       </Field>
-      <Field label="主机">
+      <Field label={t("manager.field.host")}>
         <input
           value={draft.host}
           onChange={(event) => onDraft({ ...draft, host: event.target.value })}
         />
       </Field>
-      <Field label="端口">
+      <Field label={t("manager.field.port")}>
         <input
           value={portText}
           inputMode="numeric"
           onChange={(event) => setPortText(event.target.value)}
         />
       </Field>
-      <Field label="用户">
+      <Field label={t("manager.field.user")}>
         <input
           value={draft.username}
           onChange={(event) => onDraft({ ...draft, username: event.target.value })}
         />
       </Field>
-      <Field label="认证方式">
+      <Field label={t("manager.field.auth")}>
         <select
           value={draft.authKind}
           onChange={(event) =>
@@ -619,14 +622,14 @@ function ManagerForm({
         >
           {AUTH_OPTIONS.map((option) => (
             <option key={option.key} value={option.key}>
-              {option.label}
+              {t(option.labelKey)}
             </option>
           ))}
         </select>
       </Field>
 
       {draft.authKind === "password" && (
-        <Field label="密码">
+        <Field label={t("manager.auth.password")}>
           <input
             type="password"
             value={password}
@@ -636,14 +639,14 @@ function ManagerForm({
       )}
       {draft.authKind === "key" && (
         <>
-          <Field label="私钥路径">
+          <Field label={t("manager.field.keyPath")}>
             <input
               value={draft.keyPath ?? ""}
               placeholder="C:\\Users\\you\\.ssh\\id_ed25519"
               onChange={(event) => onDraft({ ...draft, keyPath: event.target.value })}
             />
           </Field>
-          <Field label="口令">
+          <Field label={t("manager.field.passphrase")}>
             <input
               type="password"
               value={password}
@@ -653,37 +656,37 @@ function ManagerForm({
         </>
       )}
 
-      <Field label="分类">
+      <Field label={t("manager.field.category")}>
         <select
           value={categoryValue}
           onChange={(event) => {
             const value = event.target.value;
-            if (value === "新建分类…") {
+            if (value === t("manager.field.newCategory")) {
               onNewCategory();
               return;
             }
-            onDraft({ ...draft, category: value === "未分组" ? "" : value });
+            onDraft({ ...draft, category: value === t("manager.uncategorized") ? "" : value });
           }}
         >
-          <option value="未分组">未分组</option>
+          <option value={t("manager.uncategorized")}>{t("manager.uncategorized")}</option>
           {categories.map((name) => (
             <option key={name} value={name}>
               {name}
             </option>
           ))}
-          <option value="新建分类…">新建分类…</option>
+          <option value={t("manager.field.newCategory")}>{t("manager.field.newCategory")}</option>
         </select>
       </Field>
 
       <div className="form-collapse">
         <button className="form-collapse-head" onClick={() => setHopsOpen((value) => !value)}>
           <span className={`manager-caret ${hopsOpen ? "open" : ""}`}>▸</span>
-          跳板链
+          {t("manager.hopsTitle")}
         </button>
         {hopsOpen && (
           <div className="form-collapse-body">
-            <div className="form-hint">按顺序经跳板机连接目标主机，可引用已保存的主机</div>
-            {draft.hops.length === 0 && <div className="form-hint">尚未添加跳板</div>}
+            <div className="form-hint">{t("manager.hopsHint")}</div>
+            {draft.hops.length === 0 && <div className="form-hint">{t("manager.hopsEmpty")}</div>}
             {draft.hops.map((hopId, index) => (
               <div className="hop-row" key={`${hopId}-${index}`}>
                 <span className="hop-index">{index + 1}</span>
@@ -695,30 +698,30 @@ function ManagerForm({
                     setHops(next);
                   }}
                 >
-                  <option value="">选择跳板…</option>
+                  <option value="">{t("manager.hopsPick")}</option>
                   {hopOptions(bookmarks, draft).map((option) => (
                     <option key={option.id} value={option.id}>
                       {option.label}
                     </option>
                   ))}
                 </select>
-                <button className="row-action" onClick={() => moveHop(index, -1)} aria-label="上移">
+                <button className="row-action" onClick={() => moveHop(index, -1)} aria-label={t("manager.moveUp")}>
                   ↑
                 </button>
-                <button className="row-action" onClick={() => moveHop(index, 1)} aria-label="下移">
+                <button className="row-action" onClick={() => moveHop(index, 1)} aria-label={t("manager.moveDown")}>
                   ↓
                 </button>
                 <button
                   className="row-action danger"
                   onClick={() => setHops(draft.hops.filter((_, i) => i !== index))}
-                  aria-label="移除"
+                  aria-label={t("manager.remove")}
                 >
                   ×
                 </button>
               </div>
             ))}
             <button className="text-button" onClick={() => setHops([...draft.hops, ""])}>
-              + 添加跳板
+              {t("manager.addHop")}
             </button>
           </div>
         )}
@@ -730,19 +733,19 @@ function ManagerForm({
           onClick={() => setAdvancedOpen((value) => !value)}
         >
           <span className={`manager-caret ${advancedOpen ? "open" : ""}`}>▸</span>
-          高级
+          {t("manager.advanced")}
         </button>
         {advancedOpen && (
           <div className="form-collapse-body">
-            <Field label="保活间隔">
+            <Field label={t("manager.keepalive")}>
               <div className="field-inline">
                 <input
                   value={keepaliveText}
-                  placeholder="跟随全局"
+                  placeholder={t("manager.keepaliveGlobal")}
                   inputMode="numeric"
                   onChange={(event) => setKeepaliveText(event.target.value)}
                 />
-                <span className="form-hint">秒</span>
+                <span className="form-hint">{t("manager.seconds")}</span>
               </div>
             </Field>
           </div>
@@ -755,9 +758,9 @@ function ManagerForm({
 
       <div className="manager-actions">
         <span className="spacer" />
-        <button onClick={onCancel}>取消</button>
+        <button onClick={onCancel}>{t("common.cancel")}</button>
         <button className="primary" onClick={() => void save()}>
-          保存
+          {t("common.save")}
         </button>
       </div>
     </div>

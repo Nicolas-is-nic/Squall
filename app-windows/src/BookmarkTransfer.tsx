@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
+import { useT } from "./L10n";
 import type { ExportOutcome, ImportOutcome } from "./types";
 
 type Props = {
@@ -11,6 +12,7 @@ type Props = {
 
 /// 导出书签：口令 ×2，后台加密后写入 SQEXPORT 文件（与 macOS 格式一致）
 export function ExportDialog({ onClose, onToast }: Props) {
+  const t = useT();
   const [pass1, setPass1] = useState("");
   const [pass2, setPass2] = useState("");
   const [mismatch, setMismatch] = useState(false);
@@ -25,7 +27,7 @@ export function ExportDialog({ onClose, onToast }: Props) {
     }
     const target = await saveDialog({
       defaultPath: "squall-bookmarks.sqlexport",
-      title: "导出书签",
+      title: t("bookmark.export.title"),
     });
     if (!target) return;
     setWorking(true);
@@ -37,8 +39,8 @@ export function ExportDialog({ onClose, onToast }: Props) {
       onToast(
         "ok",
         result.undecryptable > 0
-          ? `导出完成，${result.undecryptable} 条凭据本机无法解开，已留空`
-          : "导出完成",
+          ? t("bookmark.export.doneSkip", result.undecryptable)
+          : t("bookmark.export.done"),
       );
       onClose();
     } catch (error) {
@@ -49,10 +51,10 @@ export function ExportDialog({ onClose, onToast }: Props) {
   }
 
   return (
-    <Modal title="导出书签" onDismiss={onClose} width={380}>
-      <p className="dialog-text">导出文件使用口令加密，可导入到另一台电脑。</p>
+    <Modal title={t("bookmark.export.title")} onDismiss={onClose} width={380}>
+      <p className="dialog-text">{t("bookmark.export.hint")}</p>
       <label className="dialog-field">
-        <span>口令</span>
+        <span>{t("bookmark.passphrase")}</span>
         <input
           type="password"
           autoFocus
@@ -61,7 +63,7 @@ export function ExportDialog({ onClose, onToast }: Props) {
         />
       </label>
       <label className="dialog-field">
-        <span>确认口令</span>
+        <span>{t("bookmark.passphraseConfirm")}</span>
         <input
           type="password"
           value={pass2}
@@ -71,12 +73,12 @@ export function ExportDialog({ onClose, onToast }: Props) {
           }}
         />
       </label>
-      {mismatch && <div className="dialog-error">两次输入的口令不一致</div>}
-      {working && <div className="dialog-hint">正在加密…</div>}
+      {mismatch && <div className="dialog-error">{t("bookmark.passphraseMismatch")}</div>}
+      {working && <div className="dialog-hint">{t("bookmark.encrypting")}</div>}
       <div className="dialog-actions">
-        <button onClick={onClose}>取消</button>
+        <button onClick={onClose}>{t("common.cancel")}</button>
         <button className="primary" disabled={working} onClick={() => void runExport()}>
-          导出
+          {t("bookmark.export.button")}
         </button>
       </div>
     </Modal>
@@ -85,6 +87,7 @@ export function ExportDialog({ onClose, onToast }: Props) {
 
 /// 导入书签：选文件 → 输口令 → 合并（口令错误可重试）
 export function ImportDialog({ onClose, onImported, onToast }: Props) {
+  const t = useT();
   const [filePath, setFilePath] = useState("");
   const [pass, setPass] = useState("");
   const [working, setWorking] = useState(false);
@@ -93,7 +96,7 @@ export function ImportDialog({ onClose, onImported, onToast }: Props) {
   async function pickFile() {
     const picked = await openDialog({
       multiple: false,
-      title: "选择书签导出文件",
+      title: t("bookmark.pickFile"),
     });
     if (typeof picked === "string") {
       setFilePath(picked);
@@ -113,32 +116,35 @@ export function ImportDialog({ onClose, onImported, onToast }: Props) {
       });
       onToast(
         "ok",
-        `导入完成：新增 ${outcome.added}，更新 ${outcome.updated}${
-          outcome.droppedHops > 0 ? `，丢弃失效跳板 ${outcome.droppedHops}` : ""
-        }`,
+        t(
+          "bookmark.import.done",
+          outcome.added,
+          outcome.updated,
+          outcome.droppedHops > 0 ? t("bookmark.import.dropHops", outcome.droppedHops) : "",
+        ),
       );
       onImported();
       onClose();
     } catch (raw) {
       const text = String(raw);
-      setError(text.includes("7003") ? "口令错误，请重新输入" : text);
+      setError(text.includes("7003") ? t("bookmark.import.wrongPass") : text);
     } finally {
       setWorking(false);
     }
   }
 
   return (
-    <Modal title="导入书签" onDismiss={onClose} width={400}>
-      <p className="dialog-text">选择由 Squall 导出的书签文件，输入导出时设置的口令。</p>
+    <Modal title={t("bookmark.import.title")} onDismiss={onClose} width={400}>
+      <p className="dialog-text">{t("bookmark.import.hint")}</p>
       <div className="dialog-field">
-        <span>文件</span>
+        <span>{t("bookmark.import.file")}</span>
         <div className="field-inline">
-          <input readOnly value={filePath} placeholder="尚未选择" />
-          <button onClick={() => void pickFile()}>选择…</button>
+          <input readOnly value={filePath} placeholder={t("bookmark.import.noFile")} />
+          <button onClick={() => void pickFile()}>{t("bookmark.import.choose")}</button>
         </div>
       </div>
       <label className="dialog-field">
-        <span>口令</span>
+        <span>{t("bookmark.passphrase")}</span>
         <input
           type="password"
           disabled={!filePath}
@@ -150,15 +156,15 @@ export function ImportDialog({ onClose, onImported, onToast }: Props) {
         />
       </label>
       {error && <div className="dialog-error">{error}</div>}
-      {working && <div className="dialog-hint">正在解密并合并…</div>}
+      {working && <div className="dialog-hint">{t("bookmark.import.working")}</div>}
       <div className="dialog-actions">
-        <button onClick={onClose}>取消</button>
+        <button onClick={onClose}>{t("common.cancel")}</button>
         <button
           className="primary"
           disabled={working || !filePath}
           onClick={() => void runImport()}
         >
-          导入
+          {t("bookmark.import.button")}
         </button>
       </div>
     </Modal>

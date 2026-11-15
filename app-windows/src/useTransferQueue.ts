@@ -1,13 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
+import { makeT } from "./L10n";
 import type { HistoryEntry, TransferItem } from "./TransferFloat";
 
 const HISTORY_KEY = "squall.transferHistory";
 
 /// 窗口级传输队列（对齐 macOS TransferQueue）：串行执行、暂停=取消+记偏移、(sessionId, taskId) 双键归属
 /// SFTP 面板只负责派发任务，队列与浮窗跨 tab 常驻
-export function useTransferQueue() {
+/// lang 由 App 显式传入：App 自身在 LanguageContext.Provider 之外，useT 只会读到默认 zh
+export function useTransferQueue(lang: string) {
+  const t = makeT(lang);
   const [items, setItems] = useState<TransferItem[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const queueRef = useRef<TransferItem[]>([]);
@@ -201,11 +204,11 @@ export function useTransferQueue() {
       // 用户主动取消：不停留，直接移除
       settle(item.id, false);
       patchQueue((entries) => entries.filter((entry) => entry.id !== item.id));
-      historyPush(item, false, "已取消");
+      historyPush(item, false, t("transfer.cancelledMsg"));
       void pump();
       return;
     }
-    markFailed(item, message || "传输失败");
+    markFailed(item, message || t("transfer.failedMsg"));
   }
 
   async function pauseTransfer(item: TransferItem) {

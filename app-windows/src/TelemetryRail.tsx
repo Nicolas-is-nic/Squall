@@ -34,9 +34,10 @@ const LEVEL_HIGH = 0.92;
 
 /// 错误文案本地化：不把核心错误码直接晾在侧栏
 function friendlyError(raw: string): string {
-  if (/1001|无遥测通道/.test(raw)) return "遥测通道未就绪";
-  if (/panic/i.test(raw)) return "采样异常";
-  return "遥测不可用";
+  // 返回文案键，由调用方 t() 翻译
+  if (/1001|无遥测通道/.test(raw)) return "telemetry.noChannel";
+  if (/panic/i.test(raw)) return "telemetry.panic";
+  return "telemetry.unavailable";
 }
 
 /// KB → 自动单位（M 取整，G/T 保留 1 位小数，与 Mac 预览一致）
@@ -176,8 +177,8 @@ export default function TelemetryRail({ sessionId, clientKey }: Props) {
     <>
       <div className="rail-block">
         <div className="rail-caption">TREND</div>
-        {error && !latest && <div className="rail-error">{friendlyError(error)}</div>}
-        {!error && !latest && <div className="rail-empty">等待采样</div>}
+        {error && !latest && <div className="rail-error">{t(friendlyError(error))}</div>}
+        {!error && !latest && <div className="rail-empty">{t("telemetry.waiting")}</div>}
         <div className="rail-metrics">
           <span style={{ color: "#f5a623" }}>CPU</span>
           <b style={{ color: "#f5a623" }}>{cpu === null ? "--" : `${cpu.toFixed(0)}%`}</b>
@@ -193,7 +194,7 @@ export default function TelemetryRail({ sessionId, clientKey }: Props) {
           {cpuPoints && <polyline points={cpuPoints} fill="none" stroke="#f5a623" strokeWidth="1.2" />}
           {memPoints && <polyline points={memPoints} fill="none" stroke="#5aa9e6" strokeWidth="1.2" />}
         </svg>
-        {latest?.err && <div className="rail-error">{friendlyError(latest.err)}</div>}
+        {latest?.err && <div className="rail-error">{t(friendlyError(latest.err))}</div>}
       </div>
 
       {disks && disks.items.length > 0 && (

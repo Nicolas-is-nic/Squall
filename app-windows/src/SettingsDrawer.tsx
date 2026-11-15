@@ -60,17 +60,17 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
     <div className="drawer-backdrop">
       <div className="drawer">
         <div className="drawer-head">
-          <h2>设置</h2>
-          <button className="drawer-close" onClick={onClose} aria-label="关闭设置">
+          <h2>{t("settings.title")}</h2>
+          <button className="drawer-close" onClick={onClose} aria-label={t("settings.close")}>
             ×
           </button>
         </div>
 
         <div className="settings-scroll">
           <section className="settings-section">
-            <h3>终端</h3>
+            <h3>{t("settings.group.terminal")}</h3>
             <div className="settings-row">
-              <span>字号</span>
+              <span>{t("settings.fontSize")}</span>
               <NumberField
                 value={settings.fontSize}
                 min={12}
@@ -79,7 +79,7 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
               />
             </div>
             <div className="settings-row">
-              <span>回滚行数</span>
+              <span>{t("settings.scrollback")}</span>
               <NumberField
                 value={settings.scrollback}
                 min={100}
@@ -89,22 +89,22 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
               />
             </div>
             <div className="settings-row">
-              <span>光标风格</span>
+              <span>{t("settings.cursorStyle")}</span>
               <select
                 value={settings.cursorStyle}
                 onChange={(event) => set("cursorStyle", event.target.value)}
               >
-                <option value="block">方块</option>
-                <option value="underline">下划线</option>
-                <option value="bar">竖线</option>
+                <option value="block">{t("settings.cursor.block")}</option>
+                <option value="underline">{t("settings.cursor.underline")}</option>
+                <option value="bar">{t("settings.cursor.bar")}</option>
               </select>
             </div>
             <div className="settings-row">
-              <span>光标闪烁</span>
+              <span>{t("settings.cursorBlink")}</span>
               <Toggle checked={settings.cursorBlink} onChange={(value) => set("cursorBlink", value)} />
             </div>
             <div className="settings-row">
-              <span>终端类型</span>
+              <span>{t("settings.terminalType")}</span>
               <input
                 value={settings.terminalType}
                 onChange={(event) => set("terminalType", event.target.value)}
@@ -113,9 +113,9 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
           </section>
 
           <section className="settings-section">
-            <h3>连接</h3>
+            <h3>{t("settings.group.connection")}</h3>
             <div className="settings-row">
-              <span>连接超时</span>
+              <span>{t("settings.connectTimeout")}</span>
               <NumberField
                 value={settings.sshReadyTimeout}
                 min={1000}
@@ -126,7 +126,7 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
               />
             </div>
             <div className="settings-row">
-              <span>Keepalive 间隔</span>
+              <span>{t("settings.keepaliveInterval")}</span>
               <NumberField
                 value={settings.keepaliveInterval}
                 min={0}
@@ -137,7 +137,7 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
               />
             </div>
             <div className="settings-row">
-              <span>Keepalive 上限</span>
+              <span>{t("settings.keepaliveCount")}</span>
               <NumberField
                 value={settings.keepaliveCount}
                 min={1}
@@ -148,52 +148,52 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
           </section>
 
           <section className="settings-section">
-            <h3>通用</h3>
+            <h3>{t("settings.group.general")}</h3>
             <div className="settings-row">
-              <span>本地 Shell</span>
+              <span>{t("settings.localShell")}</span>
               <input
                 value={settings.localShell}
                 onChange={(event) => set("localShell", event.target.value)}
               />
             </div>
             <div className="settings-row settings-row-top">
-              <span>界面语言</span>
+              <span>{t("settings.language")}</span>
               <div className="settings-stack">
                 <select
                   value={settings.language}
                   onChange={(event) => set("language", event.target.value)}
                 >
-                  <option value="system">跟随系统</option>
-                  <option value="zh">中文</option>
+                  <option value="system">{t("settings.language.system")}</option>
+                  <option value="zh">{t("settings.language.zh")}</option>
                   <option value="en">English</option>
                 </select>
-                <em className="settings-hint">切换语言需重启应用</em>
+                <em className="settings-hint">{t("settings.languageHint")}</em>
               </div>
             </div>
           </section>
 
           <section className="settings-section">
-            <h3>SFTP 与传输</h3>
+            <h3>{t("settings.group.sftp")}</h3>
             <div className="settings-row">
-              <span>初始显示隐藏文件</span>
+              <span>{t("settings.showHidden")}</span>
               <Toggle
                 checked={settings.sftpShowHidden}
                 onChange={(value) => set("sftpShowHidden", value)}
               />
             </div>
             <div className="settings-row">
-              <span>拖放传输冲突</span>
+              <span>{t("settings.dragDrop")}</span>
               <select
                 value={settings.dragDrop}
                 onChange={(event) => set("dragDrop", event.target.value)}
               >
-                <option value="ask">询问</option>
-                <option value="overwrite">覆盖</option>
-                <option value="skip">跳过</option>
+                <option value="ask">{t("settings.dragDrop.ask")}</option>
+                <option value="overwrite">{t("settings.dragDrop.overwrite")}</option>
+                <option value="skip">{t("settings.dragDrop.skip")}</option>
               </select>
             </div>
             <div className="settings-row settings-row-top">
-              <span>外部编辑器</span>
+              <span>{t("settings.externalEditor")}</span>
               <div className="settings-stack">
                 <input
                   value={settings.externalEditor}
@@ -220,14 +220,14 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
               </div>
             </div>
             <div className="settings-row">
-              <span>本地面板起始目录</span>
+              <span>{t("settings.startDirLocal")}</span>
               <input
                 value={settings.startDirectoryLocal}
                 onChange={(event) => set("startDirectoryLocal", event.target.value)}
               />
             </div>
             <div className="settings-row">
-              <span>面板自动刷新</span>
+              <span>{t("settings.autoRefresh")}</span>
               <Toggle
                 checked={settings.sftpAutoRefresh}
                 onChange={(value) => set("sftpAutoRefresh", value)}
@@ -241,26 +241,26 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
               />
             </div>
             <div className="settings-row">
-              <span>显示大小列</span>
+              <span>{t("settings.showSizeCol")}</span>
               <Toggle checked={settings.showSize} onChange={(value) => set("showSize", value)} />
             </div>
             <div className="settings-row">
-              <span>显示时间列</span>
+              <span>{t("settings.showMtimeCol")}</span>
               <Toggle checked={settings.showMtime} onChange={(value) => set("showMtime", value)} />
             </div>
           </section>
 
           <section className="settings-section">
-            <h3>连接与重连</h3>
+            <h3>{t("settings.group.reconnect")}</h3>
             <div className="settings-row">
-              <span>启用全局代理</span>
+              <span>{t("settings.globalProxy")}</span>
               <Toggle
                 checked={settings.globalProxy}
                 onChange={(value) => set("globalProxy", value)}
               />
             </div>
             <div className="settings-row">
-              <span>默认代理</span>
+              <span>{t("settings.defaultProxy")}</span>
               <input
                 value={settings.defaultProxy}
                 placeholder="socks5://127.0.0.1:1080"
@@ -268,7 +268,7 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
               />
             </div>
             <div className="settings-row">
-              <span>断线自动重连</span>
+              <span>{t("settings.autoReconnect")}</span>
               <Toggle
                 checked={settings.autoReconnect}
                 onChange={(value) => set("autoReconnect", value)}
