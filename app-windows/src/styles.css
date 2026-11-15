@@ -698,6 +698,16 @@ button.danger {
   gap: 8px;
 }
 
+.transfer-name {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+  color: var(--snow);
+  /* 区内其余文字均有显式字号（kind 12 / percent 11 / state 10），此漏网继承 body 16px 显大 */
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .transfer-kind {
   color: var(--amber);
   font-family: "IBM Plex Mono", monospace;
