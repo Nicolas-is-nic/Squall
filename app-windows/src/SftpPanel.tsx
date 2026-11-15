@@ -6,6 +6,23 @@ import { useT } from "./L10n";
 import TransferFloat, { formatSize } from "./TransferFloat";
 import type { TransferQueueApi } from "./useTransferQueue";
 import type { AppSettings, LocalEntry } from "./types";
+import { open } from "@tauri-apps/plugin-dialog";
+import {
+  addConflict,
+  deleteEdit,
+  getEdit,
+  listConflicts,
+  listEdits,
+  patchEdit,
+  putEdit,
+  settleConflict,
+  stagingPathFor,
+  stagingRoot,
+  subscribeEdits,
+  type EditEntry,
+  type EditConflict,
+  type EditConflictDecision,
+} from "./ExternalEdit";
 
 type Entry = LocalEntry;
 
@@ -38,11 +55,21 @@ type Props = {
   settings: AppSettings;
   transfers: TransferQueueApi;
   onToast: (kind: "ok" | "err" | "info", text: string) => void;
+  /// 设置写回（外部编辑器选择程序后落库）
+  onSettingsChange: (next: AppSettings) => void;
 };
 
 
 /// SFTP 双栏面板（对齐 macOS SftpPanelView）：左本地右远程，导航/表头/右键/拖拽/冲突/传输浮窗
-export default function SftpPanel({ sessionId, clientKey, visible, settings, transfers, onToast }: Props) {
+export default function SftpPanel({
+  sessionId,
+  clientKey,
+  visible,
+  settings,
+  transfers,
+  onToast,
+  onSettingsChange,
+}: Props) {
   const t = useT();
   const [remotePath, setRemotePath] = useState("");
   const [remoteEntries, setRemoteEntries] = useState<Entry[]>([]);
@@ -57,6 +84,9 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
   const [conflict, setConflict] = useState<ConflictRequest | null>(null);
   /// 外部文件拖入窗口时高亮远程栏（视觉反馈；坐标命不中也照常上传）
   const [externalDrag, setExternalDrag] = useState(false);
+  /// 外部编辑登记表版本号：注册表是模块级单例，改动后靠它触发重渲染
+  const [editTick, setEditTick] = useState(0);
+  const [editBusy, setEditBusy] = useState(false);
   /// 卸载时用于清队列的会话 id（分屏换焦只换会话不卸载，不能在 sessionId 变化时清）
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
@@ -70,6 +100,59 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
     entry: Entry;
   } | null>(null);
 
+  /// 外部编辑：订阅模块级登记表（跨面板重挂保留），并同步设置里的隐藏文件开关
+  useEffect(() => subscribeEdits(() => setEditTick((value) => value + 1)), []);
+  useEffect(() => {
+    setShowHiddenLocal(settings.sftpShowHidden);
+    setShowHiddenRemote(settings.sftpShowHidden);
+  }, [settings.sftpShowHidden]);
+  const edits = useMemo(() => listEdits(sessionId), [sessionId, editTick]);
+  const editConflicts = useMemo(() => listConflicts(sessionId), [sessionId, editTick]);
+  const editByRemote = useMemo(() => {
+    const map = new Map<string, EditEntry>();
+    for (const entry of edits) map.set(entry.remotePath, entry);
+    return map;
+  }, [edits]);
+  const dirtyCount = edits.filter((entry) => entry.dirty).length;
+  /// 当前远程目录内有未回传修改的文件名集合（行首警示圆点用）
+  const dirtyRemoteNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of edits) {
+      if (!entry.dirty) continue;
+      const prefix = remotePath ? `${remotePath.replace(/\/+$/, "")}/` : "/";
+      if (entry.remotePath.startsWith(prefix)) {
+        set.add(entry.remotePath.slice(prefix.length).split("/")[0]);
+      }
+    }
+    return set;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [edits, remotePath]);
+
+  /// 暂存文件变更监听：2 秒轮询 size + mtime，首次变化标记 dirty（不用文件系统事件）
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      // 面板隐藏（切回终端视图/后台标签）不轮询；dirty 是终态、downloading 在途无意义，都跳过
+      if (!visibleRef.current) return;
+      for (const entry of listEdits(sessionIdRef.current)) {
+        if (entry.dirty || entry.downloading) continue;
+        void invoke<{ size: number; isDir: boolean; mtime: number } | null>("local_stat", {
+          path: entry.staging,
+        })
+          .then((stat) => {
+            if (!stat) return;
+            if (stat.size === entry.lastSize && stat.mtime === entry.lastMtime) return;
+            patchEdit(entry.key, {
+              lastSize: stat.size,
+              lastMtime: stat.mtime,
+              dirty: true,
+            });
+          })
+          .catch(() => {});
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const remoteBackRef = useRef<string[]>([]);
   const localBackRef = useRef<string[]>([]);
   const listWaiters = useRef<Map<number, { resolve: (e: Entry[]) => void; reject: (e: unknown) => void }>>(
@@ -81,6 +164,10 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
   const doneCache = useRef<Map<number, { ok: boolean; code?: number; message?: string }>>(new Map());
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const onSettingsChangeRef = useRef(onSettingsChange);
+  onSettingsChangeRef.current = onSettingsChange;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
 
 
   // MARK: 初始装载
@@ -687,6 +774,188 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
     await refreshRemote(remotePath);
   }
 
+  // MARK: 外部编辑器
+
+  /// 取外部程序路径：为空时弹 exe 选择器并写回设置（对齐 Mac：为空必须先选一次）
+  async function ensureEditorApp(): Promise<string> {
+    const current = settingsRef.current.externalEditor.trim();
+    if (current) return current;
+    const picked = await open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: t("sftp.edit.pick.exeFilter"), extensions: ["exe"] }],
+    }).catch(() => null);
+    const path = Array.isArray(picked) ? picked[0] : picked;
+    if (!path) return "";
+    onSettingsChangeRef.current({ ...settingsRef.current, externalEditor: path });
+    return path;
+  }
+
+  /// 本地文件直接用外部程序打开
+  async function openLocalWithEditor(fullPath: string) {
+    const app = await ensureEditorApp();
+    if (!app) return;
+    await invoke("open_with_app", { path: fullPath, app }).catch((error) =>
+      onToast("err", String(error)),
+    );
+  }
+
+  /// 远端文件：下载到暂存后打开；已有暂存则直接打开（下载在途只提示，不重复入队）
+  async function openRemoteWithEditor(entry: Entry) {
+    const fullRemote = remoteJoin(remotePath, entry.name);
+    const existing = getEdit(sessionId, fullRemote);
+    if (existing) {
+      if (existing.downloading) {
+        onToast("info", t("sftp.edit.downloading"));
+        return;
+      }
+      const app = await ensureEditorApp();
+      if (!app) return;
+      await invoke("open_with_app", { path: existing.staging, app }).catch((error) =>
+        onToast("err", String(error)),
+      );
+      return;
+    }
+    const stat = await remoteCall({ op: "stat", path: fullRemote }).catch(() => null);
+    if (!stat) {
+      onToast("err", t("sftp.edit.remoteMissing"));
+      return;
+    }
+    const size = Number(stat.size ?? 0);
+    if (size > 20 * 1024 * 1024) {
+      onToast("err", t("sftp.edit.tooLarge", formatSize(size)));
+      return;
+    }
+    const app = await ensureEditorApp();
+    if (!app) return;
+    const root = await stagingRoot().catch(() => "");
+    if (!root) return;
+    const staging = stagingPathFor(root, sessionId, fullRemote);
+    // 基线必须是下载前这次 stat（列表值可能是几分钟前的，会导致回传必然误报冲突）
+    const baseSize = size;
+    const baseMtime = Number(stat.mtime ?? 0);
+    await invoke("local_mkdir_all", { path: localParent(staging) }).catch(() => {});
+    // 入队前先登记 downloading 态：在途期间再点「打开」不会重复入队覆盖暂存
+    putEdit({
+      key: `${sessionId}:${fullRemote}`,
+      sessionId,
+      remotePath: fullRemote,
+      staging,
+      baseSize,
+      baseMtime,
+      lastSize: 0,
+      lastMtime: 0,
+      dirty: false,
+      uploading: false,
+      downloading: true,
+    });
+    transfers.enqueue(sessionId, "download", staging, fullRemote, size, 0, (ok) => {
+      if (!ok) {
+        // 下载取消/失败：清掉在途登记，不留半截状态
+        deleteEdit(`${sessionId}:${fullRemote}`);
+        return;
+      }
+      void invoke<{ size: number; mtime: number } | null>("local_stat", { path: staging })
+        .then(async (localStat) => {
+          if (!localStat) return;
+          patchEdit(`${sessionId}:${fullRemote}`, {
+            lastSize: localStat.size,
+            lastMtime: localStat.mtime,
+            downloading: false,
+          });
+          await invoke("open_with_app", { path: staging, app }).catch((error) =>
+            onToast("err", String(error)),
+          );
+        })
+        .catch((error) => onToast("err", String(error)));
+    });
+  }
+
+  /// 放弃修改：暂存副本进系统回收站（永久删在 Mac 代码评审里是被修掉的 P1）；
+  /// 回收站失败时保留登记项并提示——残留副本若被会话清理删除就找不回了
+  async function discardEdit(entry: EditEntry) {
+    const failed = await invoke("recycle_path", { path: entry.staging, isDir: false }).then(
+      () => false,
+      () => true,
+    );
+    if (failed) {
+      onToast("err", t("sftp.edit.discardFailed"));
+      return;
+    }
+    deleteEdit(entry.key);
+  }
+
+  /// 回传：远端与基线不一致时弹三选；同一暂存同时只允许一条回传
+  async function uploadEdit(fullRemote: string) {
+    const entry = getEdit(sessionId, fullRemote);
+    if (!entry || entry.uploading) return;
+    patchEdit(entry.key, { uploading: true });
+    try {
+      const stat = await remoteCall({ op: "stat", path: fullRemote }).catch(() => null);
+      if (!stat) {
+        onToast("err", t("sftp.edit.remoteMissing"));
+        return;
+      }
+      const size = Number(stat.size ?? 0);
+      const mtime = Number(stat.mtime ?? 0);
+      let target = fullRemote;
+      if (size !== entry.baseSize || mtime !== entry.baseMtime) {
+        const decision = await new Promise<EditConflictDecision>((resolve) => {
+          addConflict({
+            key: entry.key,
+            sessionId,
+            remotePath: fullRemote,
+            name: baseName(fullRemote),
+            resolve,
+          });
+        });
+        if (decision.type === "abort") return;
+        if (decision.type === "discard") {
+          await discardEdit(entry);
+          return;
+        }
+        if (decision.type === "saveAs") {
+          const dir = remoteParent(fullRemote);
+          const preferred = editedName(baseName(fullRemote));
+          target = remoteJoin(dir, await uniqueRemoteName(dir, preferred));
+        }
+      }
+      // 冲突决议耗时期间登记项可能被会话结束/放弃路径清掉：复查，防 0 字节覆盖链
+      const fresh = getEdit(sessionId, fullRemote);
+      if (!fresh) return;
+      const localSize = await invoke<number>("local_size", { path: entry.staging });
+      const ok = await new Promise<boolean>((resolve) => {
+        transfers.enqueue(sessionId, "upload", entry.staging, target, localSize, 0, resolve);
+      });
+      if (!ok) return;
+      await invoke("local_remove", { path: entry.staging, isDir: false }).catch(() => {});
+      deleteEdit(entry.key);
+      onToast("ok", t("sftp.edit.uploaded", baseName(target)));
+    } finally {
+      patchEdit(entry.key, { uploading: false });
+    }
+  }
+
+  async function discardRemoteEdit(fullRemote: string) {
+    const entry = getEdit(sessionId, fullRemote);
+    if (!entry) return;
+    await discardEdit(entry);
+  }
+
+  /// 全部回传：串行执行，并发时后者直接跳过（uploading 标记兜底）
+  async function uploadAllEdits() {
+    if (editBusy) return;
+    setEditBusy(true);
+    try {
+      for (const entry of listEdits(sessionId)) {
+        if (!entry.dirty) continue;
+        await uploadEdit(entry.remotePath);
+      }
+    } finally {
+      setEditBusy(false);
+    }
+  }
+
   // MARK: 渲染
 
   // 组件卸载（关 tab / 会话断开导致 SFTP 层卸载）时，移除该会话残留队列条目，
@@ -763,6 +1032,33 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
   }, [visible, remotePath]);
   return (
     <div className={`sftp-panel ${visible ? "" : "hidden"}`} onClick={() => setMenu(null)}>
+      {dirtyCount > 0 && (
+        <div className="edit-pending">
+          <span>{t("sftp.edit.pending", dirtyCount)}</span>
+          <button className="primary" disabled={editBusy} onClick={() => void uploadAllEdits()}>
+            {t("sftp.edit.uploadAll")}
+          </button>
+        </div>
+      )}
+      {editConflicts.map((item) => (
+        <div className="modal-backdrop" key={item.key}>
+          <div className="modal">
+            <h2>{t("sftp.edit.conflict.title")}</h2>
+            <p className="hint">{t("sftp.edit.conflict.body", item.name)}</p>
+            <div className="modal-actions">
+              <button className="danger-text" onClick={() => settleConflict(item.key, { type: "overwrite" })}>
+                {t("sftp.edit.conflict.overwrite")}
+              </button>
+              <button onClick={() => settleConflict(item.key, { type: "saveAs" })}>
+                {t("sftp.edit.conflict.saveAs")}
+              </button>
+              <button className="primary" onClick={() => settleConflict(item.key, { type: "discard" })}>
+                {t("sftp.edit.conflict.discard")}
+              </button>
+            </div>
+          </div>
+        </div>
+      ))}
       <div className={`sftp-panes ${externalDrag ? "external-drag" : ""}`}>
         <FilePane
           title="本地"
@@ -848,6 +1144,7 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
           showDate={settings.showMtime}
           showMode
           useHiddenFlag={false}
+          dirtyNames={dirtyRemoteNames}
           selection={selection?.side === "remote" ? selection.name : null}
           onSelect={(name) => setSelection({ side: "remote", name })}
           onOpen={(target) => openRemote(target)}
@@ -928,6 +1225,50 @@ export default function SftpPanel({ sessionId, clientKey, visible, settings, tra
                 {menu.side === "local" ? "上传" : "下载"}
               </button>
             )}
+            {!menu.entry.isDir &&
+              (menu.side === "local" ? (
+                <button
+                  onClick={() => {
+                    const target = menu.entry;
+                    setMenu(null);
+                    void openLocalWithEditor(localJoin(localPath, target.name));
+                  }}
+                >
+                  {t("sftp.edit.open")}
+                </button>
+              ) : editByRemote.get(remoteJoin(remotePath, menu.entry.name))?.dirty ? (
+                <>
+                  <button
+                    onClick={() => {
+                      const fullRemote = remoteJoin(remotePath, menu.entry.name);
+                      setMenu(null);
+                      void uploadEdit(fullRemote);
+                    }}
+                  >
+                    {t("sftp.edit.upload")}
+                  </button>
+                  <button
+                    className="danger-text"
+                    onClick={() => {
+                      const fullRemote = remoteJoin(remotePath, menu.entry.name);
+                      setMenu(null);
+                      void discardRemoteEdit(fullRemote);
+                    }}
+                  >
+                    {t("sftp.edit.discard")}
+                  </button>
+                </>
+              ) : (
+                <button
+                  onClick={() => {
+                    const target = menu.entry;
+                    setMenu(null);
+                    void openRemoteWithEditor(target);
+                  }}
+                >
+                  {t("sftp.edit.open")}
+                </button>
+              ))}
             <button
               onClick={() => {
                 setRenameTarget({ side: menu.side, entry: menu.entry, name: menu.entry.name });
@@ -1082,6 +1423,7 @@ function FilePane({
   showDate,
   showMode,
   useHiddenFlag,
+  dirtyNames,
   selection,
   onSelect,
   onOpen,
@@ -1111,6 +1453,8 @@ function FilePane({
   showMode: boolean;
   /// 本地面板按 Windows 隐藏属性过滤
   useHiddenFlag: boolean;
+  /// 远程面板：有未回传修改的文件名集合（行首警示圆点）
+  dirtyNames?: Set<string>;
   selection: string | null;
   onSelect: (name: string) => void;
   onOpen: (target: string) => void;
@@ -1129,6 +1473,7 @@ function FilePane({
   onDropEntry: (payload: DropPayload) => void;
   onMenu: (entry: Entry, x: number, y: number) => void;
 }) {
+  const t = useT();
   const visible = useMemo(
     () =>
       showHidden
@@ -1266,6 +1611,7 @@ function FilePane({
             <span className={`sftp-icon ${entry.isDir ? "dir" : ""}`}>
               {entry.isDir ? "▸" : entry.isSymlink ? "↗" : "·"}
             </span>
+            {dirtyNames?.has(entry.name) && <span className="edit-dirty" title={t("sftp.edit.upload")} />}
             <span className="sftp-name">
               {entry.name}
               {entry.isSymlink ? " ↗" : ""}
@@ -1504,6 +1850,13 @@ function bumpedName(name: string, n: number): string {
   let stem = dot > 0 ? name.slice(0, dot) : name;
   if (stem.endsWith("-1")) stem = stem.slice(0, -2);
   return `${stem}-${n}${ext}`;
+}
+
+/// 外部编辑「另存为副本」的远端首选名：<原名>-edited[.ext]（占用时由 uniqueRemoteName 递增）
+function editedName(name: string): string {
+  const dot = name.lastIndexOf(".");
+  if (dot > 0) return `${name.slice(0, dot)}-edited${name.slice(dot)}`;
+  return `${name}-edited`;
 }
 
 

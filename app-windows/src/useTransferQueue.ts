@@ -25,6 +25,19 @@ export function useTransferQueue() {
     setQueue(fn(queueRef.current));
   }
 
+  /// 完成回调只触发一次：先摘除再调用，避免重入/重复结算（外部编辑器下载等待用）
+  function settle(id: string, ok: boolean) {
+    const entry = queueRef.current.find((item) => item.id === id);
+    if (!entry?.onFinish) return;
+    const callback = entry.onFinish;
+    entry.onFinish = undefined;
+    try {
+      callback(ok);
+    } catch {
+      // 回调异常不拖垮队列
+    }
+  }
+
   function historyPush(item: TransferItem, ok: boolean, message: string) {
     const entry: HistoryEntry = {
       kind: item.kind,
@@ -60,6 +73,7 @@ export function useTransferQueue() {
     remotePathValue: string,
     total: number,
     offset: number,
+    onFinish?: (ok: boolean) => void,
   ) {
     const item: TransferItem = {
       id: crypto.randomUUID(),
@@ -75,6 +89,7 @@ export function useTransferQueue() {
       speed: 0,
       state: "queued",
       message: "",
+      onFinish,
     };
     setQueue([...queueRef.current, item]);
     void pump();
@@ -137,6 +152,7 @@ export function useTransferQueue() {
       ),
     );
     historyPush({ ...item, state: "failed", message: text }, false, text);
+    settle(item.id, false);
     void pump();
   }
 
@@ -165,6 +181,7 @@ export function useTransferQueue() {
         ),
       );
       historyPush({ ...item, transferred: item.total }, true, "");
+      settle(item.id, true);
       refreshHooks.current.get(sessionId)?.(item.kind);
       void pump();
       return;
@@ -172,12 +189,17 @@ export function useTransferQueue() {
     if (code === 4004 && item.state === "paused") {
       // 暂停触发的取消：保留偏移，等续传重新入队
       patchQueue((entries) =>
-        entries.map((entry) => (entry.id === item.id ? { ...entry, taskId: undefined } : entry)),
+        entries.map((entry) =>
+          entry.id === item.id
+            ? { ...entry, taskId: undefined, pausedAt: undefined, stalled: false }
+            : entry,
+        ),
       );
       return;
     }
     if (code === 4004) {
       // 用户主动取消：不停留，直接移除
+      settle(item.id, false);
       patchQueue((entries) => entries.filter((entry) => entry.id !== item.id));
       historyPush(item, false, "已取消");
       void pump();
@@ -192,7 +214,9 @@ export function useTransferQueue() {
     // 避免用户在取消回执到达前续传，两个任务同时 append 同一个本地文件
     patchQueue((entries) =>
       entries.map((entry) =>
-        entry.id === item.id ? { ...entry, state: "paused", offset: entry.transferred } : entry,
+        entry.id === item.id
+          ? { ...entry, state: "paused", offset: entry.transferred, pausedAt: Date.now(), stalled: false }
+          : entry,
       ),
     );
     if (taskId !== undefined) {
@@ -215,13 +239,23 @@ export function useTransferQueue() {
     }
     patchQueue((entries) =>
       entries.map((entry) =>
-        entry.id === item.id ? { ...entry, state: "queued", offset, transferred: offset } : entry,
+        entry.id === item.id
+          ? {
+              ...entry,
+              state: "queued",
+              offset,
+              transferred: offset,
+              pausedAt: undefined,
+              stalled: false,
+            }
+          : entry,
       ),
     );
     void pump();
   }
 
   async function cancelTransfer(item: TransferItem) {
+    settle(item.id, false);
     if (item.taskId !== undefined) {
       await invoke("transfer_cancel", { sessionId: item.sessionId, taskId: item.taskId }).catch(
         () => {},
@@ -234,12 +268,18 @@ export function useTransferQueue() {
 
   /// 会话关闭/断线：移除该会话全部条目（含停留态），并继续驱动其他会话
   function dropSession(sessionId: number) {
+    for (const entry of queueRef.current) {
+      if (entry.sessionId === sessionId) settle(entry.id, false);
+    }
     setQueue(queueRef.current.filter((entry) => entry.sessionId !== sessionId));
     void pump();
   }
 
   /// 一次性移除全部排队项（用户主动的可见操作，不弹确认）
   function cancelQueued() {
+    for (const entry of queueRef.current) {
+      if (entry.state === "queued") settle(entry.id, false);
+    }
     setQueue(queueRef.current.filter((entry) => entry.state !== "queued"));
     void pump();
   }
@@ -335,15 +375,30 @@ export function useTransferQueue() {
     }
   }, []);
 
-  // 完成/失败停留 4 秒清扫：每 1 秒扫一次，无停留态条目时直接跳过
+  // 1 秒清扫：完成/失败停留 4 秒后移除；暂停超过 30 秒无回执置 stalled（只改文案，不清 taskId）
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (!queueRef.current.some((entry) => entry.finishedAt !== undefined)) return;
-      const now = Date.now();
-      const next = queueRef.current.filter(
-        (entry) => entry.finishedAt === undefined || now - entry.finishedAt < 4000,
+      const needsCleanup = queueRef.current.some((entry) => entry.finishedAt !== undefined);
+      const needsStall = queueRef.current.some(
+        (entry) => entry.state === "paused" && entry.taskId !== undefined && !entry.stalled,
       );
-      if (next.length !== queueRef.current.length) setQueue(next);
+      if (!needsCleanup && !needsStall) return;
+      const now = Date.now();
+      const next = queueRef.current
+        .filter((entry) => entry.finishedAt === undefined || now - entry.finishedAt < 4000)
+        .map((entry) =>
+          entry.state === "paused" &&
+          entry.taskId !== undefined &&
+          !entry.stalled &&
+          entry.pausedAt !== undefined &&
+          now - entry.pausedAt >= 30000
+            ? { ...entry, stalled: true }
+            : entry,
+        );
+      const changed =
+        next.length !== queueRef.current.length ||
+        next.some((entry, index) => entry !== queueRef.current[index]);
+      if (changed) setQueue(next);
     }, 1000);
     return () => window.clearInterval(timer);
     // 仅挂载一次

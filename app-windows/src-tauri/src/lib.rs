@@ -26,10 +26,11 @@ fn create_local_session(
     cols: u16,
     rows: u16,
     command: String,
+    terminal_type: String,
     client_key: String,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<u64, String> {
-    hub.create_local(app, cols, rows, command, client_key, on_data).map_err(err_text)
+    hub.create_local(app, cols, rows, command, terminal_type, client_key, on_data).map_err(err_text)
 }
 
 #[tauri::command]
@@ -332,6 +333,8 @@ fn base64_encode(data: &[u8]) -> String {
 pub fn run() {
     // 日志最先初始化：后续所有错误与事件可落盘
     crate::logging::init(&store::data_dir());
+    // 外部编辑器暂存根：启动清空，避免残留过期副本（暂存目录只存活于单次运行）
+    let _ = std::fs::remove_dir_all(store::data_dir().join("editor-staging"));
     tauri::Builder::default()
         // 单实例锁必须最先注册：二次启动时取消最小化并聚焦已有窗口
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -389,6 +392,9 @@ pub fn run() {
             localfs::local_read_text,
             localfs::local_read_bytes,
             localfs::local_write_bytes,
+            localfs::editor_staging_root,
+            localfs::open_with_app,
+            localfs::recycle_path,
         ])
         .run(tauri::generate_context!())
         .expect("Squall 启动失败");

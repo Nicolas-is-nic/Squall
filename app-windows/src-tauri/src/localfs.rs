@@ -26,6 +26,8 @@ pub struct LocalEntry {
 pub struct LocalStat {
     pub size: u64,
     pub is_dir: bool,
+    /// Unix 秒（外部编辑器变更检测用）
+    pub mtime: i64,
 }
 
 /// 当前用户主目录
@@ -131,6 +133,12 @@ pub fn local_stat(path: String) -> Option<LocalStat> {
     Some(LocalStat {
         size: meta.len(),
         is_dir: meta.is_dir(),
+        mtime: meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|dur| dur.as_secs() as i64)
+            .unwrap_or(0),
     })
 }
 
@@ -152,6 +160,90 @@ pub fn local_write_bytes(path: String, data: Vec<u8>) -> Result<(), String> {
         let _ = fs::create_dir_all(parent);
     }
     fs::write(&target, data).map_err(|err| format!("写入文件失败: {err}"))
+}
+
+/// 外部编辑器暂存根目录：返回并确保存在（启动时由 lib.rs 清空）
+#[tauri::command]
+pub fn editor_staging_root() -> Result<String, String> {
+    let root = crate::store::data_dir().join("editor-staging");
+    fs::create_dir_all(&root).map_err(|err| format!("创建暂存目录失败: {err}"))?;
+    Ok(root.to_string_lossy().to_string())
+}
+
+/// 用外部程序打开文件；app 为空时走系统默认关联
+#[tauri::command]
+pub fn open_with_app(path: String, app: String) -> Result<(), String> {
+    let target = resolve(&path);
+    let app = app.trim();
+    #[cfg(windows)]
+    {
+        if app.is_empty() {
+            // start 的第一个参数是窗口标题，必须显式给空串，否则带空格的路径会被当成标题
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "", &target.to_string_lossy()])
+                .spawn()
+                .map_err(|err| format!("打开文件失败: {err}"))?;
+        } else {
+            std::process::Command::new(app)
+                .arg(&target)
+                .spawn()
+                .map_err(|err| format!("启动外部程序失败: {err}"))?;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if !app.is_empty() {
+            cmd.arg("-a").arg(app);
+        }
+        cmd.arg(&target)
+            .spawn()
+            .map_err(|err| format!("打开文件失败: {err}"))?;
+    }
+    Ok(())
+}
+
+/// 移入系统回收站（暂存副本放弃修改时用）；非 Windows 开发环境退化为直接删除
+#[tauri::command]
+pub async fn recycle_path(path: String, is_dir: bool) -> Result<(), String> {
+    // PowerShell + Add-Type 一次约 0.5-2s：同步命令在主线程执行会冻结全部 invoke，
+    // 放到阻塞线程池（与 sftp_call 同模式）
+    tauri::async_runtime::spawn_blocking(move || recycle_path_blocking(path, is_dir))
+        .await
+        .map_err(|e| format!("回收站线程失败: {e}"))?
+}
+
+fn recycle_path_blocking(path: String, is_dir: bool) -> Result<(), String> {
+    let target = resolve(&path);
+    if !target.exists() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        // 路径按 PowerShell 单引号规则转义，避免注入与引号截断
+        let text = target.to_string_lossy().replace('\'', "''");
+        let method = if is_dir { "DeleteDirectory" } else { "DeleteFile" };
+        let script = format!(
+            "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::{method}('{text}','OnlyErrorDialogs','SendToRecycleBin')"
+        );
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .status()
+            .map_err(|err| format!("调用回收站失败: {err}"))?;
+        if !status.success() {
+            return Err("移入回收站失败".into());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let result = if is_dir {
+            fs::remove_dir_all(&target)
+        } else {
+            fs::remove_file(&target)
+        };
+        result.map_err(|err| format!("删除失败: {err}"))?;
+    }
+    Ok(())
 }
 
 /// 展开 `~` 与空路径（空 = 主目录）

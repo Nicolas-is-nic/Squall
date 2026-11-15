@@ -21,6 +21,11 @@ export type TransferItem = {
   message: string;
   /// 完成/失败时间戳（毫秒）：非空即处于 4 秒停留期，由队列清扫
   finishedAt?: number;
+  /// 暂停时间戳：超过 30 秒未收到取消回执时置 stalled（只切文案，不清 taskId）
+  pausedAt?: number;
+  stalled?: boolean;
+  /// 完成回调（外部编辑器下载等待用）：仅 finish/cancel/cancelQueued/dropSession/派发失败触发一次
+  onFinish?: (ok: boolean) => void;
 };
 
 /// 传输历史记录（localStorage 持久化形态）
@@ -155,7 +160,7 @@ export default function TransferFloat({
               <div style={{ width: item.state === "queued" ? 0 : `${percent(item)}%` }} />
             </div>
             <div className="transfer-row-foot">
-              <span className="transfer-state" title={item.message}>
+              <span className={`transfer-state ${item.stalled ? "alert" : ""}`} title={item.message}>
                 {stateText(item, t)}
               </span>
               {item.state === "running" && item.speed > 0 && (
@@ -205,7 +210,8 @@ function stateText(item: TransferItem, t: ReturnType<typeof useT>): string {
     case "running":
       return t("transfer.state.running");
     case "paused":
-      return t("transfer.state.paused");
+      if (item.stalled) return t("transfer.state.pauseStalled");
+      return item.taskId !== undefined ? t("transfer.state.pausing") : t("transfer.state.paused");
     case "queued":
       return t("transfer.state.queued");
     case "done":

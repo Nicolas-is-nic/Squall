@@ -8,6 +8,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
 import type { AuthPrompt, Connection, Envelope, HostKeyPrompt } from "./types";
+import { clearEditSession, removeSessionStaging } from "./ExternalEdit";
 import "@xterm/xterm/css/xterm.css";
 
 /// 终端主题两套（取值对齐 macOS TerminalTheme：琥珀暗 / 纸白，勿手改数值）
@@ -64,6 +65,17 @@ function terminalThemeFor(theme: string): { [key: string]: string } {
   return TERMINAL_THEMES[theme] ?? TERMINAL_THEMES.dark;
 }
 
+/// 重连相位（与 Mac ReconnectPhase 对齐；键是窗格，不是会话）
+type ReconnectPhase =
+  | { kind: "waiting"; attempt: number; nextRetryAt: number }
+  | { kind: "connecting"; attempt: number }
+  | { kind: "authenticating"; attempt: number };
+
+const MAX_ATTEMPTS = 5;
+const RETRY_DELAYS = [1, 2, 4, 8, 16];
+/// 事件信封版本：不匹配只记日志，不硬拒（契约 2）
+const CONTRACT_VER = 4;
+
 type Props = {
   tabId: string;
   connection: Connection;
@@ -79,10 +91,13 @@ type Props = {
   keepaliveCount: number;
   localShell: string;
   clientKey: string;
+  autoReconnect: boolean;
   onToast: (kind: "ok" | "err" | "info", text: string) => void;
   onOpenQuickCommands: (broadcast: boolean) => void;
   onStatus: (tabId: string, status: string) => void;
   onSession: (tabId: string, sessionId: number | null) => void;
+  /// 放弃窗格：重连失败/取消/正常退出时把窗格退回引导页
+  onAbandon: (tabId: string) => void;
 };
 
 export default function TerminalPane({
@@ -100,15 +115,19 @@ export default function TerminalPane({
   keepaliveCount,
   localShell,
   clientKey,
+  autoReconnect,
   onStatus,
   onSession,
   onToast,
   onOpenQuickCommands,
+  onAbandon,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const sessionRef = useRef<number | null>(null);
+  /// 最近一次建成的会话 id：关标签/关窗格时卸载清理用它删暂存目录
+  const lastSessionRef = useRef<number | null>(null);
   const dataDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const activeRef = useRef(active);
   const onStatusRef = useRef(onStatus);
@@ -116,8 +135,14 @@ export default function TerminalPane({
   const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyPrompt | null>(null);
   const [authPrompt, setAuthPrompt] = useState<AuthPrompt | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [reconnect, setReconnect] = useState<ReconnectPhase | null>(null);
+  const [unstable, setUnstable] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const t = useT();
   const [authAnswers, setAuthAnswers] = useState<string[]>([]);
+  /// 语言热切换后挂载期闭包（事件回调/状态机）仍取最新翻译函数
+  const tRef = useRef(t);
+  tRef.current = t;
 
   activeRef.current = active;
   onStatusRef.current = onStatus;
@@ -126,6 +151,35 @@ export default function TerminalPane({
 
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
+
+  /// 建连参数与开关每渲染刷新：事件回调是挂载时注册的一次性闭包，不能直接读 props
+  const latestRef = useRef({
+    autoReconnect,
+    terminalType,
+    sshReadyTimeout,
+    keepaliveInterval,
+    keepaliveCount,
+    localShell,
+    onAbandon,
+  });
+  latestRef.current = {
+    autoReconnect,
+    terminalType,
+    sshReadyTimeout,
+    keepaliveInterval,
+    keepaliveCount,
+    localShell,
+    onAbandon,
+  };
+
+  /// 重连内部状态（state 只负责渲染，判定一律读 ref）
+  const phaseRef = useRef<ReconnectPhase | null>(null);
+  const attemptsRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
+  const disposedRef = useRef(false);
+  const retryNowRef = useRef<() => void>(() => {});
+  const cancelRef = useRef<() => void>(() => {});
+
   function report(status: string) {
     onStatusRef.current(tabId, status);
   }
@@ -134,6 +188,7 @@ export default function TerminalPane({
     const host = hostRef.current;
     if (!host) return;
     let disposed = false;
+    disposedRef.current = false;
 
     const term = new Terminal({
       fontFamily: '"Maple Mono", "Cascadia Mono", monospace',
@@ -190,9 +245,6 @@ export default function TerminalPane({
     term.writeln(`Squall 疾风终端 / ${label}`);
     term.writeln("");
 
-    const channel = new Channel<ArrayBuffer>();
-    channel.onmessage = (data) => term.write(new Uint8Array(data));
-
     const dataDisposable = term.onData((data) => {
       const id = sessionRef.current;
       if (id !== null) {
@@ -221,24 +273,55 @@ export default function TerminalPane({
     observer.observe(host);
 
     let unlisten: (() => void) | undefined;
+    let warnedVer = false;
 
-    const start = () => {
+    function clearTimers() {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+
+    function setPhase(next: ReconnectPhase | null) {
+      phaseRef.current = next;
+      setReconnect(next);
+    }
+
+    function clearReconnect() {
+      clearTimers();
+      attemptsRef.current = 0;
+      setPhase(null);
+    }
+
+    /// 结束窗格：清状态并退回引导页；toastText 非空时先提示
+    function abandon(toastText?: string) {
+      clearReconnect();
+      if (toastText) onToastRef.current("err", toastText);
+      latestRef.current.onAbandon(tabId);
+    }
+
+    /// 单次尝试：新建 Channel 与会话，成功与否都由事件推进（禁止以调用返回当成功）
+    function startSession(reconnectAttempt?: number) {
+      const conn = connectionRef.current;
+      const cfg = latestRef.current;
+      const channel = new Channel<ArrayBuffer>();
+      channel.onmessage = (data) => term.write(new Uint8Array(data));
+
       let create: Promise<number>;
-      if (connection.kind === "local") {
+      if (conn.kind === "local") {
         create = invoke<number>("create_local_session", {
           cols: term.cols,
           rows: term.rows,
-          command: localShell,
+          command: cfg.localShell,
+          terminalType: cfg.terminalType,
           clientKey,
           onData: channel,
         });
-      } else if (connection.bookmarkId) {
+      } else if (conn.bookmarkId) {
         // 书签连接：跳板链与凭据由后端解析
         create = invoke<number>("create_ssh_session_for_bookmark", {
           cols: term.cols,
           rows: term.rows,
           clientKey,
-          bookmarkId: connection.bookmarkId,
+          bookmarkId: conn.bookmarkId,
           onData: channel,
         });
       } else {
@@ -250,22 +333,28 @@ export default function TerminalPane({
             kind: "ssh",
             cols: term.cols,
             rows: term.rows,
-            ssh_ready_timeout: sshReadyTimeout,
-            keepalive_interval_ms: keepaliveInterval,
-            keepalive_count_max: keepaliveCount,
+            ssh_ready_timeout: cfg.sshReadyTimeout,
+            keepalive_interval_ms: cfg.keepaliveInterval,
+            keepalive_count_max: cfg.keepaliveCount,
             ssh: {
-              host: connection.host,
-              port: connection.port,
-              username: connection.username,
-              term: terminalType,
-              auth: { Password: { password: connection.password } },
+              host: conn.host,
+              port: conn.port,
+              username: conn.username,
+              term: cfg.terminalType,
+              auth: { Password: { password: conn.password } },
             },
           }),
           onData: channel,
         });
       }
 
-      report(connection.kind === "local" ? "正在启动本地终端..." : "正在连接...");
+      report(
+        conn.kind === "local"
+          ? "正在启动本地终端..."
+          : reconnectAttempt
+            ? `正在重连（第 ${reconnectAttempt}/${MAX_ATTEMPTS} 次）`
+            : "正在连接...",
+      );
       void create
         .then((id) => {
           if (disposed) {
@@ -273,13 +362,77 @@ export default function TerminalPane({
             return;
           }
           sessionRef.current = id;
+          lastSessionRef.current = id;
           onSession(tabId, id);
         })
         .catch((error) => {
           term.writeln(`连接失败：${String(error)}`);
           report(`连接失败：${String(error)}`);
           onSession(tabId, null);
+          if (reconnectAttempt !== undefined) {
+            // 建连调用本身抛错（配置/句柄），认证类不再重试
+            const code = Number(/(\b2\d{3}\b)/.exec(String(error))?.[1] ?? 0);
+            if (code >= 2000 && code < 3000) {
+              abandon(tRef.current("ssh.reconnect.authFailed"));
+              return;
+            }
+            scheduleReconnect(reconnectAttempt + 1);
+          }
         });
+    }
+
+    /// 排下一次尝试：n 超过上限即收尾
+    function scheduleReconnect(n: number) {
+      if (disposed) return;
+      if (n > MAX_ATTEMPTS) {
+        abandon(tRef.current("ssh.reconnect.failed"));
+        return;
+      }
+      if (!latestRef.current.autoReconnect) {
+        abandon();
+        return;
+      }
+      const delay = RETRY_DELAYS[Math.min(n - 1, RETRY_DELAYS.length - 1)];
+      attemptsRef.current = n;
+      clearTimers();
+      // 同步刷新时间基准：waiting 首帧倒计时不能用挂载时刻的陈旧值
+      setNow(Date.now());
+      setPhase({ kind: "waiting", attempt: n, nextRetryAt: Date.now() + delay * 1000 });
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        attemptReconnect(n);
+      }, delay * 1000);
+    }
+
+    /// 发起第 n 次尝试：关旧会话、换新会话，成功由 session_opened 确认
+    function attemptReconnect(n: number) {
+      if (disposed) return;
+      if (!latestRef.current.autoReconnect) {
+        abandon();
+        return;
+      }
+      clearTimers();
+      setPhase({ kind: "connecting", attempt: n });
+      const old = sessionRef.current;
+      sessionRef.current = null;
+      onSession(tabId, null);
+      if (old !== null) {
+        // close 幂等；不关会漏句柄（每次尝试一个）
+        void invoke("close_session", { sessionId: old }).catch(() => {});
+      }
+      startSession(n);
+    }
+
+    /// 立即重试：connecting/authenticating 态忽略，避免并起第二条建连
+    retryNowRef.current = () => {
+      const phase = phaseRef.current;
+      if (!phase || phase.kind !== "waiting") return;
+      clearTimers();
+      attemptReconnect(phase.attempt);
+    };
+    cancelRef.current = () => {
+      if (!phaseRef.current) return;
+      abandon();
     };
 
     void listen<{ session_id: number; client_key: string; event: string }>(
@@ -290,47 +443,108 @@ export default function TerminalPane({
           const envelope = JSON.parse(event.payload.event) as Envelope;
           const payload = envelope.payload ?? {};
           const sessionId = event.payload.session_id;
+          if (typeof envelope.ver === "number" && envelope.ver !== CONTRACT_VER && !warnedVer) {
+            warnedVer = true;
+            // 契约版本不匹配只记日志，不硬拒（未知事件仍走忽略分支）
+            console.warn(`[squall] 事件信封版本 ${envelope.ver} 与客户端 ${CONTRACT_VER} 不一致`);
+          }
           if (envelope.type === "session_opened") {
+            setUnstable(false);
+            if (phaseRef.current) {
+              clearReconnect();
+              onToastRef.current("ok", tRef.current("ssh.reconnect.ok"));
+            }
             report("已连接");
           } else if (envelope.type === "session_closed") {
             setHostKeyPrompt(null);
             setAuthPrompt(null);
-            const message = envelope.message ? `：${envelope.message}` : "";
-            report(`已断开${envelope.reason ? `（${envelope.reason}）` : ""}${message}`);
+            setUnstable(false);
+            // reason/code/message 在 payload 内（信封只有 ver/type/payload）；顶层字段仅作旧读法兜底
+            const reason = String(payload.reason ?? envelope.reason ?? "");
+            const code = Number(payload.code ?? envelope.code ?? 0);
+            const message = String(payload.message ?? envelope.message ?? "");
+            report(`已断开${reason ? `（${reason}）` : ""}${message ? `：${message}` : ""}`);
             sessionRef.current = null;
             onSession(tabId, null);
+            void invoke("close_session", { sessionId }).catch(() => {});
+            // 旧会话的暂存副本随会话结束清理（App 级监听同样会做，双保险）
+            void removeSessionStaging(sessionId);
+
+            const retryable = ["error", "peer_closed", "buffer_overflow"].includes(reason);
+            // normal 下 code 是远端退出码（exit 2001 不是认证失败）
+            const authFailed = reason !== "normal" && code >= 2000 && code < 3000;
+            const inFlight = phaseRef.current !== null;
+            if (inFlight) {
+              // 这次断开的是「重连尝试新建的会话」：推进下一次
+              if (authFailed) {
+                abandon(tRef.current("ssh.reconnect.authFailed"));
+                return;
+              }
+              if (retryable && latestRef.current.autoReconnect) {
+                scheduleReconnect(attemptsRef.current + 1);
+              } else {
+                abandon(reason === "normal" ? undefined : tRef.current("ssh.reconnect.failed"));
+              }
+              return;
+            }
+            if (
+              reason !== "normal" &&
+              retryable &&
+              !authFailed &&
+              connectionRef.current.kind === "ssh" &&
+              latestRef.current.autoReconnect
+            ) {
+              attemptsRef.current = 0;
+              scheduleReconnect(1);
+              return;
+            }
+            abandon(
+              authFailed
+                ? tRef.current("ssh.reconnect.authFailed")
+                : reason === "error"
+                  ? message || undefined
+                  : undefined,
+            );
+          } else if (envelope.type === "session_unstable") {
+            setUnstable(payload.unstable === true);
           } else if (envelope.type === "host_key_prompt") {
+            if (phaseRef.current) {
+              setPhase({ kind: "authenticating", attempt: phaseRef.current.attempt });
+            }
             setHostKeyPrompt({
               ...(payload as unknown as Omit<HostKeyPrompt, "session_id">),
               session_id: sessionId,
             });
           } else if (envelope.type === "auth_prompt") {
+            if (phaseRef.current) {
+              setPhase({ kind: "authenticating", attempt: phaseRef.current.attempt });
+            }
             const prompt = payload as unknown as Omit<AuthPrompt, "session_id">;
             setAuthPrompt({ ...prompt, session_id: sessionId });
             setAuthAnswers(new Array(prompt.prompts?.length ?? 0).fill(""));
           } else if (envelope.type === "zmodem_start") {
-            onToastRef.current("info", t("xfer.zmodem.start"));
+            onToastRef.current("info", tRef.current("xfer.zmodem.start"));
           } else if (envelope.type === "zmodem_end") {
             if (payload.ok === true) {
               const file = typeof payload.file === "string" ? payload.file : "";
-              onToastRef.current("ok", file ? `${t("xfer.saved")} ${file}` : t("xfer.zmodem.done"));
+              onToastRef.current("ok", file ? `${tRef.current("xfer.saved")} ${file}` : tRef.current("xfer.zmodem.done"));
             } else {
               const text =
                 typeof payload.message === "string" && payload.message
                   ? payload.message
-                  : t("xfer.zmodem.failed");
+                  : tRef.current("xfer.zmodem.failed");
               onToastRef.current("err", text);
             }
           } else if (envelope.type === "trzsz_start") {
-            onToastRef.current("info", t("xfer.trzsz.start"));
+            onToastRef.current("info", tRef.current("xfer.trzsz.start"));
           } else if (envelope.type === "trzsz_end") {
             if (payload.ok === true) {
-              onToastRef.current("ok", t("xfer.trzsz.done"));
+              onToastRef.current("ok", tRef.current("xfer.trzsz.done"));
             } else {
               const text =
                 typeof payload.message === "string" && payload.message
                   ? payload.message
-                  : t("xfer.trzsz.failed");
+                  : tRef.current("xfer.trzsz.failed");
               onToastRef.current("err", text);
             }
           }
@@ -344,23 +558,29 @@ export default function TerminalPane({
           fn();
         } else {
           unlisten = fn;
-          start();
+          startSession();
         }
       })
       .catch((error) => report(`事件订阅失败：${String(error)}`));
 
     return () => {
       disposed = true;
+      disposedRef.current = true;
+      clearTimers();
       observer.disconnect();
       resizeDisposable.dispose();
       dataDisposable.dispose();
       dataDisposableRef.current = null;
       unlisten?.();
-      const id = sessionRef.current;
+      const id = sessionRef.current ?? lastSessionRef.current;
       sessionRef.current = null;
       onSession(tabId, null);
       if (id !== null) {
         void invoke("close_session", { sessionId: id }).catch(() => {});
+        // 关标签/关窗格不会收到 session_closed（先 unlisten 再 close，且核心 close 不发事件）
+        void removeSessionStaging(id);
+        // 主动关不发事件，App 级清理不可达：这里一并清登记表，挂起的冲突续体按「中止」收尾
+        clearEditSession(id);
       }
       term.dispose();
       termRef.current = null;
@@ -368,7 +588,17 @@ export default function TerminalPane({
     };
   }, []);
 
+  // 倒计时：仅在 waiting 态每秒刷新一次
+  useEffect(() => {
+    if (reconnect?.kind !== "waiting") return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [reconnect?.kind]);
 
+  // 关掉设置开关：停掉在途重连（attemptReconnect 入口另有守卫）
+  useEffect(() => {
+    if (!autoReconnect) cancelRef.current();
+  }, [autoReconnect]);
 
   // 字号热应用（快捷键与设置抽屉即时生效，对齐 macOS updateNSView）
   useEffect(() => {
@@ -381,6 +611,19 @@ export default function TerminalPane({
       // 忽略未布局
     }
   }, [fontSize]);
+  // 回滚行数热应用
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    if (term.options.scrollback !== scrollback) term.options.scrollback = scrollback;
+  }, [scrollback]);
+  // 光标风格 + 闪烁热应用（xterm 改 options 会自行重绘）
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    if (term.options.cursorStyle !== cursorStyle) term.options.cursorStyle = cursorStyle;
+    if (term.options.cursorBlink !== cursorBlink) term.options.cursorBlink = cursorBlink;
+  }, [cursorStyle, cursorBlink]);
   // 主题热切换：UI 与终端配色同时换（勿需重建终端）
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = terminalThemeFor(theme);
@@ -418,7 +661,6 @@ export default function TerminalPane({
     }).catch((error) => report(`认证应答失败：${String(error)}`));
   }
 
-
   /// 文件选择并发起 zmodem/trzsz 发送（远端需先运行 rz/trz）
   async function pickAndSend(zmodem: boolean) {
     const id = sessionRef.current;
@@ -430,6 +672,18 @@ export default function TerminalPane({
       onToastRef.current("err", `${t("xfer.sendFailed")}: ${String(error)}`);
     });
   }
+
+  function reconnectHint(): string {
+    if (!reconnect) return "";
+    const total = `${reconnect.attempt}/${MAX_ATTEMPTS}`;
+    if (reconnect.kind === "waiting") {
+      const seconds = Math.max(0, Math.ceil((reconnect.nextRetryAt - now) / 1000));
+      return t("ssh.reconnect.waiting", total, `${seconds}s`);
+    }
+    if (reconnect.kind === "authenticating") return t("ssh.reconnect.auth", total);
+    return t("ssh.reconnect.connecting", total);
+  }
+
   return (
     <>
       <div
@@ -441,6 +695,27 @@ export default function TerminalPane({
           setCtxMenu({ x: event.clientX, y: event.clientY });
         }}
       />
+
+      {unstable && <div className="pane-unstable">{t("ssh.unstable")}</div>}
+
+      {reconnect && (
+        <div className="pane-reconnect">
+          <div className="reconnect-card">
+            <div className="reconnect-title">{t("ssh.reconnect.title")}</div>
+            <div className="reconnect-hint">{reconnectHint()}</div>
+            <div className="reconnect-actions">
+              <button
+                className="primary"
+                disabled={reconnect.kind !== "waiting"}
+                onClick={() => retryNowRef.current()}
+              >
+                {t("ssh.reconnect.retry")}
+              </button>
+              <button onClick={() => cancelRef.current()}>{t("common.cancel")}</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {ctxMenu && (
         <>

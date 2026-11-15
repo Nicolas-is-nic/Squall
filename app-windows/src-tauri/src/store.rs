@@ -106,6 +106,9 @@ pub struct Settings {
     pub default_proxy: String,
     #[serde(default = "default_true")]
     pub auto_reconnect: bool,
+    /// 一次性迁移标记：老版本 keepalive 上限默认 10，已迁到 3 后置 true（防止反复覆盖手改值）
+    #[serde(default)]
+    pub keepalive_migrated: bool,
 }
 
 impl Default for Settings {
@@ -133,6 +136,7 @@ impl Default for Settings {
             global_proxy: false,
             default_proxy: String::new(),
             auto_reconnect: true,
+            keepalive_migrated: false,
         }
     }
 }
@@ -166,7 +170,7 @@ fn default_keepalive_interval() -> u64 {
 }
 
 fn default_keepalive_count() -> u32 {
-    10
+    3
 }
 
 fn default_local_shell() -> String {
@@ -247,7 +251,16 @@ impl Store {
         let dir = data_dir();
         let bookmarks = load_json(&dir.join("bookmarks.json")).unwrap_or_default();
         let folders: Vec<String> = load_json(&dir.join("folders.json")).unwrap_or_default();
-        let settings = load_json(&dir.join("settings.json")).unwrap_or_default();
+        let mut settings: Settings = load_json(&dir.join("settings.json")).unwrap_or_default();
+        // 一次性迁移：老版本 Windows 端 keepalive 上限默认 10（约 100s 才判死），
+        // 与共享核心默认 3 不一致。迁移后立即落盘并置标记，用户之后显式改回 10 不会被再次覆盖。
+        if !settings.keepalive_migrated {
+            if settings.keepalive_count == 10 {
+                settings.keepalive_count = 3;
+            }
+            settings.keepalive_migrated = true;
+            let _ = write_json(&dir.join("settings.json"), &settings);
+        }
         let tunnels: Vec<TunnelConfig> = load_json(&dir.join("tunnels.json")).unwrap_or_default();
         let secret_ready = init_secret(&dir);
         Self {

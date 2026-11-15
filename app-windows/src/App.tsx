@@ -8,6 +8,7 @@ import ManagerView from "./ManagerView";
 import SettingsDrawer from "./SettingsDrawer";
 import { ExportDialog, ImportDialog } from "./BookmarkTransfer";
 import SftpPanel from "./SftpPanel";
+import { clearEditSession, removeSessionStaging } from "./ExternalEdit";
 import TerminalPane from "./TerminalPane";
 import QuickCommandPanel from "./QuickCommands";
 import TransferFloat from "./TransferFloat";
@@ -28,7 +29,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   terminalType: "xterm-256color",
   sshReadyTimeout: 50000,
   keepaliveInterval: 10000,
-  keepaliveCount: 10,
+  keepaliveCount: 3,
   localShell: "cmd.exe",
   language: "system",
   sftpShowHidden: false,
@@ -308,7 +309,11 @@ export default function App() {
             return next;
           });
         } else if (envelope.type === "session_closed") {
-          setTunnelRuns((prev) => prev.filter((run) => run.sessionId !== event.payload.session_id));
+          const closedId = event.payload.session_id;
+          setTunnelRuns((prev) => prev.filter((run) => run.sessionId !== closedId));
+          // 会话结束：清外部编辑登记表并删该会话暂存目录（关标签路径由 TerminalPane 卸载补做）
+          clearEditSession(closedId);
+          void removeSessionStaging(closedId);
         }
       } catch {
         // 事件格式异常时忽略
@@ -435,6 +440,21 @@ export default function App() {
       }),
     );
   }
+  /// 放弃窗格：重连失败/取消/正常退出时清连接，槽位保留并回到引导页
+  function abandonPane(paneId: string) {
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (!tab.panes.some((pane) => pane.id === paneId)) return tab;
+        const panes = tab.panes.map((pane) =>
+          pane.id === paneId
+            ? { ...pane, connection: null, status: "", sessionId: null }
+            : pane,
+        );
+        return { ...tab, panes, status: panes[0]?.status ?? "" };
+      }),
+    );
+  }
+
   function toggleSftp(tabId: string) {
     setTabs((prev) =>
       prev.map((tab) =>
@@ -1018,10 +1038,12 @@ export default function App() {
                               sshReadyTimeout={settings.sshReadyTimeout}
                               keepaliveInterval={settings.keepaliveInterval}
                               keepaliveCount={settings.keepaliveCount}
+                              autoReconnect={settings.autoReconnect}
                               localShell={settings.localShell}
                               clientKey={pane.clientKey}
                               onStatus={setStatus}
                               onSession={setSession}
+                              onAbandon={abandonPane}
                               onToast={showToast}
                               onOpenQuickCommands={(broadcast) =>
                                 setQuickCmd(broadcast ? "broadcast" : "normal")
@@ -1110,6 +1132,7 @@ export default function App() {
                     clientKey={sftpPane.clientKey}
                     visible={tab.id === activeId && tab.view === "sftp"}
                     settings={settings}
+                    onSettingsChange={updateSettings}
                     transfers={transfers}
                     onToast={showToast}
                   />

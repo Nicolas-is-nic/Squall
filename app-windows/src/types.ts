@@ -45,10 +45,14 @@ export type AuthPrompt = {
 };
 
 export type Envelope = {
+  /// 信封版本（契约 2）：当前核心发 4；不匹配只记日志，不硬拒
+  ver?: number;
   type?: string;
   payload?: Record<string, unknown>;
+  /// 兼容字段：session_closed 的 reason/message 实际在 payload 内，顶层只作旧读法兜底
   reason?: string;
   message?: string;
+  code?: number;
 };
 
 export type BookmarkAuthKind = "password" | "key" | "agent";
@@ -117,6 +121,8 @@ export type AppSettings = {
   globalProxy: boolean;
   defaultProxy: string;
   autoReconnect: boolean;
+  /// keepalive 10→3 一次性迁移标记（Tauri 侧持久化字段；仅老配置迁移，前端不改写）
+  keepaliveMigrated?: boolean;
 };
 
 /// 隧道配置（tunnels.json 持久化形态，字段对齐 macOS）

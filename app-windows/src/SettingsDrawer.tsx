@@ -1,5 +1,6 @@
-import type { AppSettings } from "./types";
+import { open } from "@tauri-apps/plugin-dialog";
 import { useT } from "./L10n";
+import type { AppSettings } from "./types";
 
 type Props = {
   settings: AppSettings;
@@ -191,12 +192,32 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
                 <option value="skip">跳过</option>
               </select>
             </div>
-            <div className="settings-row">
+            <div className="settings-row settings-row-top">
               <span>外部编辑器</span>
-              <input
-                value={settings.externalEditor}
-                onChange={(event) => set("externalEditor", event.target.value)}
-              />
+              <div className="settings-stack">
+                <input
+                  value={settings.externalEditor}
+                  onChange={(event) => set("externalEditor", event.target.value)}
+                />
+                <em className="settings-hint">{t("sftp.edit.pick.hint")}</em>
+                <button
+                  className="settings-pick-btn"
+                  onClick={() => {
+                    void open({
+                      multiple: false,
+                      directory: false,
+                      filters: [{ name: t("sftp.edit.pick.exeFilter"), extensions: ["exe"] }],
+                    })
+                      .then((picked) => {
+                        const path = Array.isArray(picked) ? picked[0] : picked;
+                        if (path) set("externalEditor", path);
+                      })
+                      .catch(() => {});
+                  }}
+                >
+                  {t("sftp.edit.pick.choose")}
+                </button>
+              </div>
             </div>
             <div className="settings-row">
               <span>本地面板起始目录</span>

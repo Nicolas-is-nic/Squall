@@ -90,6 +90,7 @@ impl SessionHub {
         cols: u16,
         rows: u16,
         command: String,
+        terminal_type: String,
         client_key: String,
         channel: Channel<InvokeResponseBody>,
     ) -> Result<u64, ScError> {
@@ -111,6 +112,8 @@ impl SessionHub {
             "args": args,
             "cols": cols,
             "rows": rows,
+            // 终端类型由设置下发；空值交给核心兜底 xterm-256color
+            "env": [[ "TERM", if terminal_type.trim().is_empty() { "xterm-256color" } else { terminal_type.trim() } ]],
         }))
         .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("本地会话配置解析失败: {e}")))?;
 
