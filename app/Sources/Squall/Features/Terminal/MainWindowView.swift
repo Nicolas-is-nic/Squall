@@ -532,6 +532,7 @@ struct MainWindowView: View {
                                     || showQuickCommands || showBroadcast || showSplitMenu
                                     || transferHovered
                                     || pendingSplitPreset != nil
+                                    || renameTabID != nil
                             )
                             .id(session.id)
                         } else {

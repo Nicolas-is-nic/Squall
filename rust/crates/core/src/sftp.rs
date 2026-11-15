@@ -429,7 +429,7 @@ async fn run_list(
     Ok(Some(serde_json::json!({ "path": path, "entries": entries })))
 }
 
-/// 上传：本地 -> 远程；offset>0 时远端追加写（续传）
+/// 上传：本地 -> 远程；offset>0 时先对账远端实际大小再追加写（续传）
 async fn run_upload(
     session: &Session,
     client: &SftpSession,
@@ -438,7 +438,7 @@ async fn run_upload(
 ) -> Result<Option<serde_json::Value>, ScError> {
     let local = str_field(task, "local")?;
     let remote = str_field(task, "remote")?;
-    let offset = task.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
+    let mut offset = task.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
 
     let mut local_file = tokio::fs::File::open(&local)
         .await
@@ -450,6 +450,21 @@ async fn run_upload(
         .len();
     if offset >= total_local {
         return Ok(None); // 已全部传完（空传）
+    }
+    if offset > 0 {
+        // 对账远端实际大小：进度事件 100ms 节流 + 取消生效有窗口，内存 offset
+        // 可能滞后于远端 EOF（曾致续传后远端中段重复字节）。以远端真实大小为
+        // 写入起点：多写则跳过已写段、被外部截断则回退、文件已删则从头传。
+        match client.metadata(&remote).await {
+            Ok(attrs) => {
+                let remote_len = attrs.size.unwrap_or(0);
+                if remote_len >= total_local {
+                    return Ok(None); // 远端已写满（或超出），无需再传
+                }
+                offset = remote_len;
+            }
+            Err(_) => offset = 0, // 远端不存在：从头传，避免在新文件中部跳写空洞
+        }
     }
     if offset > 0 {
         local_file
@@ -1050,6 +1065,58 @@ mod tests {
         run_upload(session, &client, &TaskFlag::new(), &task).await.unwrap();
         let remote = std::fs::read(root.join("up.bin")).unwrap();
         assert_eq!(remote, payload, "续传后远端内容应与本地完全一致");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn 上传续传对账远端实际大小() {
+        let (client, root) = make_pair().await;
+        let local = root.join("local2.bin");
+        let payload: Vec<u8> = (0..300_000u32).map(|i| (i % 239) as u8).collect();
+        std::fs::write(&local, &payload).unwrap();
+        let session = leak_shell_session();
+        let local_str = local.to_str().unwrap();
+
+        // 场景一：远端比内存 offset 多（取消生效前多写过 chunk）——
+        // 旧实现直接 APPEND 会在中段重复 50k 字节
+        std::fs::write(root.join("s1.bin"), &payload[..150_000]).unwrap();
+        let t1 = serde_json::json!({
+            "kind":"upload","local":local_str,
+            "remote":"/s1.bin","offset":100_000,"__task_id":11
+        });
+        run_upload(session, &client, &TaskFlag::new(), &t1).await.unwrap();
+        assert_eq!(std::fs::read(root.join("s1.bin")).unwrap(), payload,
+            "远端多写场景：续传后应跳过已写段，内容与本地完全一致");
+
+        // 场景二：远端比内存 offset 少（被外部截断）——写入起点回退到远端 EOF
+        std::fs::write(root.join("s2.bin"), &payload[..60_000]).unwrap();
+        let t2 = serde_json::json!({
+            "kind":"upload","local":local_str,
+            "remote":"/s2.bin","offset":100_000,"__task_id":12
+        });
+        run_upload(session, &client, &TaskFlag::new(), &t2).await.unwrap();
+        assert_eq!(std::fs::read(root.join("s2.bin")).unwrap(), payload,
+            "远端被截断场景：应回退到远端 EOF 续写，内容与本地完全一致");
+
+        // 场景三：远端文件已删——从头传，不得在新文件中部跳写空洞
+        let t3 = serde_json::json!({
+            "kind":"upload","local":local_str,
+            "remote":"/s3.bin","offset":100_000,"__task_id":13
+        });
+        run_upload(session, &client, &TaskFlag::new(), &t3).await.unwrap();
+        assert_eq!(std::fs::read(root.join("s3.bin")).unwrap(), payload,
+            "远端已删场景：应从头重传，内容与本地完全一致");
+
+        // 场景四：远端已完整——空传返回，文件保持原样
+        std::fs::write(root.join("s4.bin"), &payload).unwrap();
+        let t4 = serde_json::json!({
+            "kind":"upload","local":local_str,
+            "remote":"/s4.bin","offset":1,"__task_id":14
+        });
+        let out = run_upload(session, &client, &TaskFlag::new(), &t4).await.unwrap();
+        assert!(out.is_none(), "远端已完整时应空传返回");
+        assert_eq!(std::fs::read(root.join("s4.bin")).unwrap(), payload);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 
