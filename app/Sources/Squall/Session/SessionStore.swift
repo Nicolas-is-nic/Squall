@@ -10,13 +10,16 @@ final class SessionStore: ObservableObject {
         var session: TerminalSession?
         /// 建连参数留存（断线自动重连用；分屏窗格也必须能拿到）
         var reconnectConfig: SessionConfigSwift?
+        /// 书签来源（1.3.0 RECENT 真实化；session_opened 回填 lastConnectedAt 用，随槽位生灭）
+        var bookmarkID: UUID?
 
         init(id: UUID = UUID(), session: TerminalSession? = nil,
-             reconnectConfig: SessionConfigSwift? = nil) {
+             reconnectConfig: SessionConfigSwift? = nil, bookmarkID: UUID? = nil) {
             self.id = id
             self.session = session
             // 曾漏赋值：书签/快速连接建的会话配置被丢弃，断开时判成 cfg=nil 而不重连
             self.reconnectConfig = reconnectConfig
+            self.bookmarkID = bookmarkID
         }
     }
 
@@ -38,9 +41,11 @@ final class SessionStore: ObservableObject {
         var session: TerminalSession? { panes.first?.session }
 
         init(id: UUID = UUID(), session: TerminalSession, title: String, kind: String,
-             layout: SplitNode = .pane(0), reconnectConfig: SessionConfigSwift? = nil) {
+             layout: SplitNode = .pane(0), reconnectConfig: SessionConfigSwift? = nil,
+             bookmarkID: UUID? = nil) {
             self.id = id
-            self.panes = [PaneSlot(session: session, reconnectConfig: reconnectConfig)]
+            self.panes = [PaneSlot(session: session, reconnectConfig: reconnectConfig,
+                                   bookmarkID: bookmarkID)]
             self.title = title
             self.kind = kind
             self.layout = layout
@@ -82,8 +87,25 @@ final class SessionStore: ObservableObject {
     }
 
     /// start() 完成（shell 就绪）后置 connected
+    /// 书签连接成功回调（MainWindowView 接 BookmarkStore.markConnected；1.3.0 RECENT 真实化）
+    var onBookmarkConnected: ((UUID) -> Void)?
+
     func markConnected(_ session: TerminalSession) {
         sessionStates[session.id] = .connected
+        // RECENT 真实化：session_opened（首连与重连共用此点）回填书签连接时间
+        if let bid = bookmarkID(ofSession: session) {
+            onBookmarkConnected?(bid)
+        }
+    }
+
+    /// 会话所属槽位的书签来源（槽位跨重连稳定，映射随槽位生灭）
+    private func bookmarkID(ofSession session: TerminalSession) -> UUID? {
+        for item in tabItems {
+            for pane in item.panes where pane.session?.id == session.id {
+                return pane.bookmarkID
+            }
+        }
+        return nil
     }
 
     /// 收到 session_closed 后置 closed（spec §5.2；曾全仓无人写该相位成死码——
@@ -347,11 +369,13 @@ final class SessionStore: ObservableObject {
     }
 
     /// 按配置新建会话（本地/SSH），创建在后台线程（SSH 连接阻塞至 shell 建立）
-    func newSession(_ config: SessionConfigSwift) {
+    func newSession(_ config: SessionConfigSwift, title customTitle: String? = nil,
+                    bookmarkID: UUID? = nil) {
         let kind = config.kind
-        let title = kind == "ssh"
+        // 标题：克隆等场景显式指定；默认主机名/本地终端
+        let title = customTitle ?? (kind == "ssh"
             ? "\(config.ssh?.host ?? "ssh")"
-            : L10n.t("tab.local")
+            : L10n.t("tab.local"))
         Task.detached(priority: .userInitiated) {
             var created: TerminalSession?
             do {
@@ -361,7 +385,7 @@ final class SessionStore: ObservableObject {
                 await session.start()
                 await MainActor.run {
                     let item = TabItem(id: session.id, session: session, title: title, kind: kind,
-                                       reconnectConfig: config)
+                                       reconnectConfig: config, bookmarkID: bookmarkID)
                     self.tabItems.append(item)
                     self.selectedTabID = item.id
                 }
@@ -421,7 +445,7 @@ final class SessionStore: ObservableObject {
     }
 
     /// 空窗格连接（引导页选择后调用）：建连流程与 newSession 相同，结果写回指定槽位
-    func connectPane(tabID: UUID, slotID: UUID, config: SessionConfigSwift) {
+    func connectPane(tabID: UUID, slotID: UUID, config: SessionConfigSwift, bookmarkID: UUID? = nil) {
         Task.detached(priority: .userInitiated) {
             var created: TerminalSession?
             do {
@@ -440,6 +464,8 @@ final class SessionStore: ObservableObject {
                     self.tabItems[idx].panes[k].session = session
                     // 配置随槽位留存：分屏窗格也能断线重连
                     self.tabItems[idx].panes[k].reconnectConfig = config
+                    // 书签来源随槽位留存（重连换会话 id 也能回填 RECENT）
+                    self.tabItems[idx].panes[k].bookmarkID = bookmarkID
                     self.tabItems[idx].focusedPane = k
                 }
             } catch {

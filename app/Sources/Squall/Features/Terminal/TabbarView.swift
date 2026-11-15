@@ -27,7 +27,12 @@ struct TabbarView: View {
     let onSelect: (UUID) -> Void
     let onClose: (UUID) -> Void
     /// 右键重命名入口
+    /// 右键重命名入口
     var onRenameTab: (UUID) -> Void = { _ in }
+    /// 右键克隆窗格入口（1.3.0 条目三）
+    var onCloneTab: (UUID) -> Void = { _ in }
+    /// 克隆可用性（聚焦窗格有活动会话才可克隆）
+    var canCloneTab: (UUID) -> Bool = { _ in true }
     /// 拖动排序（拖动中的 id, 目标 id）
     var onMoveTab: (UUID, UUID) -> Void = { _, _ in }
     /// 正在拖动的 tab（onDrag/dropEntered 交接）
@@ -91,7 +96,9 @@ struct TabbarView: View {
                         selected: item.id == selectedID,
                         onSelect: { onSelect(item.id) },
                         onClose: { onClose(item.id) },
-                        onRename: { onRenameTab(item.id) }
+                        onRename: { onRenameTab(item.id) },
+                        onClone: { onCloneTab(item.id) },
+                        cloneDisabled: !canCloneTab(item.id)
                     )
                     .onDrag {
                         draggedTabID = item.id
@@ -244,6 +251,8 @@ struct TabChipView: View {
     let onSelect: () -> Void
     let onClose: () -> Void
     let onRename: () -> Void
+    let onClone: () -> Void
+    var cloneDisabled = false
 
     @State private var rowHover = false
     @State private var closeHover = false
@@ -280,6 +289,8 @@ struct TabChipView: View {
         .onTapGesture(perform: onSelect)
         .contextMenu {
             Button(L10n.t("tab.rename")) { onRename() }
+            Button(L10n.t("ctx.cloneTab")) { onClone() }
+                .disabled(cloneDisabled)
         }
         .animation(p.hoverAnimation, value: rowHover)
         .accessibilityElement(children: .combine)

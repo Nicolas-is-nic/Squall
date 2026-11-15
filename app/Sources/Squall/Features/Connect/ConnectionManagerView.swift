@@ -8,9 +8,11 @@ import SwiftUI
 struct ConnectionManagerView: View {
     @Environment(\.palette) private var p
     @ObservedObject var bookmarks: BookmarkStore
-    let onConnect: (SessionConfigSwift) -> Void
+    let onConnect: (SessionConfigSwift, UUID?) -> Void
     /// 出现时是否直接进入新建主机表单（home「新建主机」入口）
     var startInNewMode = false
+    /// 右上角关闭（nil = 不显示关闭钮；1.3.0 真机反馈：此前只能 Esc 退出）
+    var onClose: (() -> Void)? = nil
 
     /// 选中态：书签编辑 / 文件夹 / 新建主机草稿
     enum Selection: Equatable {
@@ -130,7 +132,14 @@ struct ConnectionManagerView: View {
             ManagerToolButton(title: L10n.t("secret.import.short"), icon: .folderOpen) {
                 showImport = true
             }
+            Spacer(minLength: 8)
             searchField
+                .frame(width: 240)
+            if let onClose {
+                PaneIconButton(title: "×", disabled: false, action: onClose)
+                    .help(L10n.t("common.close"))
+                    .accessibilityLabel(Text(L10n.t("common.close")))
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -149,7 +158,7 @@ struct ConnectionManagerView: View {
             .padding(.vertical, 4)
             .background(Capsule().fill(p.ink0))
             .overlay(Capsule().stroke(p.line, lineWidth: 1))
-            .frame(maxWidth: .infinity)
+            .frame(width: 240)
     }
 
     /// 文件夹命名输入（居中模态 5.10：遮罩 + Esc/点遮罩关闭）
@@ -361,7 +370,7 @@ struct ConnectionManagerView: View {
         if let secs = bookmark.keepaliveInterval, secs > 0 {
             cfg.keepaliveIntervalMs = UInt64(secs) * 1000
         }
-        onConnect(cfg)
+        onConnect(cfg, bookmark.id)
     }
 
 

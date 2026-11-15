@@ -22,7 +22,20 @@ struct MainWindowView: View {
     @State private var showTunnels = false
     // M5b 工具浮层
     @StateObject private var quickCommands = QuickCommandStore()
-    @State private var showQuickCommands = false
+    /// 快速命令侧栏开合（1.3.0 条目四 D5：窗口级，不跨启动记忆——
+    /// 真机反馈「连上主机侧栏自动弹出」后改为每次启动默认关闭）
+    @State private var quickSidebarOpen = false
+    /// 侧栏广播模式（命令发当前 tab 全窗格）
+    @State private var quickCmdBroadcast = false
+    /// 快速命令编辑弹窗（窗口级挂载：侧栏仅 300px 宽，弹窗在侧栏内居中会向右溢出被窗口裁掉）
+    @State private var cmdEditorOpen = false
+    @State private var cmdEditing: QuickCommand?
+    @State private var cmdPresetFolder: UUID?
+    /// 文件夹名称弹窗（nil=新建）
+    @State private var folderEditorOpen = false
+    @State private var folderEditing: QuickCommandFolder?
+    /// 删除文件夹确认
+    @State private var folderDeleting: QuickCommandFolder?
     @State private var showBroadcast = false
     /// 「新建主机」入口打开管理器时直接进新建表单
     @State private var managerStartsNew = false
@@ -40,6 +53,8 @@ struct MainWindowView: View {
     @State private var pendingPaneTarget: PaneTarget?
     /// 重命名标签页弹窗（右键菜单入口）
     @State private var renameTabID: UUID?
+    /// 克隆确认层挂起的 tab（1.3.0 条目三；多窗格标签克隆前确认）
+    @State private var cloneTabID: UUID?
     @State private var renameText = ""
     var body: some View {
         VStack(spacing: 0) {
@@ -80,8 +95,17 @@ struct MainWindowView: View {
                         onSelect: { store.selectedTabID = $0 },
                         onClose: { store.closeTab(id: $0) },
                         onRenameTab: { id in
+                            // 浮层互斥：克隆确认/收缩确认打开时不叠开重命名
+                            guard cloneTabID == nil, pendingSplitPreset == nil else { return }
                             renameText = store.tabItems.first(where: { $0.id == id })?.title ?? ""
                             renameTabID = id
+                        },
+                        onCloneTab: { id in requestClone(tabID: id) },
+                        canCloneTab: { id in
+                            // 聚焦窗格有活动会话才可克隆（空槽/断线槽置灰）
+                            guard let item = store.tabItems.first(where: { $0.id == id }),
+                                  item.panes.indices.contains(item.focusedPane) else { return false }
+                            return item.panes[item.focusedPane].session != nil
                         },
                         onMoveTab: { store.moveTab($0, to: $1) }
                     )
@@ -92,6 +116,12 @@ struct MainWindowView: View {
         .background(p.ink0.ignoresSafeArea())
         .background(WindowConfigurator())
         // 主题切换 0.18s 全窗口过渡（7 章）
+        // RECENT 真实化：session_opened 成功回填书签连接时间（含断线重连成功）
+        .onAppear {
+            store.onBookmarkConnected = { bookmarksStore.markConnected(bookmarkID: $0) }
+            // 快速命令库与书签同库同队列（建表在 BookmarkStore.init）
+            quickCommands.attach(database: bookmarksStore.database)
+        }
         .animation(p.themeAnimation, value: theme.kind)
         // 设置抽屉：右侧滑入 380px（方案 6 章；批③替换系统 sheet）
         .overlay(alignment: .trailing) {
@@ -108,12 +138,13 @@ struct MainWindowView: View {
                 ManagerOverlay(
                     bookmarks: bookmarksStore,
                     startsNew: managerStartsNew,
-                    onConnect: { cfg in
+                    onConnect: { cfg, bookmarkID in
                         if let target = pendingPaneTarget {
-                            store.connectPane(tabID: target.tabID, slotID: target.slotID, config: cfg)
+                            store.connectPane(tabID: target.tabID, slotID: target.slotID, config: cfg,
+                                              bookmarkID: bookmarkID)
                             pendingPaneTarget = nil
                         } else {
-                            store.newSession(cfg)
+                            store.newSession(cfg, bookmarkID: bookmarkID)
                         }
                     },
                     onClose: {
@@ -146,13 +177,8 @@ struct MainWindowView: View {
             }
         }
         // M5b：快速命令面板 / 批量输入（广播）
+        // M5b：批量输入（广播）
         .overlay {
-            if showQuickCommands {
-                QuickCommandPanel(store: quickCommands, broadcast: false, onSend: { cmd in
-                    sendToFocused(cmd)
-                }, onClose: { showQuickCommands = false })
-                .zIndex(120)
-            }
             if showBroadcast {
                 BroadcastInputSheet(paneCount: currentTabPanes, onSend: { text in
                     broadcastToPanes(text)
@@ -160,7 +186,18 @@ struct MainWindowView: View {
                 .zIndex(120)
             }
         }
-        .animation(p.menuAnimation, value: showQuickCommands)
+        // 快速命令悬浮钮（1.3.0 条目四：终端区右上角窗口级一颗，不随分屏走；
+        // home/SFTP 页隐藏；侧栏开时隐藏，关闭走侧栏 ×）
+        .overlay(alignment: .topTrailing) {
+            if quickFabVisible {
+                QuickCommandFab { quickSidebarOpen = true }
+                    // 1.3.0 真机修正：留出边距不贴角；分屏时下移到窗格关闭钮（右上角 8+20pt）之下，避让重叠
+                    .padding(.top, LayoutMetrics.titlebarHeight + LayoutMetrics.tabbarHeight
+                             + (currentPaneCount > 1 ? 40 : 16))
+                    .padding(.trailing, 16)
+                    .zIndex(140)
+            }
+        }
         .animation(p.menuAnimation, value: showBroadcast)
 
         // 分屏预设收缩确认（M5a：多余窗格关闭前确认；红色标记被关窗格）
@@ -172,6 +209,7 @@ struct MainWindowView: View {
                     preset: preset,
                     layout: item.layout,
                     paneCount: item.panes.count,
+                    trailingInset: quickSidebarInset,
                     onCancel: { pendingSplitPreset = nil },
                     onConfirm: {
                         store.applyPreset(preset, to: item)
@@ -204,6 +242,97 @@ struct MainWindowView: View {
             }
         }
         .animation(p.menuAnimation, value: renameTabID != nil)
+        // 标签克隆确认层（多窗格）：聚焦窗格 signal 绿标记（1.3.0 条目三；zIndex 190 高于重命名 185）
+        .overlay {
+            if let tabID = cloneTabID,
+               let item = store.tabItems.first(where: { $0.id == tabID }),
+               item.panes.indices.contains(item.focusedPane) {
+                CloneConfirmLayer(
+                    layout: item.layout,
+                    focusedPane: item.focusedPane,
+                    hostLabel: item.panes[item.focusedPane].reconnectConfig?.ssh?.host ?? item.title,
+                    trailingInset: quickSidebarInset,
+                    onCancel: { cloneTabID = nil },
+                    onConfirm: { performClone(tabID: tabID) }
+                )
+                .zIndex(190)
+            }
+        }
+        .animation(p.menuAnimation, value: cloneTabID != nil)
+        // 快速命令编辑/文件夹弹窗（1.3.0 真机修正）：侧栏仅 300px 宽，
+        // 弹窗在侧栏内居中会向右溢出被窗口边界裁掉，故统一提升到窗口级 overlay
+        .overlay {
+            if cmdEditorOpen {
+                SquallModal(title: cmdEditing == nil
+                            ? L10n.t("quickcmd.newCmdTitle")
+                            : L10n.t("quickcmd.editCmdTitle"),
+                            width: 380,
+                            onDismiss: { closeCmdEditor() }) {
+                    CommandEditorContent(
+                        store: quickCommands,
+                        editing: cmdEditing,
+                        presetFolder: cmdPresetFolder,
+                        onCancel: { closeCmdEditor() },
+                        onSave: { name, command, folderId, appendNL in
+                            if var item = cmdEditing {
+                                item.name = name
+                                item.command = command
+                                item.folderId = folderId
+                                item.appendNL = appendNL
+                                quickCommands.update(item)
+                            } else {
+                                quickCommands.add(name: name, command: command,
+                                                  folderId: folderId, appendNL: appendNL)
+                            }
+                            closeCmdEditor()
+                        })
+                }
+                .zIndex(195)
+            }
+            if folderEditorOpen {
+                SquallModal(title: folderEditing == nil
+                            ? L10n.t("quickcmd.addFolder")
+                            : L10n.t("quickcmd.renameFolder"),
+                            width: 340,
+                            onDismiss: { closeFolderEditor() }) {
+                    FolderEditorContent(
+                        folder: folderEditing,
+                        onCancel: { closeFolderEditor() },
+                        onSave: { name in
+                            if let folder = folderEditing {
+                                quickCommands.renameFolder(folder, to: name)
+                            } else {
+                                quickCommands.addFolder(name)
+                            }
+                            closeFolderEditor()
+                        })
+                }
+                .zIndex(195)
+            }
+            if let folder = folderDeleting {
+                SquallModal(title: L10n.t("quickcmd.delFolderTitle"), width: 380,
+                            onDismiss: { folderDeleting = nil }) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(L10n.t("quickcmd.delFolderDesc", folder.name))
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.fog)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ModalButtonRow(
+                            cancelTitle: L10n.t("common.cancel"),
+                            onCancel: { folderDeleting = nil },
+                            confirmTitle: L10n.t("sftp.delete"),
+                            confirmDanger: true,
+                            onConfirm: {
+                                quickCommands.removeFolder(folder)
+                                folderDeleting = nil
+                            }
+                        )
+                    }
+                }
+                .zIndex(195)
+            }
+        }
+        .animation(p.menuAnimation, value: cmdEditorOpen)
 
         // 分屏预设下拉（M5a）：自绘面板锚在 tabbar 下方
         .overlay {
@@ -276,20 +405,22 @@ struct MainWindowView: View {
     }
 
     /// 命令发送到焦点窗格（M5b 快速命令）
-    private func sendToFocused(_ text: String) {
+    /// 命令发送到焦点窗格（appendNL：发送后自动回车；1.3.0 快速命令行内勾选）
+    private func sendToFocused(_ text: String, appendNL: Bool = true) {
         guard let id = store.selectedTabID,
               let item = store.tabItems.first(where: { $0.id == id }),
               item.focusedPane < item.panes.count,
               let session = item.panes[item.focusedPane].session else { return }
-        try? session.write(Data((text + "\n").utf8))
+        try? session.write(Data((text + (appendNL ? "\n" : "")).utf8))
     }
 
-    /// 广播输入：发送到当前 tab 全部窗格
-    private func broadcastToPanes(_ text: String) {
+    /// 广播输入：发送到当前 tab 全部窗格（BroadcastInputSheet 预拼回车，appendNL 默认关）
+    private func broadcastToPanes(_ text: String, appendNL: Bool = false) {
         guard let id = store.selectedTabID,
               let item = store.tabItems.first(where: { $0.id == id }) else { return }
+        let payload = text + (appendNL ? "\n" : "")
         for session in item.panes.compactMap(\.session) {
-            try? session.write(Data(text.utf8))
+            try? session.write(Data(payload.utf8))
         }
     }
 
@@ -440,17 +571,7 @@ struct MainWindowView: View {
             onConnectBookmark: { bookmark in
                 var cfg = bookmarksStore.config(for: bookmark)
                 SettingsStore.shared.apply(to: &cfg)
-                store.newSession(cfg)
-            },
-            onQuickConnect: { target in
-                // 快速连接直连：密码留空，认证提示经 auth_prompt 事件弹层
-                var cfg = SessionConfigSwift.ssh(
-                    host: target.host,
-                    port: target.port,
-                    username: target.username ?? NSUserName(),
-                    password: "")
-                SettingsStore.shared.apply(to: &cfg)
-                store.newSession(cfg)
+                store.newSession(cfg, bookmarkID: bookmark.id)
             },
             onOpenManager: { showManager = true },
             onNewHost: {
@@ -473,7 +594,36 @@ struct MainWindowView: View {
                 // （此前全局单面板 + .id(session) 在切换选中 tab 时整体销毁重建，会中断进行中的传输）
                 ForEach(store.tabItems) { item in
                     ZStack {
-                        splitPane(item)
+                        HStack(spacing: 0) {
+                            splitPane(item)
+                            // 快速命令侧栏（1.3.0：挤压式停靠，绝不进分屏布局树——
+                            // 契约 21 三处共用几何零改动；SFTP 页随终端同 opacity 隐藏）
+                            if quickSidebarOpen {
+                                QuickCommandSidebar(
+                                    store: quickCommands,
+                                    broadcast: quickCmdBroadcast,
+                                    onSend: { cmd, nl in
+                                        if quickCmdBroadcast {
+                                            broadcastToPanes(cmd, appendNL: nl)
+                                        } else {
+                                            sendToFocused(cmd, appendNL: nl)
+                                        }
+                                    },
+                                    onToggleBroadcast: { quickCmdBroadcast.toggle() },
+                                    onClose: { quickSidebarOpen = false },
+                                    onEditCommand: { cmd, folderID in
+                                        cmdEditing = cmd
+                                        cmdPresetFolder = folderID
+                                        cmdEditorOpen = true
+                                    },
+                                    onEditFolder: { folder in
+                                        folderEditing = folder
+                                        folderEditorOpen = true
+                                    },
+                                    onDeleteFolder: { folderDeleting = $0 })
+                                    .transition(.move(edge: .trailing))
+                            }
+                        }
                             .opacity(item.id == store.selectedTabID && !item.showsSftp ? 1 : 0)
                             .allowsHitTesting(item.id == store.selectedTabID && !item.showsSftp)
                             .accessibilityHidden(!(item.id == store.selectedTabID && !item.showsSftp))
@@ -526,13 +676,14 @@ struct MainWindowView: View {
                                 reconnectConfig: slot.reconnectConfig ?? item.reconnectConfig,
                                 focused: paneIdx == item.focusedPane,
                                 onFocus: { store.focusPane(session) },
-                                onOpenQuickCommands: { showQuickCommands = true },
+                                onOpenQuickCommands: { quickSidebarOpen.toggle() },
                                 onOpenBroadcast: { showBroadcast = true },
                                 floatingLayerActive: showSettings || showManager || showTunnels
-                                    || showQuickCommands || showBroadcast || showSplitMenu
+                                    || showBroadcast || showSplitMenu
                                     || transferHovered
                                     || pendingSplitPreset != nil
                                     || renameTabID != nil
+                                    || cloneTabID != nil
                             )
                             .id(session.id)
                         } else {
@@ -577,6 +728,67 @@ struct MainWindowView: View {
     }
 
 
+    // MARK: 快速命令侧栏辅助（1.3.0 条目四）
+
+    /// 关闭命令编辑弹窗（取消/保存共用收口）
+    private func closeCmdEditor() {
+        cmdEditorOpen = false
+        cmdEditing = nil
+        cmdPresetFolder = nil
+    }
+
+    /// 关闭文件夹名称弹窗
+    private func closeFolderEditor() {
+        folderEditorOpen = false
+        folderEditing = nil
+    }
+
+    /// 当前 tab 可见窗格数（FAB 避让分屏关闭钮用）
+    private var currentPaneCount: Int {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }) else { return 1 }
+        return item.panes.count
+    }
+
+    /// FAB 显隐（终端页 + 侧栏关闭时；home/SFTP 页隐藏）
+    private var quickFabVisible: Bool {
+        guard !quickSidebarOpen,
+              let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }) else { return false }
+        return !item.showsSftp
+    }
+
+    /// 确认层 area 侧栏占用（侧栏开且终端页可见时 300；评审 P1-4 高亮与窗格重合）
+    private var quickSidebarInset: CGFloat {
+        guard quickSidebarOpen,
+              let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }),
+              !item.showsSftp else { return 0 }
+        return 300
+    }
+    // MARK: 标签克隆（1.3.0 条目三）
+
+    /// 克隆入口（tab 右键）：浮层互斥 + 单窗格直克隆 / 多窗格弹确认层
+    private func requestClone(tabID: UUID) {
+        // 浮层互斥：任一确认层/弹窗打开时忽略新入口（收缩 180 / 重命名 185 / 克隆 190）
+        guard pendingSplitPreset == nil, renameTabID == nil, cloneTabID == nil else { return }
+        guard let item = store.tabItems.first(where: { $0.id == tabID }),
+              item.panes.indices.contains(item.focusedPane) else { return }
+        if item.panes.count > 1 {
+            cloneTabID = tabID
+        } else {
+            performClone(tabID: tabID)
+        }
+    }
+
+    /// 执行克隆：聚焦窗格配置 → 新标签（单窗格）；远端 cwd 不跟随（协议限制，预期行为）
+    private func performClone(tabID: UUID) {
+        cloneTabID = nil
+        guard let item = store.tabItems.first(where: { $0.id == tabID }),
+              item.panes.indices.contains(item.focusedPane),
+              let cfg = item.panes[item.focusedPane].reconnectConfig else { return }
+        store.newSession(cfg, title: item.title)
+    }
 }
 /// 分屏窗格关闭钮（M5a：多窗格时右上角常显 ×；仅关该窗格并降级布局）
 struct PaneCloseChrome<Content: View>: View {
@@ -670,7 +882,7 @@ struct ManagerOverlay: View {
     @Environment(\.palette) private var p
     @ObservedObject var bookmarks: BookmarkStore
     let startsNew: Bool
-    let onConnect: (SessionConfigSwift) -> Void
+    let onConnect: (SessionConfigSwift, UUID?) -> Void
     let onClose: () -> Void
 
     /// 删除二次确认（树行 × → 全窗口模态）
@@ -686,11 +898,12 @@ struct ManagerOverlay: View {
 
             ConnectionManagerView(
                 bookmarks: bookmarks,
-                onConnect: { cfg in
-                    onConnect(cfg)
+                onConnect: { cfg, bookmarkID in
+                    onConnect(cfg, bookmarkID)
                     onClose()
                 },
                 startInNewMode: startsNew,
+                onClose: onClose,
                 onDeleteRequest: { confirmDelete = $0 }
             )
         }

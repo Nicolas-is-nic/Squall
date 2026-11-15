@@ -69,14 +69,100 @@ final class TerminalSessionE2ETests: XCTestCase {
         XCTAssertTrue(json.contains(#""ssh_ready_timeout""#), "超时字段：\(json)")
     }
 
-    func test快速连接解析() {
-        XCTAssertEqual(QuickConnectParser.parse("host"), .init(host: "host", port: nil, username: nil))
-        XCTAssertEqual(QuickConnectParser.parse("root@1.2.3.4"), .init(host: "1.2.3.4", port: nil, username: "root"))
-        XCTAssertEqual(QuickConnectParser.parse("1.2.3.4:2222"), .init(host: "1.2.3.4", port: 2222, username: nil))
-        XCTAssertEqual(QuickConnectParser.parse("u@h:22"), .init(host: "h", port: 22, username: "u"))
-        XCTAssertEqual(QuickConnectParser.parse("ssh://u@h:2200/x"), .init(host: "h", port: 2200, username: "u"))
-        XCTAssertNil(QuickConnectParser.parse("  "))
-        XCTAssertNil(QuickConnectParser.parse("host:notaport"))
+
+
+    // MARK: 1.3.0 条目二：RECENT 真实化
+
+    func testRECENT排序_连接时间倒序且nil排后() {
+        let none = Bookmark(title: "从未连", host: "c", username: "u", authKind: "password")
+        let old = Bookmark(title: "旧", host: "a", username: "u", authKind: "password",
+                           lastConnectedAt: Date(timeIntervalSince1970: 1000))
+        let recent = Bookmark(title: "新", host: "b", username: "u", authKind: "password",
+                              lastConnectedAt: Date(timeIntervalSince1970: 2000))
+        // 输入乱序 + 含 nil，验证倒序与 nil 垫底
+        let sorted = BookmarkStore.recentSorted([none, old, recent])
+        XCTAssertEqual(sorted.map(\.title), ["新", "旧", "从未连"])
+        XCTAssertEqual(BookmarkStore.recentSorted([none, old, recent], limit: 2).count, 2, "limit 截断生效")
     }
 
+    func test书签lastConnectedAt编解码往返() throws {
+        let date = Date(timeIntervalSince1970: 1731600000)
+        let bm = Bookmark(title: "t", host: "h", username: "u", authKind: "password",
+                          lastConnectedAt: date)
+        let decoded = try JSONDecoder().decode(Bookmark.self, from: JSONEncoder().encode(bm))
+        XCTAssertEqual(decoded.lastConnectedAt, date)
+        // nil 往返（旧导出文件不含该字段同构）
+        let bare = Bookmark(title: "t", host: "h", username: "u", authKind: "password")
+        let decodedBare = try JSONDecoder().decode(Bookmark.self, from: JSONEncoder().encode(bare))
+        XCTAssertNil(decodedBare.lastConnectedAt)
+    }
+
+    @MainActor func test导入语义_新增还原连接时间更新保留本机() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("squall-test-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let store = BookmarkStore(directory: dir)
+
+        // 已有本机书签（today 连接过）：导入同键条目带旧连接时间 → 更新分支保留本机值
+        let today = Date()
+        let mine = Bookmark(title: "本机", host: "same", username: "u", authKind: "password",
+                            lastConnectedAt: today)
+        store.save(mine, password: "")
+        // 新增条目：导入连接时间应还原
+        let importedAt = Date(timeIntervalSince1970: 1600000000)
+        let json = """
+        {"version":1,"bookmarks":[
+          {"id":"\(UUID().uuidString)","title":"导入机","host":"other","port":22,
+           "username":"u","authKind":"password","lastConnectedAt":\(importedAt.timeIntervalSince1970)},
+          {"id":"\(mine.id.uuidString)","title":"改名","host":"same","port":22,
+           "username":"u","authKind":"password","lastConnectedAt":100}
+        ]}
+        """
+        _ = try store.importMerge(decryptedJson: json)
+        let imported = store.bookmarks.first { $0.host == "other" }
+        XCTAssertEqual(imported?.lastConnectedAt?.timeIntervalSince1970 ?? -1,
+                       importedAt.timeIntervalSince1970, accuracy: 1, "新增条目还原导入连接时间")
+        let updated = store.bookmarks.first { $0.host == "same" }
+        XCTAssertEqual(updated?.lastConnectedAt?.timeIntervalSince1970 ?? -1,
+                       today.timeIntervalSince1970, accuracy: 1, "更新条目保留本机连接时间")
+        // 导出含字段
+        let exported = store.exportPayload().json
+        XCTAssertTrue(exported.contains("lastConnectedAt"), "导出载荷应含 lastConnectedAt")
+    }
+
+    // MARK: 1.3.0 条目四：快速命令 GRDB 迁移
+
+    @MainActor func test快速命令GRDB迁移与文件夹归宿() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("squall-test-\(UUID().uuidString)").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dir)
+            UserDefaults.standard.removeObject(forKey: "quickCommands")
+        }
+        // 预置旧 UserDefaults 数据（1.2.0 前的三字段结构）
+        let legacy: [[String: String]] = [
+            ["id": UUID().uuidString, "name": "旧命令", "command": "uptime"],
+            ["id": UUID().uuidString, "name": "旧命令2", "command": "w"],
+        ]
+        UserDefaults.standard.set(try JSONSerialization.data(withJSONObject: legacy),
+                                  forKey: "quickCommands")
+
+        let bookmarks = BookmarkStore(directory: dir)
+        let store = QuickCommandStore()
+        store.attach(database: bookmarks.database)
+        XCTAssertEqual(store.commands.count, 2, "旧数据应无损迁移两条")
+        XCTAssertEqual(store.commands.first?.appendNL, true, "迁移默认带回车")
+        XCTAssertNil(store.commands.first?.folderId, "迁移落根级")
+        XCTAssertNil(UserDefaults.standard.data(forKey: "quickCommands"), "迁移后旧键应清除")
+
+        // 文件夹 CRUD：子命令随删回根级（评审 P1-5）
+        store.addFolder("运维")
+        guard let folder = store.folders.first else { return XCTFail("文件夹应写入") }
+        store.add(name: "磁盘", command: "df -h", folderId: folder.id)
+        XCTAssertEqual(store.commands.first { $0.name == "磁盘" }?.folderId, folder.id)
+        store.removeFolder(folder)
+        XCTAssertNil(store.commands.first { $0.name == "磁盘" }?.folderId, "删文件夹后子命令应回根级")
+        XCTAssertTrue(store.folders.isEmpty)
+        XCTAssertEqual(store.commands.count, 3, "删文件夹不级联删命令")
+    }
 }

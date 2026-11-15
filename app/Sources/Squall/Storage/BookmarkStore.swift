@@ -21,10 +21,13 @@ struct Bookmark: Codable, Identifiable, Equatable, FetchableRecord, MutablePersi
     /// 书签级保活秒数（nil/0=跟随全局设置；对齐参考实现 keepaliveInterval）
     var keepaliveInterval: Int?
     var createdAt: Date = Date()
+    /// 最近连接成功时间（1.3.0 RECENT 真实化；nil=从未连接，session_opened 回填）
+    var lastConnectedAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case id, title, host, port, username, keyPath, category, tags, hops, proxy, keepaliveInterval, createdAt
         case authKind = "auth_kind"
+        case lastConnectedAt
     }
 }
 
@@ -38,12 +41,15 @@ final class BookmarkStore: ObservableObject {
 
     private var db: DatabaseQueue?
 
+    /// 暴露队列（QuickCommandStore 注入同库同队列；1.3.0 条目四）
+    var database: DatabaseQueue? { db }
     /// Keychain（仅迁移期与回退读；方案 B 前的旧存储）
     private let keychainService = "local.squall.bookmark"
     private let dataDir: String
 
-    init() {
-        let dir = NSHomeDirectory() + "/Library/Application Support/Squall"
+    init(directory: String? = nil) {
+        // 路径可注入（单测用）；默认用户数据目录
+        let dir = directory ?? (NSHomeDirectory() + "/Library/Application Support/Squall")
         dataDir = dir
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         do {
@@ -63,6 +69,7 @@ final class BookmarkStore: ObservableObject {
                     t.column("proxy", .text)
                     t.column("keepaliveInterval", .integer)
                     t.column("createdAt", .datetime).notNull()
+                    t.column("lastConnectedAt", .datetime)
                 }
                 // 凭据密文表（方案 B；id 与 bookmark.id 同键同 BLOB 编码）
                 try db.create(table: "secret", ifNotExists: true) { t in
@@ -72,6 +79,18 @@ final class BookmarkStore: ObservableObject {
                 try db.create(table: "secret_meta", ifNotExists: true) { t in
                     t.column("key", .text).primaryKey()
                     t.column("value", .blob).notNull()
+                }
+                // 快速命令与文件夹（1.3.0 条目四；QuickCommandStore 注入同一队列使用）
+                try db.create(table: "quick_commands", ifNotExists: true) { t in
+                    t.column("id", .blob).primaryKey()
+                    t.column("name", .text).notNull()
+                    t.column("command", .text).notNull()
+                    t.column("folderId", .blob)
+                    t.column("appendNL", .integer).notNull()
+                }
+                try db.create(table: "quick_folders", ifNotExists: true) { t in
+                    t.column("id", .blob).primaryKey()
+                    t.column("name", .text).notNull()
                 }
                 // 旧库补列（GRDB 无 ifNotExists 的 addColumn 需自检）
                 let cols = try db.columns(in: "bookmark").map(\.name)
@@ -88,6 +107,11 @@ final class BookmarkStore: ObservableObject {
                 if !cols.contains("keepaliveInterval") {
                     try db.alter(table: "bookmark") { t in
                         t.add(column: "keepaliveInterval", .integer)
+                    }
+                }
+                if !cols.contains("lastConnectedAt") {
+                    try db.alter(table: "bookmark") { t in
+                        t.add(column: "lastConnectedAt", .datetime)
                     }
                 }
                 // 历史 id 编码迁移：GRDB 对 UUID 统一按 BLOB 编码写入，但能从 TEXT 解码；
@@ -272,6 +296,25 @@ final class BookmarkStore: ObservableObject {
         }) ?? []
     }
 
+    /// 连接成功回填（session_opened 驱动；1.3.0 RECENT 真实化）
+    func markConnected(bookmarkID: UUID) {
+        guard let db else { return }
+        let now = Date()
+        try? db.write { db in
+            try db.execute(sql: "UPDATE bookmark SET lastConnectedAt = ? WHERE id = ?",
+                           arguments: [now, bookmarkID])
+        }
+        // 就地更新列表，避免整表重载导致列表闪烁
+        if let idx = bookmarks.firstIndex(where: { $0.id == bookmarkID }) {
+            bookmarks[idx].lastConnectedAt = now
+        }
+    }
+
+    nonisolated static func recentSorted(_ list: [Bookmark], limit: Int = 5) -> [Bookmark] {
+        Array(list.sorted {
+            ($0.lastConnectedAt ?? .distantPast) > ($1.lastConnectedAt ?? .distantPast)
+        }.prefix(limit))
+    }
     /// 书签转连接配置
     func config(for bookmark: Bookmark) -> SessionConfigSwift {
         let pw = password(for: bookmark)
@@ -368,6 +411,7 @@ final class BookmarkStore: ObservableObject {
                 "proxy": b.proxy ?? "",
                 "keepaliveInterval": b.keepaliveInterval ?? 0,
                 "createdAt": b.createdAt.timeIntervalSince1970,
+                "lastConnectedAt": b.lastConnectedAt?.timeIntervalSince1970 ?? 0,
             ]
             // tags：本机存 JSON 数组字符串，导出为纯数组（与 Windows 端格式一致）
             let tagsArray: [Any] = b.tags
@@ -461,7 +505,10 @@ final class BookmarkStore: ObservableObject {
                     hops: (item["hops"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                     proxy: (item["proxy"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                     keepaliveInterval: (item["keepaliveInterval"] as? Int).flatMap { $0 > 0 ? $0 : nil },
-                    createdAt: Date())
+                    createdAt: Date(),
+                    // 新增条目还原导入的连接时间（跨机迁移不丢字段；更新条目保留本机值——连接历史是设备本机行为）
+                    lastConnectedAt: (item["lastConnectedAt"] as? Double)
+                        .flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil })
                 // id 撞本机已有：重生成并记录 old→new（供 hops 引用重映射）
                 if bookmarks.contains(where: { $0.id == id }) || toAdd.contains(where: { $0.id == id }) {
                     let fresh = UUID()

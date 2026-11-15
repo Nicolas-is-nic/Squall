@@ -10,6 +10,8 @@ struct SplitCloseConfirmLayer: View {
     let preset: SplitPreset
     let layout: SplitNode
     let paneCount: Int
+    /// 侧栏占用宽（area 推导扣除，保证标记与窗格重合；1.3.0 评审 P1-4）
+    var trailingInset: CGFloat = 0
     let onCancel: () -> Void
     let onConfirm: () -> Void
 
@@ -18,7 +20,7 @@ struct SplitCloseConfirmLayer: View {
             let top = LayoutMetrics.titlebarHeight + LayoutMetrics.tabbarHeight
             let area = CGRect(x: LayoutMetrics.railWidth,
                               y: top,
-                              width: max(0, geo.size.width - LayoutMetrics.railWidth),
+                              width: max(0, geo.size.width - LayoutMetrics.railWidth - trailingInset),
                               height: max(0, geo.size.height - top))
             ZStack {
                 Rectangle()
@@ -65,6 +67,12 @@ struct SplitCloseMarks: View {
     let closing: Set<Int>
     /// 内容区矩形（窗口坐标系）
     let area: CGRect
+    /// 标记色（nil=警示红；克隆确认传 signal 绿，1.3.0 复用）
+    var markColor: Color? = nil
+    /// 药丸标签文案（nil=默认「将被关闭」）
+    var markLabel: String? = nil
+    /// 密斜线（删除语义；克隆确认为 false）
+    var hatched = true
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -77,21 +85,28 @@ struct SplitCloseMarks: View {
     }
 
     private func mark(_ rect: CGRect) -> some View {
-        ZStack(alignment: .top) {
-            // 红色蒙层 + 密斜线
+        // 参数化标记（1.3.0）：收缩=红+斜线「将被关闭」；克隆=绿无斜线「将复制」
+        let color = markColor ?? p.alert
+        let label = markLabel ?? L10n.t("split.confirm.marked")
+        return ZStack(alignment: .top) {
+            // 蒙层（+ 删除语义密斜线）
             RoundedRectangle(cornerRadius: 2)
-                .fill(p.alert.opacity(0.10))
-                .overlay(HatchLines(color: p.alert.opacity(0.20), spacing: 6))
+                .fill(color.opacity(0.10))
+                .overlay(Group {
+                    if hatched {
+                        HatchLines(color: color.opacity(0.20), spacing: 6)
+                    }
+                })
             // 内描边
             RoundedRectangle(cornerRadius: 2)
-                .strokeBorder(p.alert.opacity(0.95), lineWidth: 2)
+                .strokeBorder(color.opacity(0.95), lineWidth: 2)
             // 药丸标签
-            Text(L10n.t("split.confirm.marked"))
+            Text(label)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(p.priText)
                 .padding(.horizontal, 10)
                 .frame(height: 18)
-                .background(Capsule().fill(p.alert))
+                .background(Capsule().fill(color))
                 .padding(.top, 8)
         }
         .frame(width: rect.width, height: rect.height)

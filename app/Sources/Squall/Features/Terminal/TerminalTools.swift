@@ -1,6 +1,7 @@
 import SwiftUI
+import GRDB
 
-// MARK: - M5b 收尾组件：终端搜索 / 快速命令面板 / 批量输入（广播）
+// MARK: - 终端搜索 / 快速命令数据层 / 批量输入（广播）
 
 /// 终端搜索浮层（SwiftTerm findNext/findPrevious；cmd+F 唤起）
 struct TerminalSearchOverlay: View {
@@ -28,151 +29,169 @@ struct TerminalSearchOverlay: View {
     }
 }
 
-/// 快速命令（条目：名字 + 命令文本；UserDefaults 持久化）
-struct QuickCommand: Codable, Identifiable, Equatable {
+// MARK: 快速命令数据层（1.3.0 条目四：GRDB 持久化 + 文件夹 + 回车开关）
+
+/// 命令条目（行内勾选 appendNL：发送后自动回车）
+struct QuickCommand: Codable, Identifiable, Equatable, FetchableRecord, MutablePersistableRecord {
     var id = UUID()
     var name: String
     var command: String
+    /// 所属文件夹（nil=根级散命令）
+    var folderId: UUID?
+    /// 发送后自动回车（默认开）
+    var appendNL = true
+
+    static let databaseTableName = "quick_commands"
 }
 
-/// 快速命令仓库
+/// 命令文件夹（一层不嵌套）
+struct QuickCommandFolder: Codable, Identifiable, Equatable, FetchableRecord, MutablePersistableRecord {
+    var id = UUID()
+    var name: String
+
+    static let databaseTableName = "quick_folders"
+}
+
+/// 快速命令仓库：GRDB（与书签同库同队列，BookmarkStore 建表）；
+/// UserDefaults 旧数据一次性迁移（异常保留旧键下次重试）；文件夹展开态 UserDefaults 记忆
 @MainActor
 final class QuickCommandStore: ObservableObject {
-    @Published private(set) var commands: [QuickCommand] = [] {
-        didSet { save() }
-    }
-
-    private static let key = "quickCommands"
-
-    init() {
-        if let data = UserDefaults.standard.data(forKey: Self.key),
-           let list = try? JSONDecoder().decode([QuickCommand].self, from: data) {
-            commands = list
+    @Published private(set) var commands: [QuickCommand] = []
+    @Published private(set) var folders: [QuickCommandFolder] = []
+    /// 展开态记忆（文件夹 id 集；默认全收起）
+    @Published var expandedFolders: Set<UUID> = [] {
+        didSet {
+            if let data = try? JSONEncoder().encode(expandedFolders) {
+                UserDefaults.standard.set(data, forKey: Self.expandedKey)
+            }
         }
     }
 
-    func add(_ name: String, _ command: String) {
-        commands.append(QuickCommand(name: name, command: command))
+    private var db: DatabaseQueue?
+    /// UserDefaults 旧存储键（1.2.0 前的 JSON 列表）
+    private static let legacyKey = "quickCommands"
+    private static let expandedKey = "quickCmdExpandedFolders"
+
+    init() {}
+
+    /// 注入书签库队列并加载（MainWindowView onAppear；建表在 BookmarkStore.init）
+    func attach(database: DatabaseQueue?) {
+        guard db == nil else { return }
+        db = database
+        migrateLegacyIfNeeded()
+        reload()
+        if let data = UserDefaults.standard.data(forKey: Self.expandedKey),
+           let set = try? JSONDecoder().decode(Set<UUID>.self, from: data) {
+            expandedFolders = set
+        }
+    }
+
+    func reload() {
+        guard let db else { return }
+        commands = (try? db.read { db in
+            try QuickCommand.order(Column("name")).fetchAll(db)
+        }) ?? []
+        folders = (try? db.read { db in
+            try QuickCommandFolder.order(Column("name")).fetchAll(db)
+        }) ?? []
+    }
+
+    /// UserDefaults 旧数据一次性迁移（folderId=nil、appendNL=true；失败保留旧键重试）
+    private func migrateLegacyIfNeeded() {
+        guard let db,
+              let data = UserDefaults.standard.data(forKey: Self.legacyKey) else { return }
+        // 旧结构只有 id/name/command 三字段，独立结构解码避免新字段缺键失败
+        struct LegacyCommand: Codable {
+            var id = UUID()
+            var name: String
+            var command: String
+        }
+        guard let legacy = try? JSONDecoder().decode([LegacyCommand].self, from: data) else {
+            return
+        }
+        do {
+            try db.write { db in
+                for item in legacy {
+                    var cmd = QuickCommand(id: item.id, name: item.name, command: item.command,
+                                           folderId: nil, appendNL: true)
+                    try cmd.insert(db)
+                }
+            }
+            UserDefaults.standard.removeObject(forKey: Self.legacyKey)
+        } catch {
+            NSLog("[Squall] 快速命令旧数据迁移失败，保留待重试: %@", "\(error)")
+        }
+    }
+
+    // MARK: 命令 CRUD
+
+    func add(name: String, command: String, folderId: UUID? = nil, appendNL: Bool = true) {
+        guard let db else { return }
+        var item = QuickCommand(name: name, command: command, folderId: folderId, appendNL: appendNL)
+        do {
+            try db.write { try item.insert($0) }
+            reload()
+        } catch {
+            NSLog("[Squall] 快速命令写入失败: %@", "\(error)")
+        }
+    }
+
+    func update(_ item: QuickCommand) {
+        guard let db else { return }
+        var cmd = item
+        do {
+            try db.write { try cmd.update($0) }
+            reload()
+        } catch {
+            NSLog("[Squall] 快速命令更新失败: %@", "\(error)")
+        }
     }
 
     func remove(_ item: QuickCommand) {
-        commands.removeAll { $0.id == item.id }
+        guard let db else { return }
+        try? db.write { try item.delete($0) }
+        reload()
     }
 
-    private func save() {
-        if let data = try? JSONEncoder().encode(commands) {
-            UserDefaults.standard.set(data, forKey: Self.key)
-        }
-    }
-}
+    // MARK: 文件夹 CRUD
 
-/// 快速命令面板（cmd-palette 风格：搜索 + 列表 + 发送到终端）
-struct QuickCommandPanel: View {
-    @Environment(\.palette) private var p
-    @ObservedObject var store: QuickCommandStore
-    /// 发送：命令文本写入当前会话（可广播到同 tab 全窗格）
-    var broadcast: Bool
-    let onSend: (String) -> Void
-    let onClose: () -> Void
-
-    @State private var search = ""
-    @State private var newCommand = ""
-    @State private var newName = ""
-
-    private var filtered: [QuickCommand] {
-        guard !search.isEmpty else { return store.commands }
-        let q = search.lowercased()
-        return store.commands.filter {
-            $0.name.lowercased().contains(q) || $0.command.lowercased().contains(q)
+    func addFolder(_ name: String) {
+        guard let db else { return }
+        var folder = QuickCommandFolder(name: name)
+        do {
+            try db.write { try folder.insert($0) }
+            reload()
+        } catch {
+            NSLog("[Squall] 快速命令文件夹写入失败: %@", "\(error)")
         }
     }
 
-    var body: some View {
-        ZStack {
-            Rectangle().fill(p.scrim).contentShape(Rectangle()).onTapGesture(perform: onClose)
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
-                    Text(L10n.t("quickcmd.title"))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(p.snow)
-                    if broadcast {
-                        Text(L10n.t("quickcmd.broadcast"))
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(p.amber)
-                    }
-                    Spacer()
-                    PaneIconButton(title: "×", disabled: false, action: onClose)
-                }
-                .padding(14)
-                Divider().overlay(p.line)
+    func renameFolder(_ folder: QuickCommandFolder, to name: String) {
+        guard let db else { return }
+        var f = folder
+        f.name = name
+        try? db.write { try f.update($0) }
+        reload()
+    }
 
-                HStack(spacing: 8) {
-                    SquallTextField(placeholder: L10n.t("search.placeholder"), text: $search)
-                        .frame(width: 200)
-                    SquallTextField(placeholder: L10n.t("quickcmd.nameHint"), text: $newName)
-                        .frame(width: 120)
-                    SquallTextField(placeholder: L10n.t("quickcmd.cmdHint"), text: $newCommand)
-                    SquallPrimaryButton(title: L10n.t("quickcmd.add")) {
-                        let name = newName.trimmingCharacters(in: .whitespaces)
-                        let cmd = newCommand.trimmingCharacters(in: .whitespaces)
-                        guard !name.isEmpty, !cmd.isEmpty else { return }
-                        store.add(name, cmd)
-                        newName = ""
-                        newCommand = ""
-                    }
-                }
-                .padding(12)
-
-                if filtered.isEmpty {
-                    Text(L10n.t("quickcmd.empty"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.fog)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 24)
-                } else {
-                    ScrollView {
-                        VStack(spacing: 2) {
-                            ForEach(filtered) { item in
-                                HStack(spacing: 10) {
-                                    Text(item.name)
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(p.snow)
-                                        .frame(width: 130, alignment: .leading)
-                                    Text(item.command)
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(p.fog)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Spacer()
-                                    PaneIconButton(title: L10n.t("quickcmd.send"), disabled: false) {
-                                        onSend(item.command)
-                                        onClose()
-                                    }
-                                    PaneIconButton(title: L10n.t("sftp.delete"), disabled: false) {
-                                        store.remove(item)
-                                    }
-                                }
-                                .padding(.horizontal, 12)
-                                .frame(height: 28)
-                                .background(RoundedRectangle(cornerRadius: Radii.small).fill(p.ink1))
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 12)
-                    }
-                    .frame(maxHeight: 240)
-                }
-            }
-            .frame(width: 480)
-            .background(RoundedRectangle(cornerRadius: Radii.panel).fill(p.ink2))
-            .overlay(RoundedRectangle(cornerRadius: Radii.panel).stroke(p.line, lineWidth: 1))
-            .shadow(color: Color.black.opacity(0.45), radius: 16, y: 8)
+    /// 删除文件夹：子命令 folderId 置 nil 回根级（评审 P1-5，不级联删命令）
+    func removeFolder(_ folder: QuickCommandFolder) {
+        guard let db else { return }
+        try? db.write { db in
+            try folder.delete(db)
+            try db.execute(sql: "UPDATE quick_commands SET folderId = NULL WHERE folderId = ?",
+                           arguments: [folder.id])
         }
-        .background {
-            Button("") { onClose() }
-                .keyboardShortcut(.cancelAction)
-                .opacity(0)
-                .accessibilityHidden(true)
+        expandedFolders.remove(folder.id)
+        reload()
+    }
+
+    /// 展开态切换
+    func toggleExpanded(_ folderID: UUID) {
+        if expandedFolders.contains(folderID) {
+            expandedFolders.remove(folderID)
+        } else {
+            expandedFolders.insert(folderID)
         }
     }
 }

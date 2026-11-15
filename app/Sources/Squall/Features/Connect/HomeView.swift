@@ -8,21 +8,26 @@ struct HomeView: View {
     @Environment(\.palette) private var p
     @ObservedObject var bookmarks: BookmarkStore
     let onConnectBookmark: (Bookmark) -> Void
-    let onQuickConnect: (QuickConnectParser.Target) -> Void
     let onOpenManager: () -> Void
     let onNewHost: () -> Void
     let onLocalSession: () -> Void
 
     /// 列表模式：false=最近（RECENT），true=全部（ALL HOSTS）
     @State private var showAll = true
-    @State private var quickText = ""
+    @State private var filterText = ""
 
-    /// RECENT 取创建时间最近 5 个（Squall 暂无连接历史字段，暂以创建时间代；
-    /// terminal-info 里程碑加 lastConnectedAt 后替换）
+    /// RECENT = 最近连接成功前 5（1.3.0 真实化：lastConnectedAt 倒序，nil 排后）
     private var items: [Bookmark] {
-        showAll ? bookmarks.bookmarks : Array(bookmarks.bookmarks.prefix(5))
+        let base = showAll ? bookmarks.bookmarks : BookmarkStore.recentSorted(bookmarks.bookmarks)
+        // 搜索过滤（D4）：名称/地址/用户名不区分大小写 contains
+        let q = filterText.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return base }
+        return base.filter {
+            $0.title.lowercased().contains(q)
+                || $0.host.lowercased().contains(q)
+                || $0.username.lowercased().contains(q)
+        }
     }
-
     var body: some View {
         GeometryReader { geo in
             ScrollView {
@@ -62,9 +67,11 @@ struct HomeView: View {
     private var qcPanel: some View {
         VStack(spacing: 0) {
             toolbar
-            quickConnectRow
-            if items.isEmpty {
+            searchRow
+            if bookmarks.bookmarks.isEmpty {
                 emptyState
+            } else if items.isEmpty {
+                noMatchState
             } else {
                 hostList
             }
@@ -114,18 +121,21 @@ struct HomeView: View {
         }
     }
 
-    // MARK: 快速连接输入行（Squall 融合项；样式同管理器搜索框 5.5 mg-search）
 
-    private var quickConnectRow: some View {
+    // MARK: 主机搜索过滤行（原快速连接行 1.3.0 改造；样式同管理器搜索框 5.5 mg-search）
+
+    private var searchRow: some View {
         HStack(spacing: 8) {
             Text("›")
                 .font(FontAssets.plexMono(12))
                 .foregroundStyle(p.fog)
-            TextField(L10n.t("home.quickconnect.ph"), text: $quickText)
+            TextField(L10n.t("home.search.ph"), text: $filterText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
                 .foregroundStyle(p.snow)
-                .onSubmit { submitQuickConnect() }
+            if !filterText.isEmpty {
+                PaneIconButton(title: "×", disabled: false) { filterText = "" }
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
@@ -137,13 +147,7 @@ struct HomeView: View {
         )
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .accessibilityLabel(Text(L10n.t("home.quickconnect.ph")))
-    }
-
-    private func submitQuickConnect() {
-        guard let target = QuickConnectParser.parse(quickText) else { return }
-        onQuickConnect(target)
-        quickText = ""
+        .accessibilityLabel(Text(L10n.t("home.search.ph")))
     }
 
     // MARK: 主机列表 qc-row
@@ -163,6 +167,16 @@ struct HomeView: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    // MARK: 过滤空匹配态（区别于无书签空态，仅一行文案）
+
+    private var noMatchState: some View {
+        Text(L10n.t("home.noMatch"))
+            .font(.system(size: 12))
+            .foregroundStyle(p.fog)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
     }
 
     // MARK: 空态 qc-empty：纵向 padding 70/60 居中
