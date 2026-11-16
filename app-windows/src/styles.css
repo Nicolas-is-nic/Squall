@@ -2595,6 +2595,16 @@ mark {
   height: 100%;
 }
 
+/* 分屏焦点环（对齐 macOS TerminalTabView：wave 1px 圆角 4；单窗格不画） */
+.pane-term.focused::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--wave);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
 .pane-close {
   position: absolute;
   top: 4px;
@@ -3054,6 +3064,11 @@ mark {
   user-select: text;
 }
 
+.qcmd-search::placeholder {
+  color: var(--fog);
+  opacity: 1;
+}
+
 .qcmd-tool {
   height: 26px;
   flex: 0 0 auto;
@@ -3249,48 +3264,80 @@ mark {
   border-color: var(--amber);
 }
 
-/* 弹窗输入：占位文案（对齐 macOS SquallTextField placeholder），无可见 label */
-.qcmd-field {
-  box-sizing: border-box;
-  width: 100%;
-  height: 30px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  outline: none;
-  background: var(--ink0);
-  color: var(--snow);
-  font-family: inherit;
-  font-size: 13px;
-  user-select: text;
-}
-
-.qcmd-field:focus {
-  border-color: var(--amber);
-}
-
 /* 侧栏三弹窗：窗口级 z-index（高于收缩/克隆确认层 220，R1 防被窗口边界裁切） */
 .qcmd-dialog-backdrop {
   z-index: 230;
 }
 
+/* 弹窗规格对齐 macOS SquallModal：padding 20 / ink2 底 / 标题 snow 15px 600 / 圆角 8 */
 .qcmd-dialog {
   width: 380px;
+  padding: 20px;
+  background: var(--ink2);
+  border-radius: 8px;
 }
 
-.qcmd-check {
+/* 文件夹命名弹窗 340（对齐 macOS SquallModal width: 340） */
+.qcmd-dialog.qcmd-dialog-narrow {
+  width: 340px;
+}
+
+.qcmd-dialog h2 {
+  color: var(--snow);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* 字段：对齐 macOS SquallTextField（占位文案、focus wave 描边、圆角 5）
+   选择器必须带 .modal 前缀：.modal input:not([type="checkbox"]) 特异性更高，否则被覆盖 */
+.modal input.qcmd-field,
+.modal select.qcmd-field {
+  box-sizing: border-box;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  outline: none;
+  background: var(--ink0);
+  color: var(--snow);
+  font-family: inherit;
+  font-size: 12.5px;
+  user-select: text;
+}
+
+.modal input.qcmd-field:focus,
+.modal select.qcmd-field:focus {
+  border-color: var(--wave);
+}
+
+/* 占位文案颜色：不显式指定时 WebView2 用默认占位色，在 ink0 深底上几乎不可见 */
+.modal input.qcmd-field::placeholder {
+  color: var(--fog);
+  opacity: 1;
+}
+
+/* 回车勾选：一行横排、勾选框在左（.modal label 是纵排且特异性更高，必须用元素+类覆盖） */
+.modal label.qcmd-check {
   display: flex;
   flex-direction: row;
   align-items: center;
   gap: 8px;
   color: var(--fog);
   font-size: 12px;
+  cursor: pointer;
 }
 
-.qcmd-check input {
-  width: auto;
+.modal label.qcmd-check input {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  margin: 0;
+  accent-color: var(--amber);
+  cursor: pointer;
 }
 
+/* 广播弹窗宽度对齐 macOS BroadcastInputSheet（420） */
 .broadcast-sheet {
   width: 420px;
 }

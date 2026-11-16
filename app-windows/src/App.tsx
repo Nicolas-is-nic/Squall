@@ -1184,7 +1184,9 @@ export default function App() {
                         }
                         return (
                           <div
-                            className="pane-term"
+                            className={`pane-term ${
+                              tab.panes.length > 1 && tab.focusedPane === index ? "focused" : ""
+                            }`}
                             onClick={() =>
                               setTabs((prev) =>
                                 prev.map((item) =>

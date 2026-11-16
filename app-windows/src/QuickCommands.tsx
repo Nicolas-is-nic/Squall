@@ -371,7 +371,7 @@ export function FolderEditorDialog({
   return (
     <div className="modal-backdrop qcmd-dialog-backdrop" onClick={onCancel}>
       <div
-        className="modal qcmd-dialog"
+        className="modal qcmd-dialog qcmd-dialog-narrow"
         role="dialog"
         aria-modal="true"
         onClick={(event) => event.stopPropagation()}
