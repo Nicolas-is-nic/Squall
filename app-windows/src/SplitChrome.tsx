@@ -182,24 +182,36 @@ export function SplitPresetPicker({
   );
 }
 
-/// 被关闭窗格的红色标记层：夹在遮罩之上、确认卡片之下。
-/// 标记范围严格等于 applySplitPresetNow 的 panes.slice(0, count) 尾部
+/// 窗格标记层：夹在遮罩之上、确认卡片之下（收缩确认与克隆确认共用）。
+/// 标记范围严格等于 applySplitPresetNow 的 panes.slice(0, count) 尾部。
+/// 颜色/文案/斜线参数化：红+斜线=删除警示（收缩），绿无斜线=克隆（signal 语义，勿混用）
 export function SplitCloseMarks({
   layout,
   closing,
   area,
-  label,
+  markColor = "var(--alert)",
+  markLabel,
+  hatched = true,
 }: {
   layout: SplitNode;
   closing: number[];
   area: SplitArea;
-  label: string;
+  markColor?: string;
+  markLabel: string;
+  hatched?: boolean;
 }) {
   const panes = layoutPanes(layout, { x: 0, y: 0, w: area.w, h: area.h });
   return (
     <div
       className="split-close-marks"
-      style={{ left: area.x, top: area.y, width: area.w, height: area.h }}
+      style={{
+        left: area.x,
+        top: area.y,
+        width: area.w,
+        height: area.h,
+        // 标记色经 CSS 变量下发（描边/填充/斜线/角标统一）
+        ["--mark-color" as string]: markColor,
+      }}
     >
       {panes
         .filter((pane) => closing.includes(pane.index))
@@ -215,8 +227,8 @@ export function SplitCloseMarks({
             }}
           >
             <div className="split-close-mark-fill" />
-            <div className="split-close-mark-hatch" />
-            <span className="split-close-mark-pill">{label}</span>
+            {hatched && <div className="split-close-mark-hatch" />}
+            <span className="split-close-mark-pill">{markLabel}</span>
           </div>
         ))}
     </div>

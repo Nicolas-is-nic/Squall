@@ -1,146 +1,481 @@
-import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "./L10n";
+import type { QuickCommand, QuickCommandFolder, QuickData } from "./types";
 
-/// 快速命令条目（localStorage 持久化）
-export type QuickCommand = {
-  id: string;
-  name: string;
-  command: string;
-};
 
-const STORAGE_KEY = "quickCommands";
-
-export function loadQuickCommands(): QuickCommand[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as QuickCommand[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveQuickCommands(commands: QuickCommand[]) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(commands));
-  } catch {
-    // 忽略存储失败
-  }
-}
-
-type Props = {
-  broadcast: boolean;
-  onSend: (command: string) => void;
-  onClose: () => void;
-};
-
-/// 快速命令面板（对齐 macOS QuickCommandPanel）：搜索 + 增删 + 发送（可广播到全部会话）
-export default function QuickCommandPanel({ broadcast, onSend, onClose }: Props) {
-  const [commands, setCommands] = useState<QuickCommand[]>([]);
-  const t = useT();
-  const [search, setSearch] = useState("");
-  const [newName, setNewName] = useState("");
-  const [newCommand, setNewCommand] = useState("");
-
-  useEffect(() => {
-    setCommands(loadQuickCommands());
-  }, []);
-
+/// 弹窗 Esc 关闭（capture 截断，避免按键继续传给终端）；语义对齐 macOS SquallModal onDismiss
+function useEscClose(onClose: () => void) {
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeRef.current();
     }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+}
+// MARK: - 快速命令侧栏（1.3.0 条目四：右停靠 300px 挤压式列 + 终端区右上 FAB）
 
-  function persist(next: QuickCommand[]) {
-    setCommands(next);
-    saveQuickCommands(next);
-  }
+const LEGACY_KEY = "quickCommands";
+const EXPANDED_KEY = "quickCmdExpandedFolders";
 
-  function add() {
-    const name = newName.trim();
-    const command = newCommand.trim();
-    if (!name || !command) return;
-    persist([...commands, { id: crypto.randomUUID(), name, command }]);
-    setNewName("");
-    setNewCommand("");
+/// 文件夹展开态记忆（本机 UI 轻状态，不进 Rust 存储；对齐 macOS UserDefaults 键）
+export function loadExpandedFolders(): Set<string> {
+  try {
+    const raw = localStorage.getItem(EXPANDED_KEY);
+    const list = raw ? (JSON.parse(raw) as string[]) : [];
+    return new Set(Array.isArray(list) ? list : []);
+  } catch {
+    return new Set();
   }
+}
+
+export function saveExpandedFolders(ids: Set<string>) {
+  try {
+    localStorage.setItem(EXPANDED_KEY, JSON.stringify([...ids]));
+  } catch {
+    // 忽略存储失败（展开态仅影响观感）
+  }
+}
+
+/// 旧 localStorage 快速命令一次性迁移到 Rust 存储：
+/// 逐条保存（folderId=null、appendNL=true），全部成功才清旧键；异常保留旧键下次重试
+export async function migrateLegacyQuickCommands(): Promise<boolean> {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(LEGACY_KEY);
+  } catch {
+    return false;
+  }
+  if (!raw) return false;
+  try {
+    const legacy = JSON.parse(raw) as { id?: string; name?: string; command?: string }[];
+    if (!Array.isArray(legacy) || legacy.length === 0) {
+      localStorage.removeItem(LEGACY_KEY);
+      return false;
+    }
+    for (const item of legacy) {
+      const name = (item.name ?? "").trim();
+      const command = (item.command ?? "").trim();
+      if (!name) continue;
+      await invoke("save_quick_command", {
+        item: {
+          id: typeof item.id === "string" ? item.id : "",
+          name,
+          command,
+          folderId: null,
+          appendNL: true,
+        },
+      });
+    }
+    localStorage.removeItem(LEGACY_KEY);
+    return true;
+  } catch {
+    // 任何一步失败：保留旧键，下次启动重试
+    return false;
+  }
+}
+
+// MARK: - 终端区右上悬浮钮（窗口级一颗，不随分屏；常态 40% 透明，hover 高亮）
+
+export function QuickCommandFab({ onOpen }: { onOpen: () => void }) {
+  const t = useT();
+  return (
+    <button
+      className="qcmd-fab"
+      title={t("quickcmd.title")}
+      aria-label={t("quickcmd.title")}
+      onClick={onOpen}
+    >
+      {">_"}
+    </button>
+  );
+}
+
+type SidebarProps = {
+  data: QuickData;
+  /// 广播模式：命令发往当前 tab 全窗格
+  broadcast: boolean;
+  expanded: Set<string>;
+  onToggleFolder: (id: string) => void;
+  /// 发送（appendNL = 行内勾选：发送后自动回车）
+  onSend: (text: string, appendNL: boolean) => void;
+  onToggleBroadcast: () => void;
+  onClose: () => void;
+  onEditCommand: (command: QuickCommand | null, presetFolderId: string | null) => void;
+  onEditFolder: (folder: QuickCommandFolder | null) => void;
+  onDeleteFolder: (folder: QuickCommandFolder) => void;
+  onUpdateCommand: (command: QuickCommand) => void;
+  onDeleteCommand: (command: QuickCommand) => void;
+};
+
+/// 右停靠全高列：头部（标题/广播徽标/关闭）+ 工具行（搜索/新增）+ 列表（文件夹 + 命令行两行式）。
+/// 布局语义：由外层 flex 行挤压终端让位（不进分屏布局树，契约 21 零改动），内容零遮挡。
+export default function QuickCommandSidebar({
+  data,
+  broadcast,
+  expanded,
+  onToggleFolder,
+  onSend,
+  onToggleBroadcast,
+  onClose,
+  onEditCommand,
+  onEditFolder,
+  onDeleteFolder,
+  onUpdateCommand,
+  onDeleteCommand,
+}: SidebarProps) {
+  const t = useT();
+  const [search, setSearch] = useState("");
 
   const keyword = search.trim().toLowerCase();
-  const filtered = keyword
-    ? commands.filter(
+  const searching = keyword !== "";
+  // 搜索命中：名称 + 命令内容 contains；过滤态拍平，不分文件夹
+  const matched = useMemo(
+    () =>
+      data.commands.filter(
         (item) =>
           item.name.toLowerCase().includes(keyword) || item.command.toLowerCase().includes(keyword),
-      )
-    : commands;
+      ),
+    [data.commands, keyword],
+  );
+  const commandsIn = (folderId: string) => data.commands.filter((item) => item.folderId === folderId);
+  const rootCommands = data.commands.filter((item) => item.folderId === null);
+  const isEmpty = data.commands.length === 0 && data.folders.length === 0;
+
+  function commandRow(item: QuickCommand, child: boolean) {
+    return (
+      <div className={`qcmd-row ${child ? "child" : ""}`} key={item.id}>
+        {/* 三个平级按钮：发送区 / 回车勾选框 / 操作组；行容器不挂点击（1.3.0 R2） */}
+        <button
+          className="qcmd-send"
+          title={t("quickcmd.sendHint")}
+          onClick={() => onSend(item.command, item.appendNL)}
+        >
+          <span className="qcmd-name">{item.name}</span>
+          <span className="qcmd-text">{item.command}</span>
+        </button>
+        <button
+          className={`qcmd-nl ${item.appendNL ? "on" : ""}`}
+          title={t("quickcmd.appendNL")}
+          aria-label={t("quickcmd.appendNL")}
+          aria-pressed={item.appendNL}
+          onClick={() => onUpdateCommand({ ...item, appendNL: !item.appendNL })}
+        >
+          <span className="qcmd-nl-box">{item.appendNL ? "✓" : ""}</span>
+        </button>
+        <div className="qcmd-row-ops">
+          <button title={t("quickcmd.edit")} onClick={() => onEditCommand(item, null)}>
+            {t("quickcmd.edit")}
+          </button>
+          <button className="danger" title={t("common.delete")} onClick={() => onDeleteCommand(item)}>
+            {t("common.delete")}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal quickcmd-panel" onClick={(event) => event.stopPropagation()}>
-        <div className="quickcmd-head">
-          <h2>{t("quick.title")}</h2>
-          {broadcast && <span className="quickcmd-broadcast">{t("quick.broadcast")}</span>}
-          <span className="spacer" />
-          <button className="tunnel-close" onClick={onClose} aria-label={t("quick.close")}>
-            ×
-          </button>
-        </div>
+    <aside className="qcmd-sidebar">
+      <div className="qcmd-head">
+        <span className="qcmd-title">{t("quickcmd.title")}</span>
+        <button
+          className={`qcmd-badge ${broadcast ? "on" : ""}`}
+          onClick={onToggleBroadcast}
+          title={t("quickcmd.broadcastOn")}
+        >
+          {broadcast ? t("quickcmd.broadcastOn") : t("quickcmd.broadcastOff")}
+        </button>
+        <span className="qcmd-spacer" />
+        <button className="qcmd-close" onClick={onClose} aria-label={t("common.close")}>
+          ×
+        </button>
+      </div>
 
-        <div className="quickcmd-form">
-          <input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder={t("quick.search")}
-            style={{ width: 150 }}
-          />
-          <input
-            value={newName}
-            onChange={(event) => setNewName(event.target.value)}
-            placeholder={t("quick.name")}
-            style={{ width: 110 }}
-          />
-          <input
-            value={newCommand}
-            onChange={(event) => setNewCommand(event.target.value)}
-            placeholder={t("quick.commandPlaceholder")}
-            className="quickcmd-cmd-input"
-            onKeyDown={(event) => {
-              if (event.key === "Enter") add();
-            }}
-          />
-          <button className="primary" onClick={add}>
-            {t("quick.add")}
-          </button>
-        </div>
+      <div className="qcmd-tools">
+        <input
+          className="qcmd-search"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder={t("search.placeholder")}
+        />
+        <button className="qcmd-tool" onClick={() => onEditCommand(null, null)}>
+          + {t("quickcmd.add")}
+        </button>
+        <button className="qcmd-tool" onClick={() => onEditFolder(null)}>
+          + {t("quickcmd.addFolder")}
+        </button>
+      </div>
 
-        {filtered.length === 0 ? (
-          <div className="sftp-hint tunnel-empty">{t("quick.empty")}</div>
+      <div className="qcmd-list">
+        {searching ? (
+          <>
+            {matched.map((item) => commandRow(item, false))}
+            {matched.length === 0 && <div className="qcmd-empty">{t("quickcmd.noMatch")}</div>}
+          </>
+        ) : isEmpty ? (
+          <div className="qcmd-empty">{t("quickcmd.emptyHint")}</div>
         ) : (
-          <div className="quickcmd-list">
-            {filtered.map((item) => (
-              <div className="quickcmd-row" key={item.id}>
-                <span className="quickcmd-name">{item.name}</span>
-                <span className="quickcmd-text">{item.command}</span>
-                <span className="spacer" />
-                <button
-                  onClick={() => {
-                    onSend(item.command);
-                    onClose();
-                  }}
-                >
-                  {t("quick.send")}
-                </button>
-                <button
-                  className="danger-text"
-                  onClick={() => persist(commands.filter((entry) => entry.id !== item.id))}
-                >
-                  {t("quick.delete")}
-                </button>
-              </div>
-            ))}
-          </div>
+          <>
+            {data.folders.map((folder) => {
+              const children = commandsIn(folder.id);
+              const open = expanded.has(folder.id);
+              return (
+                <div className="qcmd-folder-group" key={folder.id}>
+                  <div className="qcmd-folder">
+                    {/* 折叠区与操作组互为平级按钮（同命令行处理，避免父子手势竞争） */}
+                    <button className="qcmd-folder-toggle" onClick={() => onToggleFolder(folder.id)}>
+                      <span className="qcmd-chev">{open ? "▾" : "▸"}</span>
+                      <span className="qcmd-folder-name">{folder.name}</span>
+                      <span className="qcmd-folder-count">{children.length}</span>
+                    </button>
+                    <div className="qcmd-row-ops">
+                      <button
+                        title={t("quickcmd.add")}
+                        onClick={() => onEditCommand(null, folder.id)}
+                      >
+                        +
+                      </button>
+                      <button title={t("quickcmd.rename")} onClick={() => onEditFolder(folder)}>
+                        {t("quickcmd.rename")}
+                      </button>
+                      <button
+                        className="danger"
+                        title={t("common.delete")}
+                        onClick={() => onDeleteFolder(folder)}
+                      >
+                        {t("common.delete")}
+                      </button>
+                    </div>
+                  </div>
+                  {open && children.map((item) => commandRow(item, true))}
+                </div>
+              );
+            })}
+            {rootCommands.map((item) => commandRow(item, false))}
+          </>
         )}
+      </div>
+    </aside>
+  );
+}
+
+// MARK: - 命令编辑弹窗内容（新建/编辑）
+
+type CommandEditorProps = {
+  /// nil = 新建；非 nil = 编辑
+  editing: QuickCommand | null;
+  /// 新建时的预置文件夹（编辑态忽略）
+  presetFolderId: string | null;
+  folders: QuickCommandFolder[];
+  onCancel: () => void;
+  onSave: (name: string, command: string, folderId: string | null, appendNL: boolean) => void;
+};
+
+export function CommandEditorDialog({
+  editing,
+  presetFolderId,
+  folders,
+  onCancel,
+  onSave,
+}: CommandEditorProps) {
+  const t = useT();
+  const [name, setName] = useState(editing?.name ?? "");
+  const [command, setCommand] = useState(editing?.command ?? "");
+  const [folderId, setFolderId] = useState<string | null>(editing ? editing.folderId : presetFolderId);
+  const [appendNL, setAppendNL] = useState(editing ? editing.appendNL : true);
+  const valid = name.trim() !== "" && command.trim() !== "";
+  useEscClose(onCancel);
+
+  return (
+    <div className="modal-backdrop qcmd-dialog-backdrop" onClick={onCancel}>
+      <div
+        className="modal qcmd-dialog"
+        role="dialog"
+        aria-modal="true"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <h2>{editing ? t("quickcmd.editCmdTitle") : t("quickcmd.newCmdTitle")}</h2>
+        {/* 三个输入用 placeholder（对齐 macOS SquallTextField），不使用常驻可见 label */}
+        <input
+          className="qcmd-field"
+          autoFocus
+          value={name}
+          placeholder={t("quickcmd.nameHint")}
+          aria-label={t("quickcmd.nameHint")}
+          onChange={(event) => setName(event.target.value)}
+        />
+        <input
+          className="qcmd-field"
+          value={command}
+          placeholder={t("quickcmd.cmdHint")}
+          aria-label={t("quickcmd.cmdHint")}
+          onChange={(event) => setCommand(event.target.value)}
+        />
+        <select
+          className="qcmd-field"
+          value={folderId ?? ""}
+          aria-label={t("quickcmd.folderHint")}
+          onChange={(event) => setFolderId(event.target.value === "" ? null : event.target.value)}
+        >
+          <option value="">{t("quickcmd.root")}</option>
+          {folders.map((folder) => (
+            <option key={folder.id} value={folder.id}>
+              {folder.name}
+            </option>
+          ))}
+        </select>
+        <label className="qcmd-check">
+          <input
+            type="checkbox"
+            checked={appendNL}
+            onChange={(event) => setAppendNL(event.target.checked)}
+          />
+          {t("quickcmd.appendNL")}
+        </label>
+        <div className="modal-actions">
+          <button onClick={onCancel}>{t("common.cancel")}</button>
+          <button
+            className="primary"
+            disabled={!valid}
+            onClick={() => onSave(name.trim(), command.trim(), folderId, appendNL)}
+          >
+            {t("common.save")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// MARK: - 文件夹命名弹窗内容（新建/重命名）
+
+export function FolderEditorDialog({
+  folder,
+  onCancel,
+  onSave,
+}: {
+  folder: QuickCommandFolder | null;
+  onCancel: () => void;
+  onSave: (name: string) => void;
+}) {
+  const t = useT();
+  const [name, setName] = useState(folder?.name ?? "");
+  useEscClose(onCancel);
+  return (
+    <div className="modal-backdrop qcmd-dialog-backdrop" onClick={onCancel}>
+      <div
+        className="modal qcmd-dialog"
+        role="dialog"
+        aria-modal="true"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <h2>{folder ? t("quickcmd.renameFolder") : t("quickcmd.addFolder")}</h2>
+        <input
+          className="qcmd-field"
+          autoFocus
+          value={name}
+          placeholder={t("quickcmd.folderNameHint")}
+          aria-label={t("quickcmd.folderNameHint")}
+          onChange={(event) => setName(event.target.value)}
+        />
+        <div className="modal-actions">
+          <button onClick={onCancel}>{t("common.cancel")}</button>
+          <button className="primary" disabled={name.trim() === ""} onClick={() => onSave(name.trim())}>
+            {t("common.save")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// MARK: - 删除文件夹确认（子命令回根级，不级联删）
+
+export function DeleteFolderDialog({
+  folder,
+  onCancel,
+  onConfirm,
+}: {
+  folder: QuickCommandFolder;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const t = useT();
+  useEscClose(onCancel);
+  return (
+    <div className="modal-backdrop qcmd-dialog-backdrop" onClick={onCancel}>
+      <div
+        className="modal qcmd-dialog"
+        role="dialog"
+        aria-modal="true"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <h2>{t("quickcmd.delFolderTitle")}</h2>
+        <p className="split-confirm-text">{t("quickcmd.delFolderDesc", folder.name)}</p>
+        <div className="modal-actions">
+          <button onClick={onCancel}>{t("common.cancel")}</button>
+          <button className="danger" onClick={onConfirm}>
+            {t("common.delete")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// MARK: - 广播输入（任意文本发到当前 tab 全窗格；发送端预拼回车）
+
+export function BroadcastSheet({
+  paneCount,
+  onSend,
+  onClose,
+}: {
+  paneCount: number;
+  onSend: (text: string) => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const [text, setText] = useState("");
+  useEscClose(onClose);
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal broadcast-sheet"
+        role="dialog"
+        aria-modal="true"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <h2>{t("broadcast.title")}</h2>
+        <p className="split-confirm-text">{t("broadcast.desc", paneCount)}</p>
+        <input
+          className="qcmd-field"
+          autoFocus
+          value={text}
+          placeholder={t("broadcast.hint")}
+          aria-label={t("broadcast.hint")}
+          onChange={(event) => setText(event.target.value)}
+        />
+        <div className="modal-actions">
+          <button onClick={onClose}>{t("common.cancel")}</button>
+          <button
+            className="primary"
+            disabled={text === ""}
+            onClick={() => {
+              if (text === "") return;
+              onSend(text);
+              onClose();
+            }}
+          >
+            {t("broadcast.send")}
+          </button>
+        </div>
       </div>
     </div>
   );

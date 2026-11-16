@@ -48,6 +48,12 @@ pub struct Bookmark {
     /// 创建时间（Unix 秒；列表倒序依据）
     #[serde(default)]
     pub created_at: f64,
+    /// 最近一次连接成功时间（Unix 秒；RECENT 排序依据，None = 从未连接成功）
+    ///
+    /// 连接成功（session_opened）后由 mark_bookmark_connected 回填；导入导出跨机携带，
+    /// 但导入的「更新」分支保留本机值（连接历史是本机行为）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_connected_at: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
     #[serde(default)]
@@ -236,6 +242,46 @@ impl Default for TunnelConfig {
     }
 }
 
+/// 快速命令条目（1.3.0 侧栏化；folder_id 为空 = 根级散命令）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickCommand {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub command: String,
+    /// 所属文件夹 id（空 = 根级；删除文件夹时子命令回根级，不级联删）
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    /// 发送后自动回车（默认 true，旧数据等价）
+    // 显式 rename：rename_all 只按段首大写，会把 append_nl 折叠成 appendNl，
+    // 与前端 appendNL 错配（后者会导致整链静默失效）
+    #[serde(rename = "appendNL", default = "default_true")]
+    pub append_nl: bool,
+}
+
+/// 快速命令文件夹（一层，不嵌套）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickCommandFolder {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// 快速命令库快照（quick_commands.json 顶层结构，命令与文件夹同文件单次写盘）
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickData {
+    #[serde(default)]
+    pub commands: Vec<QuickCommand>,
+    #[serde(default)]
+    pub folders: Vec<QuickCommandFolder>,
+}
+
 pub struct Store {
     dir: PathBuf,
     bookmarks: Mutex<Vec<Bookmark>>,
@@ -243,12 +289,18 @@ pub struct Store {
     settings: Mutex<Settings>,
     /// 隧道配置（tunnels.json，格式对齐 macOS TunnelConfig）
     tunnels: Mutex<Vec<TunnelConfig>>,
+    /// 快速命令库（quick_commands.json，1.3.0；与书签同 data_dir 体系）
+    quick: Mutex<QuickData>,
     secret_ready: bool,
 }
 
 impl Store {
     pub fn new() -> Self {
-        let dir = data_dir();
+        Self::open(data_dir())
+    }
+
+    /// 指定数据目录打开（单测注入临时目录；生产走 data_dir）
+    pub fn open(dir: PathBuf) -> Self {
         let bookmarks = load_json(&dir.join("bookmarks.json")).unwrap_or_default();
         let folders: Vec<String> = load_json(&dir.join("folders.json")).unwrap_or_default();
         let mut settings: Settings = load_json(&dir.join("settings.json")).unwrap_or_default();
@@ -262,6 +314,8 @@ impl Store {
             let _ = write_json(&dir.join("settings.json"), &settings);
         }
         let tunnels: Vec<TunnelConfig> = load_json(&dir.join("tunnels.json")).unwrap_or_default();
+        // 快速命令库：单文件含命令与文件夹（1.3.0；旧 localStorage 由前端一次性迁移）
+        let quick: QuickData = load_json(&dir.join("quick_commands.json")).unwrap_or_default();
         let secret_ready = init_secret(&dir);
         Self {
             dir,
@@ -269,6 +323,7 @@ impl Store {
             folders: Mutex::new(normalize_folders(folders)),
             settings: Mutex::new(settings),
             tunnels: Mutex::new(tunnels),
+            quick: Mutex::new(quick),
             secret_ready,
         }
     }
@@ -294,6 +349,92 @@ impl Store {
         let out = list.clone();
         let _ = write_json(&self.dir.join("tunnels.json"), &out);
         out
+    }
+
+    // MARK: - 快速命令库（1.3.0；命令与文件夹同文件单次写盘）
+
+    pub fn list_quick(&self) -> QuickData {
+        self.quick.lock().unwrap().clone()
+    }
+
+    /// 保存命令：按 id upsert（id 空则生成）；名称为空拒绝
+    pub fn save_quick_command(&self, mut item: QuickCommand) -> Result<QuickData, String> {
+        item.name = item.name.trim().to_string();
+        item.command = item.command.trim().to_string();
+        if item.name.is_empty() {
+            return Err("命令名称不能为空".into());
+        }
+        let mut data = self.quick.lock().unwrap();
+        if item.id.is_empty() {
+            item.id = new_id();
+            data.commands.push(item);
+        } else if let Some(existing) = data.commands.iter_mut().find(|c| c.id == item.id) {
+            *existing = item;
+        } else {
+            data.commands.push(item);
+        }
+        let out = data.clone();
+        self.persist_quick(&out)?;
+        Ok(out)
+    }
+
+    pub fn delete_quick_command(&self, id: &str) -> Result<QuickData, String> {
+        let mut data = self.quick.lock().unwrap();
+        data.commands.retain(|c| c.id != id);
+        let out = data.clone();
+        self.persist_quick(&out)?;
+        Ok(out)
+    }
+
+    /// 保存文件夹：按 id upsert（重命名只改名，不动命令归属）；不校验重名（对齐 macOS）
+    pub fn save_quick_folder(&self, mut folder: QuickCommandFolder) -> Result<QuickData, String> {
+        folder.name = folder.name.trim().to_string();
+        if folder.name.is_empty() {
+            return Err("文件夹名不能为空".into());
+        }
+        let mut data = self.quick.lock().unwrap();
+        if folder.id.is_empty() {
+            folder.id = new_id();
+            data.folders.push(folder);
+        } else if let Some(existing) = data.folders.iter_mut().find(|f| f.id == folder.id) {
+            *existing = folder;
+        } else {
+            data.folders.push(folder);
+        }
+        let out = data.clone();
+        self.persist_quick(&out)?;
+        Ok(out)
+    }
+
+    /// 删除文件夹：子命令 folderId 置空回根级，不级联删命令（对齐 macOS P1-5）
+    pub fn delete_quick_folder(&self, id: &str) -> Result<QuickData, String> {
+        let mut data = self.quick.lock().unwrap();
+        data.folders.retain(|f| f.id != id);
+        for item in data.commands.iter_mut() {
+            if item.folder_id.as_deref() == Some(id) {
+                item.folder_id = None;
+            }
+        }
+        let out = data.clone();
+        self.persist_quick(&out)?;
+        Ok(out)
+    }
+
+    fn persist_quick(&self, data: &QuickData) -> Result<(), String> {
+        write_json(&self.dir.join("quick_commands.json"), data)
+    }
+
+    // MARK: - RECENT 回填（1.3.0：连接成功时间）
+
+    /// 记录一次连接成功：就地更新时间并落盘；书签已删则静默忽略
+    pub fn mark_connected(&self, id: &str) -> Result<(), String> {
+        let mut items = self.bookmarks.lock().unwrap();
+        let Some(item) = items.iter_mut().find(|b| b.id == id) else {
+            return Ok(());
+        };
+        item.last_connected_at = Some(now_secs());
+        drop(items);
+        self.persist_bookmarks()
     }
 
     pub fn list_bookmarks(&self) -> Vec<Bookmark> {
@@ -390,6 +531,14 @@ impl Store {
             None => item.secret = existing_secret,
         }
         item.has_password = item.secret.is_some();
+        // 连接历史本机维护：编辑保存一律沿用既有值（前端草稿不参与，避免丢字段清零）
+        item.last_connected_at = self
+            .bookmarks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|b| b.id == item.id)
+            .and_then(|b| b.last_connected_at);
         {
             let mut items = self.bookmarks.lock().unwrap();
             if let Some(existing) = items.iter_mut().find(|b| b.id == item.id) {
@@ -666,6 +815,8 @@ impl Store {
                 "proxy": b.proxy,
                 "keepaliveInterval": b.keepalive_interval.unwrap_or(0),
                 "createdAt": b.created_at,
+                // 连接历史跨机携带（导入的「更新」分支保留本机值，见 import_bookmarks）
+                "lastConnectedAt": b.last_connected_at,
                 "tags": b.tags,
                 "secret": secret,
             }));
@@ -734,6 +885,7 @@ impl Store {
             let secret = item_str(item, "secret");
 
             if let Some(existing_item) = by_key.get(&key) {
+                // 更新分支：只覆盖白名单字段，连接历史沿用本机值（不读导入的 lastConnectedAt）
                 let mut bm = existing_item.clone();
                 let title = item_str(item, "title");
                 if !title.is_empty() {
@@ -782,6 +934,8 @@ impl Store {
                         .get("createdAt")
                         .and_then(|value| value.as_f64())
                         .unwrap_or_else(now_secs),
+                    // 新增条目还原导入值（旧文件无字段即 None，不报错）
+                    last_connected_at: item.get("lastConnectedAt").and_then(|value| value.as_f64()),
                     secret: None,
                     has_password: false,
                 };
@@ -1019,4 +1173,242 @@ fn now_secs() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 测试用临时数据目录：落在 target/ 下，用后删除（不污染用户数据目录）
+    fn temp_store(tag: &str) -> Store {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("store-tests")
+            .join(format!("{tag}-{}", new_id()));
+        let _ = fs::create_dir_all(&dir);
+        Store::open(dir)
+    }
+
+    fn cleanup(store: &Store) {
+        let _ = fs::remove_dir_all(&store.dir);
+    }
+
+    fn sample_bookmark(host: &str) -> Bookmark {
+        Bookmark {
+            id: new_id(),
+            title: host.to_string(),
+            host: host.to_string(),
+            port: 22,
+            username: "root".into(),
+            auth_kind: "password".into(),
+            key_path: None,
+            category: String::new(),
+            tags: Vec::new(),
+            hops: Vec::new(),
+            proxy: String::new(),
+            keepalive_interval: None,
+            created_at: 100.0,
+            last_connected_at: None,
+            secret: None,
+            has_password: false,
+        }
+    }
+
+    /// 旧 bookmarks.json 无 lastConnectedAt 字段时解析为 None（跨版本容错）
+    #[test]
+    fn 书签旧数据缺连接时间为空() {
+        let json = r#"{"id":"a","title":"t","host":"h","port":22,"username":"u","createdAt":1.0}"#;
+        let item: Bookmark = serde_json::from_str(json).unwrap();
+        assert!(item.last_connected_at.is_none());
+    }
+
+    /// mark_connected 就地回填并落盘，重开可见
+    #[test]
+    fn 连接成功回填连接时间并落盘() {
+        let store = temp_store("mark");
+        let item = sample_bookmark("10.0.0.1");
+        let id = item.id.clone();
+        store.save_bookmark(item, None).unwrap();
+        store.mark_connected(&id).unwrap();
+        let reloaded = Store::open(store.dir.clone());
+        let found = reloaded
+            .list_bookmarks()
+            .into_iter()
+            .find(|b| b.id == id)
+            .unwrap();
+        assert!(found.last_connected_at.unwrap() > 0.0);
+        cleanup(&store);
+    }
+
+    /// 编辑保存书签不清空既有连接历史（前端草稿不参与该字段）
+    #[test]
+    fn 编辑保存保留连接历史() {
+        let store = temp_store("save");
+        let item = sample_bookmark("10.0.0.2");
+        let id = item.id.clone();
+        store.save_bookmark(item, None).unwrap();
+        store.mark_connected(&id).unwrap();
+        let mut draft = store
+            .list_bookmarks()
+            .into_iter()
+            .find(|b| b.id == id)
+            .unwrap();
+        draft.title = "改名".into();
+        draft.last_connected_at = None;
+        store.save_bookmark(draft, None).unwrap();
+        let found = store
+            .list_bookmarks()
+            .into_iter()
+            .find(|b| b.id == id)
+            .unwrap();
+        assert!(found.last_connected_at.unwrap() > 0.0);
+        cleanup(&store);
+    }
+
+    /// 导入：新增条目还原 lastConnectedAt；更新条目保本机值；旧文件缺字段不报错
+    #[test]
+    fn 导入新增还原更新保本机() {
+        let store = temp_store("import");
+        let local = sample_bookmark("10.0.0.3");
+        let local_id = local.id.clone();
+        store.save_bookmark(local, None).unwrap();
+        store.mark_connected(&local_id).unwrap();
+        let local_ms = store
+            .list_bookmarks()
+            .into_iter()
+            .find(|b| b.id == local_id)
+            .unwrap()
+            .last_connected_at
+            .unwrap();
+
+        // 同 key 更新（导入值 9000 不应覆盖本机值）+ 新 key 新增（导入值 5000 还原）
+        let json = r#"{
+            "version": 1,
+            "bookmarks": [
+                {"id":"other","title":"同机","host":"10.0.0.3","port":22,"username":"root","authKind":"password","lastConnectedAt":9000.0},
+                {"id":"fresh","title":"新机","host":"10.0.0.9","port":22,"username":"root","authKind":"password","lastConnectedAt":5000.0},
+                {"id":"legacy","title":"旧机","host":"10.0.0.8","port":22,"username":"root","authKind":"password"}
+            ],
+            "folders": []
+        }"#;
+        let outcome = store.import_bookmarks(json).unwrap();
+        assert_eq!(outcome.added, 2);
+        assert_eq!(outcome.updated, 1);
+        let items = store.list_bookmarks();
+        let kept = items.iter().find(|b| b.host == "10.0.0.3").unwrap();
+        assert_eq!(kept.last_connected_at, Some(local_ms));
+        let fresh = items.iter().find(|b| b.host == "10.0.0.9").unwrap();
+        assert_eq!(fresh.last_connected_at, Some(5000.0));
+        let legacy = items.iter().find(|b| b.host == "10.0.0.8").unwrap();
+        assert!(legacy.last_connected_at.is_none());
+        cleanup(&store);
+    }
+
+    /// 快速命令：增删改与文件夹删除回根级（不级联删命令）
+    #[test]
+    fn 快速命令增删与删除文件夹回根级() {
+        let store = temp_store("quick");
+        let data = store
+            .save_quick_folder(QuickCommandFolder {
+                id: String::new(),
+                name: "运维".into(),
+            })
+            .unwrap();
+        let folder_id = data.folders[0].id.clone();
+
+        let data = store
+            .save_quick_command(QuickCommand {
+                id: String::new(),
+                name: "磁盘".into(),
+                command: "df -h".into(),
+                folder_id: Some(folder_id.clone()),
+                append_nl: true,
+            })
+            .unwrap();
+        let cmd_id = data.commands[0].id.clone();
+        assert_eq!(data.commands[0].folder_id.as_deref(), Some(folder_id.as_str()));
+
+        // 改名不动归属
+        let data = store
+            .save_quick_folder(QuickCommandFolder {
+                id: folder_id.clone(),
+                name: "运维巡检".into(),
+            })
+            .unwrap();
+        assert_eq!(data.folders[0].name, "运维巡检");
+        assert_eq!(data.commands[0].folder_id.as_deref(), Some(folder_id.as_str()));
+
+        // 删除文件夹：命令保留并回根级
+        let data = store.delete_quick_folder(&folder_id).unwrap();
+        assert!(data.folders.is_empty());
+        assert_eq!(data.commands.len(), 1);
+        assert!(data.commands[0].folder_id.is_none());
+
+        // 删除命令
+        let data = store.delete_quick_command(&cmd_id).unwrap();
+        assert!(data.commands.is_empty());
+
+        // 落盘可重开
+        let reloaded = Store::open(store.dir.clone());
+        assert!(reloaded.list_quick().commands.is_empty());
+        cleanup(&store);
+    }
+
+    /// 契约边界：appendNL 键名必须与前端逐字一致（rename_all 会把 append_nl 折叠成 appendNl）
+    #[test]
+    fn 快速命令键名与前端一致() {
+        let data = QuickData {
+            commands: vec![QuickCommand {
+                id: "c1".into(),
+                name: "磁盘".into(),
+                command: "df -h".into(),
+                folder_id: None,
+                append_nl: false,
+            }],
+            folders: vec![QuickCommandFolder {
+                id: "f1".into(),
+                name: "运维".into(),
+            }],
+        };
+        let value = serde_json::to_value(&data).unwrap();
+        let cmd = &value["commands"][0];
+        assert!(cmd.get("appendNL").is_some(), "缺少 appendNL 键: {cmd}");
+        assert!(cmd.get("appendNl").is_none(), "不应出现 appendNl: {cmd}");
+        assert!(cmd.get("folderId").is_some());
+        // 前端 false 必须真正被反序列化（否则恒取默认 true）
+        let parsed: QuickCommand =
+            serde_json::from_str(r#"{"id":"c1","name":"n","command":"c","folderId":null,"appendNL":false}"#)
+                .unwrap();
+        assert!(!parsed.append_nl);
+    }
+
+    /// 命令编辑：同 id 保存是更新而非追加（不对命令数造成变化）
+    #[test]
+    fn 快速命令同id保存为更新() {
+        let store = temp_store("quick-update");
+        let data = store
+            .save_quick_command(QuickCommand {
+                id: String::new(),
+                name: "旧名".into(),
+                command: "old".into(),
+                folder_id: None,
+                append_nl: true,
+            })
+            .unwrap();
+        let id = data.commands[0].id.clone();
+        let data = store
+            .save_quick_command(QuickCommand {
+                id: id.clone(),
+                name: "新名".into(),
+                command: "new".into(),
+                folder_id: None,
+                append_nl: false,
+            })
+            .unwrap();
+        assert_eq!(data.commands.len(), 1);
+        assert_eq!(data.commands[0].name, "新名");
+        assert!(!data.commands[0].append_nl);
+        cleanup(&store);
+    }
 }

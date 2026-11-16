@@ -78,6 +78,8 @@ export type Bookmark = {
   /// 书签级保活秒数（缺省跟随全局）
   keepaliveInterval?: number;
   createdAt: number;
+  /// 最近一次连接成功时间（Unix 秒；RECENT 排序依据，缺省 = 从未连接成功）
+  lastConnectedAt?: number;
   hasPassword?: boolean;
 };
 
@@ -179,3 +181,26 @@ export type SplitPresetKey =
   | "threeRows"
   | "twoTopOneBottom"
   | "oneTopTwoBottom";
+
+/// 快速命令条目（1.3.0 侧栏化；folderId 为空 = 根级散命令）
+export type QuickCommand = {
+  id: string;
+  name: string;
+  command: string;
+  /// 所属文件夹 id（空 = 根级；删除文件夹时回根级，不级联删）
+  folderId: string | null;
+  /// 发送后自动回车（默认 true）
+  appendNL: boolean;
+};
+
+/// 快速命令文件夹（一层，不嵌套）
+export type QuickCommandFolder = {
+  id: string;
+  name: string;
+};
+
+/// 快速命令库快照（Rust 侧 quick_commands.json 顶层结构）
+export type QuickData = {
+  commands: QuickCommand[];
+  folders: QuickCommandFolder[];
+};

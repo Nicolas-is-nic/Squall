@@ -10,14 +10,36 @@ import { ExportDialog, ImportDialog } from "./BookmarkTransfer";
 import SftpPanel from "./SftpPanel";
 import { clearEditSession, removeSessionStaging } from "./ExternalEdit";
 import TerminalPane from "./TerminalPane";
-import QuickCommandPanel from "./QuickCommands";
+import QuickCommandSidebar, {
+  BroadcastSheet,
+  CommandEditorDialog,
+  DeleteFolderDialog,
+  FolderEditorDialog,
+  QuickCommandFab,
+  loadExpandedFolders,
+  migrateLegacyQuickCommands,
+  saveExpandedFolders,
+} from "./QuickCommands";
+import CloneConfirmLayer from "./CloneConfirmLayer";
 import TransferFloat from "./TransferFloat";
 import TunnelPanel from "./TunnelPanel";
 import { useTransferQueue } from "./useTransferQueue";
 import SplitLayout, { updateRatio } from "./SplitLayout";
 import { LanguageContext, makeT, resolveLanguage } from "./L10n";
 import { SplitCloseMarks, SplitPresetPicker, presetCount, presetNode } from "./SplitChrome";
-import type { AppSettings, Bookmark, Connection, PanePhase, SplitPresetKey, Tab, TunnelConfig, TunnelRun } from "./types";
+import type {
+  AppSettings,
+  Bookmark,
+  Connection,
+  PanePhase,
+  QuickCommand,
+  QuickCommandFolder,
+  QuickData,
+  SplitPresetKey,
+  Tab,
+  TunnelConfig,
+  TunnelRun,
+} from "./types";
 import "./styles.css";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -82,12 +104,6 @@ function dotClass(phase: PanePhase): string {
 export default function App() {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [showSsh, setShowSsh] = useState(false);
-  const [sshHost, setSshHost] = useState("");
-  const [sshPort, setSshPort] = useState("22");
-  const [sshUser, setSshUser] = useState("");
-  const [sshPassword, setSshPassword] = useState("");
-  const [modalError, setModalError] = useState("");
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   // 语言与翻译函数提前声明：railTarget 等渲染派生值需要 t（语言切换热生效）
@@ -108,7 +124,20 @@ export default function App() {
   const [tunnelConfigs, setTunnelConfigs] = useState<TunnelConfig[]>([]);
   const [tunnelRuns, setTunnelRuns] = useState<TunnelRun[]>([]);
   const [showTunnel, setShowTunnel] = useState(false);
-  const [quickCmd, setQuickCmd] = useState<"normal" | "broadcast" | null>(null);
+  /// 快速命令侧栏（1.3.0：窗口级作用域，切 tab 保持，不跨启动记忆）
+  const [quickSidebarOpen, setQuickSidebarOpen] = useState(false);
+  const [quickBroadcast, setQuickBroadcast] = useState(false);
+  const [quickData, setQuickData] = useState<QuickData>({ commands: [], folders: [] });
+  const [quickExpanded, setQuickExpanded] = useState<Set<string>>(() => loadExpandedFolders());
+  const [cmdEditorOpen, setCmdEditorOpen] = useState(false);
+  const [cmdEditing, setCmdEditing] = useState<QuickCommand | null>(null);
+  const [cmdPresetFolder, setCmdPresetFolder] = useState<string | null>(null);
+  const [folderEditorOpen, setFolderEditorOpen] = useState(false);
+  const [folderEditing, setFolderEditing] = useState<QuickCommandFolder | null>(null);
+  const [folderDeleting, setFolderDeleting] = useState<QuickCommandFolder | null>(null);
+  const [showBroadcast, setShowBroadcast] = useState(false);
+  /// 克隆确认层目标（多窗格标签克隆前确认聚焦窗格）
+  const [cloneTabId, setCloneTabId] = useState<string | null>(null);
   const [splitMenu, setSplitMenu] = useState(false);
   const [pendingSplit, setPendingSplit] = useState<{
     tabId: string;
@@ -123,9 +152,9 @@ export default function App() {
   const splitHostRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
 
-  // 收缩确认层：按活动分屏宿主实测矩形定位红色标记；窗口变化时重测
+  // 收缩/克隆确认层：按活动分屏宿主实测矩形定位标记（侧栏挤压后宿主自动缩窄，天然重合）；窗口变化时重测
   useEffect(() => {
-    if (!pendingSplit) return;
+    if (!pendingSplit && !cloneTabId) return;
     function measure() {
       const rect = splitHostRef.current?.getBoundingClientRect();
       if (rect && rect.width > 0 && rect.height > 0) {
@@ -148,7 +177,7 @@ export default function App() {
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [pendingSplit, activeId]);
+  }, [pendingSplit, cloneTabId, activeId]);
 
   // Esc 取消：capture 阶段截断，避免按键继续传给终端
   useEffect(() => {
@@ -176,12 +205,28 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [splitMenu]);
 
-  // 目标 tab 被关闭时收起确认层
+  // 扁平层互斥：克隆确认层 Esc 关闭（capture 截断，避免按键继续传给终端）
+  useEffect(() => {
+    if (!cloneTabId) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setCloneTabId(null);
+    }
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [cloneTabId]);
+
+  // 目标 tab 被关闭时收起确认层（收缩与克隆同规格）
   useEffect(() => {
     if (pendingSplit && !tabs.some((tab) => tab.id === pendingSplit.tabId)) {
       setPendingSplit(null);
     }
-  }, [tabs, pendingSplit]);
+    if (cloneTabId && !tabs.some((tab) => tab.id === cloneTabId)) {
+      setCloneTabId(null);
+    }
+  }, [tabs, pendingSplit, cloneTabId]);
   const localSeq = useRef(0);
   const [toast, setToast] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -259,6 +304,17 @@ export default function App() {
     void invoke<Bookmark[]>("list_bookmarks").then(setBookmarks).catch(() => {});
     void invoke<AppSettings>("load_settings").then(setSettings).catch(() => {});
     void invoke<string[]>("list_folders").then(setFolders).catch(() => {});
+  }, []);
+  useEffect(() => {
+    // 快速命令：先迁移旧 localStorage（全部成功才清键），再读 Rust 库
+    void (async () => {
+      await migrateLegacyQuickCommands();
+      try {
+        setQuickData(await invoke<QuickData>("list_quick_commands"));
+      } catch {
+        // 首次运行无文件：保持空库
+      }
+    })();
   }, []);
   useEffect(() => {
     void invoke<TunnelConfig[]>("list_tunnels").then(setTunnelConfigs).catch(() => {});
@@ -380,18 +436,95 @@ export default function App() {
     addTab({ kind: "local" }, t("ssh.form.localTab", localSeq.current));
   }
 
-  function createSsh() {
-    const host = sshHost.trim();
-    const username = sshUser.trim();
-    if (!host || !username) {
-      setModalError(t("ssh.form.hostRequired"));
-      return;
+  /// RECENT 回填：连接成功（session_opened，含重连成功）后记录书签连接时间
+  function markBookmarkConnected(bookmarkId: string) {
+    void invoke("mark_bookmark_connected", { id: bookmarkId }).catch(() => {});
+    const now = Date.now() / 1000;
+    setBookmarks((prev) =>
+      prev.map((item) => (item.id === bookmarkId ? { ...item, lastConnectedAt: now } : item)),
+    );
+  }
+
+  /// 快速命令：发送到当前聚焦窗格（拼接归属统一在发送函数，appendNL 来自行内勾选）
+  function sendToFocused(text: string, appendNL: boolean) {
+    const pane = activePane;
+    if (!pane || pane.sessionId === null) return; // 空槽静默忽略，不发送
+    void invoke("write_session", {
+      sessionId: pane.sessionId,
+      data: text + (appendNL ? "\n" : ""),
+    }).catch((error) => showToast("err", String(error)));
+  }
+
+  /// 广播输入：发送到当前 tab 全部已连接窗格（不跨 tab，对齐 macOS）
+  function broadcastToTab(text: string, appendNL: boolean) {
+    const tab = activeTab;
+    if (!tab) return;
+    const payload = text + (appendNL ? "\n" : "");
+    for (const pane of tab.panes) {
+      if (pane.sessionId === null) continue;
+      void invoke("write_session", { sessionId: pane.sessionId, data: payload }).catch(() => {});
     }
-    const port = Number(sshPort) || 22;
-    addTab({ kind: "ssh", host, port, username, password: sshPassword }, host);
-    setShowSsh(false);
-    setSshPassword("");
-    setModalError("");
+  }
+
+  /// 快速命令库刷新：命令/文件夹 CRUD 统一回写 Rust 快照
+  function applyQuickData(next: QuickData) {
+    setQuickData(next);
+  }
+
+  function submitCommandEditor(
+    name: string,
+    command: string,
+    folderId: string | null,
+    appendNL: boolean,
+  ) {
+    const item: QuickCommand = cmdEditing
+      ? { ...cmdEditing, name, command, folderId, appendNL }
+      : { id: "", name, command, folderId, appendNL };
+    setCmdEditorOpen(false);
+    void invoke<QuickData>("save_quick_command", { item })
+      .then(applyQuickData)
+      .catch((error) => showToast("err", String(error)));
+  }
+
+  function submitFolderEditor(name: string) {
+    const folder: QuickCommandFolder = folderEditing
+      ? { ...folderEditing, name }
+      : { id: "", name };
+    setFolderEditorOpen(false);
+    void invoke<QuickData>("save_quick_folder", { folder })
+      .then(applyQuickData)
+      .catch((error) => showToast("err", String(error)));
+  }
+
+  function confirmDeleteFolder() {
+    if (!folderDeleting) return;
+    const id = folderDeleting.id;
+    setFolderDeleting(null);
+    void invoke<QuickData>("delete_quick_folder", { id })
+      .then(applyQuickData)
+      .catch((error) => showToast("err", String(error)));
+  }
+
+  function toggleQuickFolder(id: string) {
+    setQuickExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      saveExpandedFolders(next);
+      return next;
+    });
+  }
+
+  function updateQuickCommand(item: QuickCommand) {
+    void invoke<QuickData>("save_quick_command", { item })
+      .then(applyQuickData)
+      .catch((error) => showToast("err", String(error)));
+  }
+
+  function deleteQuickCommand(item: QuickCommand) {
+    void invoke<QuickData>("delete_quick_command", { id: item.id })
+      .then(applyQuickData)
+      .catch((error) => showToast("err", String(error)));
   }
 
   /// 轻提示：3 秒自动消失
@@ -572,7 +705,6 @@ export default function App() {
       addTab(connection, bookmark.title || bookmark.host, hopCount);
     }
     setManagerError("");
-    setModalError("");
     setShowManager(false);
   }
 
@@ -632,6 +764,8 @@ export default function App() {
 
   /// 收缩时先弹自绘确认层；扩张直接应用
   function requestSplitPreset(tabId: string, preset: SplitPresetKey) {
+    // 浮层互斥：克隆确认层打开时忽略分屏入口（避免叠开多层）
+    if (cloneTabId) return;
     const current = tabs.find((item) => item.id === tabId);
     const count = presetCount(preset);
     if (!current) return;
@@ -728,17 +862,35 @@ export default function App() {
     setShowManager(true);
   }
 
-  /// 快速命令发送：普通发当前会话，广播发全部已连接会话
-  async function sendQuickCommand(text: string, broadcast: boolean) {
-    const targetPanes = broadcast
-      ? tabs.flatMap((tab) => tab.panes)
-      : activePane
-        ? [activePane]
-        : [];
-    for (const pane of targetPanes) {
-      if (pane.sessionId === null) continue;
-      await invoke("write_session", { sessionId: pane.sessionId, data: `${text}\n` }).catch(() => {});
-    }
+  /// 标签克隆：聚焦窗格有活动会话才可克隆（空槽/断线槽置灰）
+  function canCloneTab(tabId: string): boolean {
+    const tab = tabs.find((item) => item.id === tabId);
+    if (!tab) return false;
+    const pane = tab.panes[tab.focusedPane];
+    return !!pane && pane.sessionId !== null && pane.connection !== null;
+  }
+
+  /// 克隆入口（tab 右键）：浮层互斥 + 单窗格直克隆 / 多窗格弹确认层
+  function requestClone(tabId: string) {
+    if (pendingSplit || renamingId || cloneTabId) return;
+    const tab = tabs.find((item) => item.id === tabId);
+    if (!tab || !canCloneTab(tabId)) return;
+    if (tab.panes.length > 1) setCloneTabId(tabId);
+    else performClone(tabId);
+  }
+
+  /// 执行克隆：聚焦窗格连接 → 新标签单窗格；远端 cwd 不跟随（协议限制，预期行为）
+  function performClone(tabId: string) {
+    setCloneTabId(null);
+    const tab = tabs.find((item) => item.id === tabId);
+    if (!tab) return;
+    const pane = tab.panes[tab.focusedPane];
+    if (!pane?.connection) return;
+    const hopCount =
+      pane.connection.kind === "ssh" && pane.connection.bookmarkId
+        ? hopCountOf(bookmarks, pane.connection.bookmarkId, new Set())
+        : 0;
+    addTab(pane.connection, tab.title, hopCount);
   }
   /// 设置即时生效（对齐 macOS）：字段变更后防抖落盘，不再有保存按钮
   const settingsDirty = useRef(false);
@@ -758,8 +910,8 @@ export default function App() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      // 收缩确认层是模态：确认期间不响应全局快捷键，避免切标签后标记错位
-      if (pendingSplit) return;
+      // 收缩/克隆确认层是模态：确认期间不响应全局快捷键，避免切标签后标记错位
+      if (pendingSplit || cloneTabId) return;
       // F11 全屏切换（Windows 无绿钮，键盘为唯一全屏入口）
       if (event.key === "F11") {
         event.preventDefault();
@@ -821,7 +973,7 @@ export default function App() {
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [tabs, activeId, pendingSplit]);
+  }, [tabs, activeId, pendingSplit, cloneTabId]);
 
   const pendingTab = pendingSplit
     ? tabs.find((tab) => tab.id === pendingSplit.tabId) ?? null
@@ -833,6 +985,18 @@ export default function App() {
         (_, index) => pendingNeed + index,
       )
     : [];
+  /// 克隆确认层：目标标签 / 聚焦窗格 / 标记矩形 / 连接目标展示
+  const cloneTab = cloneTabId ? tabs.find((tab) => tab.id === cloneTabId) ?? null : null;
+  const clonePane = cloneTab ? cloneTab.panes[cloneTab.focusedPane] : null;
+  const cloneHostLabel =
+    clonePane?.connection?.kind === "ssh" ? clonePane.connection.host : cloneTab?.title ?? "";
+  /// 窗格数 > 1 时可见关闭钮，FAB 需下移避让（R4）
+  const activePaneCount = activeTab?.panes.length ?? 0;
+  const quickFabVisible = activeTab !== null && !showSftp && !quickSidebarOpen;
+  /// 广播输入目标窗格数（当前 tab 已连接窗格）
+  const broadcastPaneCount = activeTab
+    ? activeTab.panes.filter((pane) => pane.sessionId !== null).length
+    : 0;
 
   return (
     <LanguageContext.Provider value={lang}>
@@ -969,6 +1133,8 @@ export default function App() {
           </div>
 
           <div className="content" ref={contentRef}>
+            {/* 侧栏挤压式停靠：与终端并排的 flex 行，不进分屏布局树（契约 21 零改动） */}
+            <div className="content-row">
             <div className={`panes ${showHome || showSftp ? "hidden" : ""}`}>
               {tabs.map((tab) => (
                 <div
@@ -1051,9 +1217,9 @@ export default function App() {
                               onSession={setSession}
                               onAbandon={abandonPane}
                               onToast={showToast}
-                              onOpenQuickCommands={(broadcast) =>
-                                setQuickCmd(broadcast ? "broadcast" : "normal")
-                              }
+                              onToggleQuickSidebar={() => setQuickSidebarOpen((value) => !value)}
+                              onOpenBroadcast={() => setShowBroadcast(true)}
+                              onConnected={markBookmarkConnected}
                               theme={settings.theme}
                             />
                             {tab.panes.length > 1 && (
@@ -1076,6 +1242,42 @@ export default function App() {
                 </div>
               ))}
             </div>
+            {/* 快速命令侧栏：右停靠 300px 全高列，挤压终端让位（宽度变化触发 xterm fit + SIGWINCH） */}
+            {activeTab && quickSidebarOpen && (
+              <QuickCommandSidebar
+                data={quickData}
+                broadcast={quickBroadcast}
+                expanded={quickExpanded}
+                onToggleFolder={toggleQuickFolder}
+                onSend={(text, appendNL) =>
+                  quickBroadcast ? broadcastToTab(text, appendNL) : sendToFocused(text, appendNL)
+                }
+                onToggleBroadcast={() => setQuickBroadcast((value) => !value)}
+                onClose={() => setQuickSidebarOpen(false)}
+                onEditCommand={(command, presetFolderId) => {
+                  setCmdEditing(command);
+                  setCmdPresetFolder(presetFolderId);
+                  setCmdEditorOpen(true);
+                }}
+                onEditFolder={(folder) => {
+                  setFolderEditing(folder);
+                  setFolderEditorOpen(true);
+                }}
+                onDeleteFolder={setFolderDeleting}
+                onUpdateCommand={updateQuickCommand}
+                onDeleteCommand={deleteQuickCommand}
+              />
+            )}
+            </div>
+            {/* 终端区右上悬浮钮：窗口级一颗不随分屏走；分屏时下移避让窗格关闭钮（R3/R4） */}
+            {quickFabVisible && (
+              <div
+                className="qcmd-fab-slot"
+                style={{ top: activePaneCount > 1 ? 56 : 16 }}
+              >
+                <QuickCommandFab onOpen={() => setQuickSidebarOpen(true)} />
+              </div>
+            )}
 
             {splitMenu && activeTab && (
               <SplitPresetPicker
@@ -1106,14 +1308,6 @@ export default function App() {
                   setManagerError("");
                   setManagerStartNew(true);
                   setShowManager(true);
-                }}
-                onQuickConnect={(target) => {
-                  setSshHost(target.host);
-                  setSshPort(String(target.port));
-                  setSshUser(target.username);
-                  setSshPassword("");
-                  setModalError("");
-                  setShowSsh(true);
                 }}
               />
             )}
@@ -1182,61 +1376,35 @@ export default function App() {
         </div>
       </div>
 
-      {showSsh && (
-        <div className="modal-backdrop">
-          <form
-            className="modal"
-            onSubmit={(event) => {
-              event.preventDefault();
-              createSsh();
-            }}
-          >
-            <h2>{t("ssh.form.title")}</h2>
-            <label>
-              {t("ssh.form.host")}
-              <input
-                autoFocus
-                value={sshHost}
-                onChange={(event) => setSshHost(event.target.value)}
-                placeholder={t("ssh.form.hostPlaceholder")}
-              />
-            </label>
-            <div className="split">
-              <label>
-                {t("ssh.form.port")}
-                <input value={sshPort} onChange={(event) => setSshPort(event.target.value)} inputMode="numeric" />
-              </label>
-              <label>
-                {t("ssh.form.user")}
-                <input value={sshUser} onChange={(event) => setSshUser(event.target.value)} placeholder="root" />
-              </label>
-            </div>
-            <label>
-              {t("ssh.form.password")}
-              <input
-                type="password"
-                value={sshPassword}
-                onChange={(event) => setSshPassword(event.target.value)}
-              />
-            </label>
-            {modalError && <div className="modal-error">{modalError}</div>}
-            <div className="modal-actions">
-              <button type="button" onClick={() => setShowSsh(false)}>
-                {t("common.cancel")}
-              </button>
-              <button type="submit" className="primary">
-                {t("ssh.form.connect")}
-              </button>
-            </div>
-          </form>
-        </div>
+      {/* 快速命令：三个弹窗（命令编辑/文件夹命名/删文件夹）挂窗口级，避免侧栏 300px 内居中向右溢出被裁（R1） */}
+      {cmdEditorOpen && (
+        <CommandEditorDialog
+          editing={cmdEditing}
+          presetFolderId={cmdPresetFolder}
+          folders={quickData.folders}
+          onCancel={() => setCmdEditorOpen(false)}
+          onSave={submitCommandEditor}
+        />
       )}
-
-      {quickCmd && (
-        <QuickCommandPanel
-          broadcast={quickCmd === "broadcast"}
-          onSend={(command) => void sendQuickCommand(command, quickCmd === "broadcast")}
-          onClose={() => setQuickCmd(null)}
+      {folderEditorOpen && (
+        <FolderEditorDialog
+          folder={folderEditing}
+          onCancel={() => setFolderEditorOpen(false)}
+          onSave={submitFolderEditor}
+        />
+      )}
+      {folderDeleting && (
+        <DeleteFolderDialog
+          folder={folderDeleting}
+          onCancel={() => setFolderDeleting(null)}
+          onConfirm={confirmDeleteFolder}
+        />
+      )}
+      {showBroadcast && (
+        <BroadcastSheet
+          paneCount={broadcastPaneCount}
+          onSend={(text) => broadcastToTab(text, true)}
+          onClose={() => setShowBroadcast(false)}
         />
       )}
 
@@ -1302,7 +1470,9 @@ export default function App() {
               layout={pendingTab.split}
               closing={pendingClosing}
               area={splitArea}
-              label={t("split.confirm.marked")}
+              markColor="var(--alert)"
+              markLabel={t("split.confirm.marked")}
+              hatched
             />
           )}
           <div className="modal split-confirm-card" role="dialog" aria-modal="true">
@@ -1325,6 +1495,17 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* 标签克隆确认层（多窗格）：聚焦窗格 signal 绿标记（z-index 与收缩确认同级，互斥保证不并存） */}
+      {cloneTab && splitArea && (
+        <CloneConfirmLayer
+          layout={cloneTab.split}
+          focusedPane={cloneTab.focusedPane}
+          hostLabel={cloneHostLabel}
+          area={splitArea}
+          onCancel={() => setCloneTabId(null)}
+          onConfirm={() => performClone(cloneTab.id)}
+        />
+      )}
       {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}
       {tabMenu && (
         <>
@@ -1339,11 +1520,24 @@ export default function App() {
           <div className="context-menu" style={{ left: tabMenu.x, top: tabMenu.y }}>
             <button
               onClick={() => {
+                // 浮层互斥：克隆/收缩确认层打开时不叠开重命名
+                if (cloneTabId || pendingSplit) return;
                 setRenamingId(tabMenu.id);
                 setTabMenu(null);
               }}
             >
               {t("common.rename")}
+            </button>
+            <button
+              // 空槽/断线槽聚焦时置灰（对齐 macOS canCloneTab）
+              disabled={!canCloneTab(tabMenu.id)}
+              onClick={() => {
+                const id = tabMenu.id;
+                setTabMenu(null);
+                requestClone(id);
+              }}
+            >
+              {t("ctx.cloneTab")}
             </button>
             <button
               onClick={() => {

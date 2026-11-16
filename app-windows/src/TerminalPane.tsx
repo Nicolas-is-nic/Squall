@@ -93,7 +93,12 @@ type Props = {
   clientKey: string;
   autoReconnect: boolean;
   onToast: (kind: "ok" | "err" | "info", text: string) => void;
-  onOpenQuickCommands: (broadcast: boolean) => void;
+  /// 右键「快速命令」：开关侧栏（1.3.0 侧栏化后不再打开旧面板）
+  onToggleQuickSidebar: () => void;
+  /// 右键「广播输入」：打开独立广播弹窗（当前 tab 全窗格）
+  onOpenBroadcast: () => void;
+  /// 连接成功（session_opened，含重连成功）：回报书签 id 供 RECENT 回填
+  onConnected?: (bookmarkId: string) => void;
   /// 连接相位上报（行为判定走枚举，显示文案走 detail）
   onPhase: (tabId: string, phase: PanePhase, detail?: string) => void;
   onSession: (tabId: string, sessionId: number | null) => void;
@@ -120,7 +125,9 @@ export default function TerminalPane({
   onPhase,
   onSession,
   onToast,
-  onOpenQuickCommands,
+  onToggleQuickSidebar,
+  onOpenBroadcast,
+  onConnected,
   onAbandon,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -152,6 +159,10 @@ export default function TerminalPane({
 
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
+
+  /// 连接成功回调（RECENT 回填）：事件闭包一次性注册，须经 ref 取最新
+  const onConnectedRef = useRef(onConnected);
+  onConnectedRef.current = onConnected;
 
   /// 建连参数与开关每渲染刷新：事件回调是挂载时注册的一次性闭包，不能直接读 props
   const latestRef = useRef({
@@ -465,6 +476,13 @@ export default function TerminalPane({
               onToastRef.current("ok", tRef.current("ssh.reconnect.ok"));
             }
             reportPhase("connected");
+            // RECENT 回填：仅书签连接有 bookmarkId；重连成功同走本分支（同一次「成功」语义）
+            {
+              const conn = connectionRef.current;
+              if (conn.kind === "ssh" && conn.bookmarkId) {
+                onConnectedRef.current?.(conn.bookmarkId);
+              }
+            }
           } else if (envelope.type === "session_closed") {
             setHostKeyPrompt(null);
             setAuthPrompt(null);
@@ -798,7 +816,7 @@ export default function TerminalPane({
             <button
               onClick={() => {
                 setCtxMenu(null);
-                onOpenQuickCommands(false);
+                onToggleQuickSidebar();
               }}
             >
               {t("ctx.quickCmd")}
@@ -806,7 +824,7 @@ export default function TerminalPane({
             <button
               onClick={() => {
                 setCtxMenu(null);
-                onOpenQuickCommands(true);
+                onOpenBroadcast();
               }}
             >
               {t("ctx.broadcast")}

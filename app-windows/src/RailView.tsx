@@ -58,7 +58,7 @@ export default function RailView({ target, telemetry, onOpenSettings }: Props) {
       {telemetry && <TelemetryRail sessionId={telemetry.sessionId} clientKey={telemetry.clientKey} />}
 
       <div className="rail-spacer" />
-      <div className="rail-footer">Squall v1.2.0</div>
+      <div className="rail-footer">Squall v1.3.0</div>
       <button className="rail-settings" onClick={onOpenSettings}>
         {t("rail.settings")}
       </button>

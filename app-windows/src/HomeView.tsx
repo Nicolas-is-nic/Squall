@@ -2,29 +2,41 @@ import { useState } from "react";
 import { useT } from "./L10n";
 import type { Bookmark } from "./types";
 
-type QuickTarget = { host: string; port: number; username: string };
-
 type Props = {
   bookmarks: Bookmark[];
   onConnect: (bookmark: Bookmark) => void;
   onLocal: () => void;
   onOpenManager: () => void;
   onNewHost: () => void;
-  onQuickConnect: (target: QuickTarget) => void;
 };
 
-export default function HomeView({ bookmarks, onConnect, onLocal, onOpenManager, onNewHost, onQuickConnect }: Props) {
+/// RECENT 排序（对齐 macOS BookmarkStore.recentSorted）：
+/// lastConnectedAt 倒序，从未连接过的排最后（同时间保持既有创建序，稳定排序），取前 5
+export function recentSorted(list: Bookmark[], limit = 5): Bookmark[] {
+  return [...list]
+    .sort((a, b) => (b.lastConnectedAt ?? Number.NEGATIVE_INFINITY) - (a.lastConnectedAt ?? Number.NEGATIVE_INFINITY))
+    .slice(0, limit);
+}
+
+/// 主页（1.3.0：输入框由快速连接改为纯搜索过滤；RECENT 按真实连接时间）
+export default function HomeView({ bookmarks, onConnect, onLocal, onOpenManager, onNewHost }: Props) {
   const t = useT();
   const [showAll, setShowAll] = useState(true);
-  const [quickText, setQuickText] = useState("");
-  const items = showAll ? bookmarks : bookmarks.slice(0, 5);
+  const [filterText, setFilterText] = useState("");
 
-  function submitQuickConnect() {
-    const parsed = parseQuickConnect(quickText);
-    if (!parsed) return;
-    onQuickConnect(parsed);
-    setQuickText("");
-  }
+  // 先取当前模式结果集，再在其上过滤（RECENT 模式下过滤的是最近 5 条）
+  const base = showAll ? bookmarks : recentSorted(bookmarks);
+  const keyword = filterText.trim().toLowerCase();
+  const items = keyword
+    ? base.filter(
+        (item) =>
+          item.title.toLowerCase().includes(keyword) ||
+          item.host.toLowerCase().includes(keyword) ||
+          item.username.toLowerCase().includes(keyword),
+      )
+    : base;
+  // 有书签但过滤无命中：显示「无匹配主机」（区别于无书签空态）
+  const noMatch = bookmarks.length > 0 && items.length === 0;
 
   return (
     <div className="home-page">
@@ -53,16 +65,25 @@ export default function HomeView({ bookmarks, onConnect, onLocal, onOpenManager,
           <div className="qc-quick">
             <span className="qc-arrow">›</span>
             <input
-              value={quickText}
-              onChange={(event) => setQuickText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") submitQuickConnect();
-              }}
-              placeholder={t("home.placeholder")}
+              value={filterText}
+              onChange={(event) => setFilterText(event.target.value)}
+              placeholder={t("home.search.ph")}
+              aria-label={t("home.search.ph")}
             />
+            {filterText !== "" && (
+              <button
+                className="qc-clear"
+                aria-label={t("home.clearSearch")}
+                onClick={() => setFilterText("")}
+              >
+                ×
+              </button>
+            )}
           </div>
 
-          {items.length === 0 ? (
+          {noMatch ? (
+            <div className="qc-empty qc-nomatch">{t("home.noMatch")}</div>
+          ) : items.length === 0 ? (
             <div className="qc-empty">
               <div className="qc-empty-title">{t("home.noHosts")}</div>
               <div className="qc-empty-sub">{t("home.noHostsHint")}</div>
@@ -98,41 +119,4 @@ export default function HomeView({ bookmarks, onConnect, onLocal, onOpenManager,
       </div>
     </div>
   );
-}
-
-/// 快速连接解析（对齐 macOS QuickConnectParser：user@host:port / ssh:// 前缀 / 尾部路径剥离 / IPv6 按原样）
-function parseQuickConnect(raw: string): QuickTarget | null {
-  let text = raw.trim();
-  if (!text) return null;
-  // ssh:// 前缀剥离（大小写不敏感）
-  if (text.toLowerCase().startsWith("ssh://")) {
-    text = text.slice(6);
-  }
-  // 尾部路径剥离（ssh://host/path）
-  const slash = text.indexOf("/");
-  if (slash >= 0) {
-    text = text.slice(0, slash);
-  }
-  if (!text) return null;
-  const at = text.lastIndexOf("@");
-  const username = at >= 0 ? text.slice(0, at).trim() : "";
-  const hostPort = at >= 0 ? text.slice(at + 1).trim() : text;
-  if (!hostPort) return null;
-  // IPv6 字面量（括号包裹）按原样处理；其余最后一个冒号后是有效端口才拆分
-  let host = hostPort;
-  let port = 22;
-  if (!hostPort.startsWith("[")) {
-    const colon = hostPort.lastIndexOf(":");
-    if (colon >= 0) {
-      const maybePort = hostPort.slice(colon + 1);
-      // 严格纯数字校验（对齐 Swift UInt16 语义：拒绝空白、科学计数、十六进制、空串）
-      if (!/^\d{1,5}$/.test(maybePort)) return null;
-      const parsed = Number(maybePort);
-      if (parsed < 1 || parsed > 65535) return null;
-      port = parsed;
-      host = hostPort.slice(0, colon);
-    }
-  }
-  if (!host) return null;
-  return { host, port, username };
 }

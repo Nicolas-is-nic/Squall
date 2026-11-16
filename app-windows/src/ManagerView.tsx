@@ -258,6 +258,10 @@ export default function ManagerView({
             onChange={(event) => setSearch(event.target.value)}
             placeholder={t("manager.searchHost")}
           />
+          {/* 1.3.0 R5：右上角关闭钮（此前只能 Esc）；搜索框定宽右置不再拉满整行 */}
+          <button className="manager-close" onClick={onClose} aria-label={t("common.close")}>
+            ×
+          </button>
         </div>
 
         <div className={`manager-body ${formOpen ? "editing" : ""}`}>

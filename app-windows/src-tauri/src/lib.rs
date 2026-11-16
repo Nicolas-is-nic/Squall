@@ -5,6 +5,9 @@ mod store;
 
 use session_hub::SessionHub;
 use store::Bookmark;
+use store::QuickCommand;
+use store::QuickCommandFolder;
+use store::QuickData;
 use store::Settings;
 use store::TunnelConfig;
 use store::Store;
@@ -167,6 +170,43 @@ fn get_bookmark_password(
 #[tauri::command]
 fn delete_bookmark(store: State<'_, Arc<Store>>, id: String) -> Result<(), String> {
     store.delete_bookmark(&id)
+}
+
+/// 连接成功回填：RECENT 排序依据（session_opened 驱动，含断线重连成功）
+#[tauri::command]
+fn mark_bookmark_connected(store: State<'_, Arc<Store>>, id: String) -> Result<(), String> {
+    store.mark_connected(&id)
+}
+
+#[tauri::command]
+fn list_quick_commands(store: State<'_, Arc<Store>>) -> QuickData {
+    store.list_quick()
+}
+
+#[tauri::command]
+fn save_quick_command(
+    store: State<'_, Arc<Store>>,
+    item: QuickCommand,
+) -> Result<QuickData, String> {
+    store.save_quick_command(item)
+}
+
+#[tauri::command]
+fn delete_quick_command(store: State<'_, Arc<Store>>, id: String) -> Result<QuickData, String> {
+    store.delete_quick_command(&id)
+}
+
+#[tauri::command]
+fn save_quick_folder(
+    store: State<'_, Arc<Store>>,
+    folder: QuickCommandFolder,
+) -> Result<QuickData, String> {
+    store.save_quick_folder(folder)
+}
+
+#[tauri::command]
+fn delete_quick_folder(store: State<'_, Arc<Store>>, id: String) -> Result<QuickData, String> {
+    store.delete_quick_folder(&id)
 }
 
 #[tauri::command]
@@ -367,6 +407,12 @@ pub fn run() {
             save_bookmark,
             get_bookmark_password,
             delete_bookmark,
+            mark_bookmark_connected,
+            list_quick_commands,
+            save_quick_command,
+            delete_quick_command,
+            save_quick_folder,
+            delete_quick_folder,
             list_folders,
             add_folder,
             remove_folder,
