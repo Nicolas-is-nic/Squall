@@ -165,4 +165,20 @@ final class TerminalSessionE2ETests: XCTestCase {
         XCTAssertTrue(store.folders.isEmpty)
         XCTAssertEqual(store.commands.count, 3, "删文件夹不级联删命令")
     }
+
+    // MARK: 1.3.1：文件夹下拉显示名消歧
+
+    func test文件夹下拉同名消歧() {
+        let a = QuickCommandFolder(name: "测试")
+        let b = QuickCommandFolder(name: "运维")
+        let c = QuickCommandFolder(name: "测试")
+        let entries = QuickFolderLabels.make(for: [a, b, c], root: "根级")
+        XCTAssertEqual(entries.map(\.label), ["根级", "测试", "运维", "测试 (2)"], "同名第 2 个起追加序号")
+        XCTAssertNil(entries[0].id, "根级映射 nil")
+        XCTAssertEqual(entries[1].id, a.id)
+        XCTAssertEqual(entries[3].id, c.id, "同名条目各自映射到真实 id，不串")
+        // 全是唯一名时保持原名
+        let uniq = QuickFolderLabels.make(for: [a, b], root: "根级")
+        XCTAssertEqual(uniq.map(\.label), ["根级", "测试", "运维"])
+    }
 }

@@ -225,75 +225,98 @@ struct CollapseSection<Content: View>: View {
     }
 }
 
-/// 下拉选择（5.6）：ink2 底 line 边框 圆角 5；选中项暗 #2a2216 文字 amber
+/// 下拉选择（5.6）：ink2 底 line 边框 圆角 5；选中项暗 #2a2216 文字 amber。
+/// `overlayMode = true` 时选项列表改为浮层覆盖：不参与布局流、不推挤下方内容，
+/// 再点触发器收起（1.3.1 快速命令弹窗用；默认 false 保持既有 inline 行为）。
 struct SquallDropdown: View {
     @Environment(\.palette) private var p
     let options: [String]
     @Binding var selection: String
+    var overlayMode = false
 
     @State private var open = false
 
+    @ViewBuilder
     var body: some View {
-        VStack(spacing: 2) {
-            Button(action: { open.toggle() }) {
-                HStack {
-                    Text(selection)
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.snow)
-                    Spacer()
-                    Text("▾")
-                        .font(.system(size: 9))
-                        .foregroundStyle(p.fog)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: Radii.button)
-                        .fill(p.ink2)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Radii.button)
-                        .stroke(p.line, lineWidth: 1)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if open {
-                VStack(spacing: 0) {
-                    ForEach(options, id: \.self) { opt in
-                        Button(action: {
-                            selection = opt
-                            open = false
-                        }) {
-                            HStack {
-                                Text(opt)
-                                    .font(.system(size: 12, weight: opt == selection ? .semibold : .regular))
-                                    .foregroundStyle(opt == selection ? p.dropdownSelectedText : p.snow)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(opt == selection ? p.dropdownSelectedBg : Color.clear)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+        if overlayMode {
+            // 浮层模式：列表自触发器底部向下覆盖，父布局高度不变
+            trigger
+                .overlay(alignment: .topLeading) {
+                    if open {
+                        optionList.padding(.top, 28)
                     }
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: Radii.button)
-                        .fill(p.ink2)
-                        .shadow(color: Color.black.opacity(p.modalShadow.opacity),
-                                radius: 8, y: 2)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Radii.button)
-                        .stroke(p.line, lineWidth: 1)
-                )
-                .zIndex(10)
+                .zIndex(open ? 20 : 0)
+                .accessibilityLabel(Text(selection))
+        } else {
+            VStack(spacing: 2) {
+                trigger
+                if open {
+                    optionList
+                }
+            }
+            .accessibilityLabel(Text(selection))
+        }
+    }
+
+    private var trigger: some View {
+        Button(action: { open.toggle() }) {
+            HStack {
+                Text(selection)
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.snow)
+                Spacer()
+                Text("▾")
+                    .font(.system(size: 9))
+                    .foregroundStyle(p.fog)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: Radii.button)
+                    .fill(p.ink2)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Radii.button)
+                    .stroke(p.line, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var optionList: some View {
+        VStack(spacing: 0) {
+            ForEach(options, id: \.self) { opt in
+                Button(action: {
+                    selection = opt
+                    open = false
+                }) {
+                    HStack {
+                        Text(opt)
+                            .font(.system(size: 12, weight: opt == selection ? .semibold : .regular))
+                            .foregroundStyle(opt == selection ? p.dropdownSelectedText : p.snow)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(opt == selection ? p.dropdownSelectedBg : Color.clear)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
-        .accessibilityLabel(Text(selection))
+        .background(
+            RoundedRectangle(cornerRadius: Radii.button)
+                .fill(p.ink2)
+                .shadow(color: Color.black.opacity(p.modalShadow.opacity),
+                        radius: 8, y: 2)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radii.button)
+                .stroke(p.line, lineWidth: 1)
+        )
+        .zIndex(10)
     }
 }
 

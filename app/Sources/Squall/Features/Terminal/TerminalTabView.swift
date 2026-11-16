@@ -27,6 +27,8 @@ struct TerminalTabView: View {
     /// 主窗口浮层（设置抽屉/管理器/隧道/快速命令/广播）是否打开：
     /// 打开时终端 NSView 让出 AppKit 命中，浮层区域点击不再被终端吃掉
     var floatingLayerActive = false
+    /// 右侧命中排除宽（快速命令侧栏占位，1.3.1）：侧栏开时传其宽度，终端让出该区域命中
+    var trailingHitInset: CGFloat = 0
 
     @State private var showSearch = false
     @State private var searchTerm = ""
@@ -80,6 +82,7 @@ struct TerminalTabView: View {
                                  || hostKeyPrompt != nil || authPrompt != nil
                                  || showSearch || contextMenu != nil
                                  || reconnectOverlayActive,
+                    trailingHitInset: trailingHitInset,
                     // 外观设置以值传入：设置抽屉改动后本视图重算，updateNSView 才会真正下发
                     fontSize: settings.fontSize,
                     scrollback: settings.scrollback,

@@ -130,8 +130,19 @@ struct QuickCommandSidebar: View {
                     ForEach(store.folders) { folder in
                         folderRow(folder)
                         if store.expandedFolders.contains(folder.id) {
-                            ForEach(commands(in: folder)) { cmd in
-                                commandRow(cmd, child: true)
+                            // 子命令组：左侧 1px 竖向层级线从文件夹下方贯穿到该组最后一项
+                            // （x 对齐文件夹箭头中心 = 列表 8 + 行内 8 + 箭头半宽 6 = 22pt）
+                            VStack(spacing: 2) {
+                                ForEach(commands(in: folder)) { cmd in
+                                    commandRow(cmd, child: true)
+                                }
+                            }
+                            .overlay(alignment: .leading) {
+                                Rectangle()
+                                    .fill(p.line)
+                                    .frame(width: 1)
+                                    .padding(.leading, 14)
+                                    .allowsHitTesting(false)
                             }
                         }
                     }
@@ -303,7 +314,8 @@ private struct CommandRowView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .padding(.leading, child ? 14 : 0)
+        // 子命令缩进 32pt：命令名起点落在文件夹名（行内 8+箭头 12+间距 6）右侧 14pt
+        .padding(.leading, child ? 32 : 0)
         .background(hover ? p.ink2 : Color.clear)
         .onHover { hover = $0 }
         .animation(p.hoverAnimation, value: hover)
@@ -325,7 +337,8 @@ struct CommandEditorContent: View {
 
     @State private var name = ""
     @State private var command = ""
-    @State private var folderId: UUID?
+    /// 文件夹用显示名绑定（SquallDropdown 以字符串为选项），保存时经 folderEntries 反查 UUID?
+    @State private var folderLabel = ""
     @State private var appendNL = true
     @State private var loaded = false
 
@@ -334,13 +347,10 @@ struct CommandEditorContent: View {
             SquallTextField(placeholder: L10n.t("quickcmd.nameHint"), text: $name)
             SquallTextField(placeholder: L10n.t("quickcmd.cmdHint"), text: $command)
             // 所属文件夹（一层下拉：根级 + 全部文件夹）
-            Picker(L10n.t("quickcmd.folderHint"), selection: $folderId) {
-                Text(L10n.t("quickcmd.root")).tag(UUID?.none)
-                ForEach(store.folders) { folder in
-                    Text(folder.name).tag(UUID?.some(folder.id))
-                }
-            }
-            .labelsHidden()
+            // 所属文件夹：自绘下拉（系统 Picker 跟随系统外观，白天主题下白字不可见，1.3.1 真机反馈）
+            SquallDropdown(options: folderEntries.map(\.label),
+                           selection: $folderLabel,
+                           overlayMode: true)
             Toggle(L10n.t("quickcmd.appendNL"), isOn: $appendNL)
                 .font(.system(size: 12))
                 .foregroundStyle(p.fog)
@@ -353,22 +363,51 @@ struct CommandEditorContent: View {
                 onConfirm: {
                     onSave(name.trimmingCharacters(in: .whitespaces),
                            command.trimmingCharacters(in: .whitespaces),
-                           folderId, appendNL)
+                           quickFolderID(for: folderLabel), appendNL)
                 }
             )
         }
         .onAppear {
             guard !loaded else { return }
             loaded = true
+            let wantID: UUID?
             if let editing {
                 name = editing.name
                 command = editing.command
-                folderId = editing.folderId
                 appendNL = editing.appendNL
+                wantID = editing.folderId
             } else {
-                folderId = presetFolder
+                wantID = presetFolder
             }
+            // 反查显示名：文件夹可能已被删除 → 落根级
+            folderLabel = folderEntries.first { $0.id == wantID }?.label
+                ?? folderEntries.first?.label ?? ""
         }
+    }
+
+    /// 文件夹下拉选项：根级 + 全部文件夹，同名第 2 个起追加「 (N)」消歧（用户拍板 1.3.1）
+    private var folderEntries: [(label: String, id: UUID?)] {
+        QuickFolderLabels.make(for: store.folders, root: L10n.t("quickcmd.root"))
+    }
+
+    /// 显示名 → 文件夹 id（根级/文件夹已删 → nil）
+    private func quickFolderID(for label: String) -> UUID? {
+        folderEntries.first { $0.label == label }?.id ?? nil
+    }
+}
+
+/// 文件夹下拉显示名消歧：同名第 2 个起追加「 (N)」，顺序与传入 folders 一致（调用方负责排序）。
+/// 抽成纯函数便于单测（1.3.1）。
+enum QuickFolderLabels {
+    static func make(for folders: [QuickCommandFolder], root: String) -> [(label: String, id: UUID?)] {
+        var result: [(label: String, id: UUID?)] = [(root, nil)]
+        var seen: [String: Int] = [:]
+        for folder in folders {
+            let n = (seen[folder.name] ?? 0) + 1
+            seen[folder.name] = n
+            result.append((n == 1 ? folder.name : "\(folder.name) (\(n))", folder.id))
+        }
+        return result
     }
 }
 

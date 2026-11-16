@@ -13,6 +13,10 @@ final class SquallTerminalView: TerminalView {
     /// 渲染 z 序与命中序不一致——曾致连接态下抽屉按钮悬停变色但点击无反应，
     /// 按住拖动还会拖移窗口 + 终端文字被拖选）
     var overlayHitTestGate = false
+    /// 右侧命中排除宽（快速命令侧栏占位，1.3.1）：命中点落在窗口右边缘该宽度内时让出。
+    /// 侧栏是 SwiftUI 布局、终端是 AppKit 子视图，hitTest 先于 SwiftUI 命中——
+    /// 终端 frame 未及时收窄时会把侧栏区域的点击吃掉（真机实测 x=1270 仍命中终端）。
+    var trailingHitInset: CGFloat = 0
 
     override func mouseDown(with event: NSEvent) {
         onFocusPick?()
@@ -29,7 +33,15 @@ final class SquallTerminalView: TerminalView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         if overlayHitTestGate { return nil }
-        return super.hitTest(point)
+        // 侧栏区域让出命中（优先于 super，避免布局滞后时抢走侧栏按钮点击）
+        if trailingHitInset > 0, let window {
+            let winPoint = convert(point, to: nil)
+            if winPoint.x > window.frame.width - trailingHitInset {
+                return nil
+            }
+        }
+        let result = super.hitTest(point)
+        return result
     }
 }
 
@@ -43,6 +55,8 @@ struct TerminalViewRepresentable: NSViewRepresentable {
     var onFocusPick: (() -> Void)?
     /// 浮层命中门（见 SquallTerminalView.overlayHitTestGate 注释）
     var overlayHitTestGate = false
+    /// 右侧命中排除宽（快速命令侧栏占位，见 SquallTerminalView.trailingHitInset 注释）
+    var trailingHitInset: CGFloat = 0
     /// 终端外观设置：由 TerminalTabView 观察 SettingsStore 后以「值」传入。
     /// 直接在这里读 SettingsStore 单例不会触发 updateNSView（全仓只有设置抽屉观察它），
     /// 曾致字号/回滚行数/光标样式改完不生效
@@ -60,6 +74,7 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         view.onRightClick = onRightClick
         view.onFocusPick = onFocusPick
         view.overlayHitTestGate = overlayHitTestGate
+        view.trailingHitInset = trailingHitInset
         // 输出流：Rust → actor → SwiftTerm 喂入（订阅即冲积压）
         let session = self.session
         let streamTask = Task { @MainActor [weak view] in
@@ -85,6 +100,7 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         nsView.onRightClick = onRightClick
         nsView.onFocusPick = onFocusPick
         nsView.overlayHitTestGate = overlayHitTestGate
+        nsView.trailingHitInset = trailingHitInset
     }
 
     /// 外观下发：逐项比对后应用。没有比对时每次 body 求值都会重建调色板并触发终端重排

@@ -595,7 +595,10 @@ struct MainWindowView: View {
                 ForEach(store.tabItems) { item in
                     ZStack {
                         HStack(spacing: 0) {
+                            // 分屏区必须显式填充剩余空间：GeometryReader 与固定宽侧栏同处 HStack 时，
+                            // 不给 maxWidth 会让分屏区按全宽铺开、侧栏变成覆盖式（真机实测终端 frame 到 1270）
                             splitPane(item)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                             // 快速命令侧栏（1.3.0：挤压式停靠，绝不进分屏布局树——
                             // 契约 21 三处共用几何零改动；SFTP 页随终端同 opacity 隐藏）
                             if quickSidebarOpen {
@@ -621,6 +624,9 @@ struct MainWindowView: View {
                                         folderEditorOpen = true
                                     },
                                     onDeleteFolder: { folderDeleting = $0 })
+                                    // 固定宽不参与压缩（水平方向 fixedSize），保证真实挤占而非被分屏区覆盖
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .layoutPriority(1)
                                     .transition(.move(edge: .trailing))
                             }
                         }
@@ -685,7 +691,9 @@ struct MainWindowView: View {
                                     || transferHovered
                                     || pendingSplitPreset != nil
                                     || renameTabID != nil
-                                    || cloneTabID != nil
+                                    || cloneTabID != nil,
+                                    // 侧栏占位区让出命中（1.3.1：终端 AppKit 视图会抢 SwiftUI 侧栏的点击）
+                                    trailingHitInset: quickSidebarInset
                             )
                             .id(session.id)
                         } else {
@@ -847,8 +855,11 @@ struct WindowConfigurator: NSViewRepresentable {
             if let zoomButton = window.standardWindowButton(.zoomButton) {
                 zoomButton.isEnabled = true
                 zoomButton.target = context.coordinator
-                zoomButton.action = #selector(Coordinator.enterFullScreen(_:))
+                zoomButton.action = #selector(Coordinator.toggleFullScreenAction(_:))
             }
+            // 1.3.1：把窗口交给 Coordinator 托管，注册全屏通知
+            //（全屏时红绿灯由系统接管，按钮 .window 可能为 nil；切换后系统也可能重置 target/action）
+            context.coordinator.attach(window: window)
             // 历史遗留的过小窗口尺寸（zoom bug 时代的 autosave 残留）只救一次：
             // UserDefaults 标记防止每次启动都劫持用户合法的小窗口偏好（review P1-1）
             let bumpKey = "didBumpLegacyWindowFrame"
@@ -867,12 +878,67 @@ struct WindowConfigurator: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {}
 
-    /// 绿钮动作：直接切原生全屏（不用系统 zoom 的 bestFrame 计算，规避空 frame 崩坏）
+    /// 绿钮动作：直接切原生全屏（不用系统 zoom 的 bestFrame 计算，规避空 frame 崩坏）。
+    /// 1.3.1 修复「进得去出不来」：不依赖 `sender.window`（全屏时可能为 nil），
+    /// 改用 attach 时持有的 weak window；并在全屏切换前后维护按钮绑定与过渡期保护。
     final class Coordinator: NSObject {
-        @objc func enterFullScreen(_ sender: Any?) {
-            guard let button = sender as? NSButton, let window = button.window else { return }
+        private weak var window: NSWindow?
+        /// 全屏过渡中（will* → did*）：此期间忽略点击，避免把 AppKit 状态机连点打乱
+        private var inTransition = false
+        private var observers: [NSObjectProtocol] = []
+
+        /// 绑定窗口：幂等（重复调用先清旧 observer）
+        func attach(window: NSWindow) {
+            self.window = window
+            rebindZoomButton()
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            let nc = NotificationCenter.default
+            observers = [
+                nc.addObserver(forName: NSWindow.willEnterFullScreenNotification,
+                               object: window, queue: .main) { [weak self] _ in
+                    self?.inTransition = true
+                },
+                nc.addObserver(forName: NSWindow.willExitFullScreenNotification,
+                               object: window, queue: .main) { [weak self] _ in
+                    self?.inTransition = true
+                },
+                nc.addObserver(forName: NSWindow.didEnterFullScreenNotification,
+                               object: window, queue: .main) { [weak self] _ in
+                    self?.inTransition = false
+                    self?.rebindZoomButton()
+                },
+                nc.addObserver(forName: NSWindow.didExitFullScreenNotification,
+                               object: window, queue: .main) { [weak self] _ in
+                    self?.inTransition = false
+                    self?.rebindZoomButton()
+                },
+            ]
+        }
+
+        /// 释放监听（视图销毁时调用，防泄漏）
+        func detach() {
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            observers = []
+            window = nil
+        }
+
+        /// 重新挂绿钮：覆盖系统在全屏切换后可能重置按钮归属的情况
+        private func rebindZoomButton() {
+            guard let window, let button = window.standardWindowButton(.zoomButton) else { return }
+            button.isEnabled = true
+            button.target = self
+            button.action = #selector(toggleFullScreenAction(_:))
+        }
+
+        @objc func toggleFullScreenAction(_ sender: Any?) {
+            guard !inTransition else { return }
+            guard let window else { return }
             window.toggleFullScreen(nil)
         }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.detach()
     }
 }
 

@@ -489,6 +489,9 @@ struct PaneIconButton: View {
                 .foregroundStyle(disabled ? p.dot : (hover ? p.amber : p.fog))
                 .padding(.horizontal, 8)
                 .frame(height: 22)
+                // 命中区必须覆盖整个按钮矩形（扩展后）——SwiftUI 默认只命中可见内容（字形 + 描边），
+                // 中央空白不响应，表现为「按钮看起来按了却没反应」（1.3.1 真机定位：20 次点击仅 3 次触发）
+                .contentShape(Rectangle())
                 .overlay(
                     RoundedRectangle(cornerRadius: Radii.small)
                         .stroke(hover && !disabled ? p.amber : p.line, lineWidth: 1)
