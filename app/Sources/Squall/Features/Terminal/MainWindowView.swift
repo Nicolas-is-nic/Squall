@@ -674,7 +674,9 @@ struct MainWindowView: View {
                                 slotID: slot.id,
                                 // 配置以槽位为准（connectPane 已随槽位留存），tab 级字段仅兼容旧数据
                                 reconnectConfig: slot.reconnectConfig ?? item.reconnectConfig,
-                                focused: paneIdx == item.focusedPane,
+                                // 焦点环只在分屏时画：单窗格传 nil（TerminalTabView 的 Bool? 语义），
+                                // 此前无条件传 Bool 导致单窗格也描一圈 wave 蓝线（注释与实现不一致）
+                                focused: item.panes.count > 1 ? (paneIdx == item.focusedPane) : nil,
                                 onFocus: { store.focusPane(session) },
                                 onOpenQuickCommands: { quickSidebarOpen.toggle() },
                                 onOpenBroadcast: { showBroadcast = true },
