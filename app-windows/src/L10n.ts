@@ -7,7 +7,6 @@ type Dict = Record<string, [string, string]>;
 
 const zh: Dict = {
   "app.brand": ["疾风终端", "Squall Terminal"],
-  "app.exitFullscreen": ["退出全屏", "Exit fullscreen"],
   "tab.newSession": ["新建会话", "New session"],
   "tab.manager": ["连接管理器", "Manager"],
   "tab.sftp": ["SFTP", "SFTP"],
