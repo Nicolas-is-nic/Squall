@@ -113,6 +113,40 @@ body {
   display: none;
 }
 
+/* 退出全屏：全屏后系统标题栏消失，这是唯一可见出口（hover 才全显，避免干扰） */
+.fullscreen-exit {
+  position: fixed;
+  top: 10px;
+  right: 12px;
+  z-index: 350;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: rgba(21, 28, 40, 0.55);
+  color: var(--fog);
+  font-family: inherit;
+  font-size: 11px;
+  opacity: 0.45;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+.fullscreen-exit:hover {
+  border-color: var(--amber);
+  background: var(--ink2);
+  color: var(--amber);
+  opacity: 1;
+}
+
+.fullscreen-exit-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+
 .brand {
   font-family: "IBM Plex Mono", monospace;
   font-size: 13px;

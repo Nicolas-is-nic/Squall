@@ -229,10 +229,13 @@ export default function App() {
   }, [tabs, pendingSplit, cloneTabId]);
   const localSeq = useRef(0);
   const [toast, setToast] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
-  /// 全屏状态（1.3.1）：F11 显式切换，不查询后端状态取反（避免 isFullscreen 与实际不一致导致反向）；
-  /// onResized 校正覆盖系统级窗口操作（Win+↑、任务栏）
+  /// 全屏状态（1.3.1）：点系统「最大化」按钮时接管为真全屏（应用内不占用键盘快捷键）；
+  /// 退出由全屏右上角按钮触发，退出后归一为普通窗口
   const [isFullscreen, setIsFullscreen] = useState(false);
   const fullscreenRef = useRef(false);
+  /// 全屏接管进行中（防重入）与退出后的抑制窗口（防「退出→最大化→再全屏」循环）
+  const fullscreenBusyRef = useRef(false);
+  const fullscreenSuppressUntilRef = useRef(0);
   const showToastRef = useRef<(kind: "ok" | "err" | "info", text: string) => void>(() => {});
   const toastTimer = useRef<number | undefined>(undefined);
   /// 编辑装载序号：防止快速切换主机时旧密码回填到新表单
@@ -602,6 +605,20 @@ export default function App() {
     );
   }
 
+  /// 退出真全屏：抑制期内不自动接管；tao 会把窗口恢复到进入前的「最大化」，
+  /// 故延迟一步 unmaximize，把状态归一为普通窗口（否则下一次 resize 又会触发全屏接管）
+  function exitFullscreen() {
+    fullscreenRef.current = false;
+    setIsFullscreen(false);
+    fullscreenSuppressUntilRef.current = Date.now() + 800;
+    const win = getCurrentWindow();
+    void win
+      .setFullscreen(false)
+      .then(() => new Promise((resolve) => window.setTimeout(resolve, 150)))
+      .then(() => win.unmaximize())
+      .catch((error) => showToastRef.current("err", String(error)));
+  }
+
   function toggleSftp(tabId: string) {
     setTabs((prev) =>
       prev.map((tab) =>
@@ -914,38 +931,34 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [settings]);
 
-  // 全屏状态校正：系统级窗口操作（Win+↑、任务栏）也会改变全屏态，统一以实际状态为准。
-  // 防抖 200ms：setFullscreen 是异步 IPC（tao 在独立线程应用），resize 事件可能先于
-  // 内部全屏状态更新到达，立即读取会把刚切好的 state 回滚（表现为标题栏闪一下又回来）。
+  // 全屏接管：用户点系统「最大化」按钮时进入真全屏（无系统标题栏、覆盖任务栏）。
+  // 不先 unmaximize：若 setFullscreen 未生效，窗口仍保持最大化（不会反而缩回普通窗口）；
+  // 退出时由 exitFullscreen 做状态归一（全屏退出后 tao 会恢复到最大化，再还原成普通窗口）。
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    let timer: number | null = null;
     const win = getCurrentWindow();
-    const sync = () => {
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
-        void win
-          .isFullscreen()
-          .then((full) => {
-            if (disposed || fullscreenRef.current === full) return;
-            fullscreenRef.current = full;
-            setIsFullscreen(full);
-          })
-          .catch(() => {});
-      }, 200);
-    };
-    void win.onResized(sync).then((fn) => {
-      if (disposed) fn();
-      else {
-        unlisten = fn;
-        sync();
+    const takeOverMaximize = async () => {
+      if (disposed || fullscreenBusyRef.current || fullscreenRef.current) return;
+      if (Date.now() < fullscreenSuppressUntilRef.current) return;
+      try {
+        if (!(await win.isMaximized())) return;
+        fullscreenBusyRef.current = true;
+        await win.setFullscreen(true);
+        fullscreenRef.current = true;
+        setIsFullscreen(true);
+      } catch (error) {
+        showToastRef.current("err", String(error));
+      } finally {
+        fullscreenBusyRef.current = false;
       }
+    };
+    void win.onResized(() => void takeOverMaximize()).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
     });
     return () => {
       disposed = true;
-      if (timer !== null) window.clearTimeout(timer);
       unlisten?.();
     };
   }, []);
@@ -954,19 +967,6 @@ export default function App() {
     function onKey(event: KeyboardEvent) {
       // 收缩/克隆确认层是模态：确认期间不响应全局快捷键，避免切标签后标记错位
       if (pendingSplit || cloneTabId) return;
-      // F11 全屏切换（Windows 无绿钮，键盘为唯一全屏入口）
-      if (event.key === "F11") {
-        event.preventDefault();
-        const next = !fullscreenRef.current;
-        void getCurrentWindow()
-          .setFullscreen(next)
-          .then(() => {
-            fullscreenRef.current = next;
-            setIsFullscreen(next);
-          })
-          .catch((error) => showToastRef.current("err", String(error)));
-        return;
-      }
       const ctrl = event.ctrlKey || event.metaKey;
       if (!ctrl) return;
       const key = event.key.toLowerCase();
@@ -1322,7 +1322,8 @@ export default function App() {
             {quickFabVisible && (
               <div
                 className="qcmd-fab-slot"
-                style={{ top: activePaneCount > 1 ? 56 : 16 }}
+                // 全屏时退出按钮占用顶部位置，FAB 让位下移
+                style={{ top: isFullscreen || activePaneCount > 1 ? 56 : 16 }}
               >
                 <QuickCommandFab onOpen={() => setQuickSidebarOpen(true)} />
               </div>
@@ -1554,6 +1555,17 @@ export default function App() {
           onCancel={() => setCloneTabId(null)}
           onConfirm={() => performClone(cloneTab.id)}
         />
+      )}
+      {isFullscreen && (
+        <button
+          className="fullscreen-exit"
+          title={t("app.exitFullscreen")}
+          aria-label={t("app.exitFullscreen")}
+          onClick={exitFullscreen}
+        >
+          <span className="fullscreen-exit-icon">×</span>
+          <span className="fullscreen-exit-text">{t("app.exitFullscreen")}</span>
+        </button>
       )}
       {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}
       {tabMenu && (
