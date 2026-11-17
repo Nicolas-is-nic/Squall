@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "./L10n";
 import type { QuickCommand, QuickCommandFolder, QuickData } from "./types";
+import SquallDropdown, { type DropdownOption } from "./SquallDropdown";
 
 
 /// 弹窗 Esc 关闭（capture 截断，避免按键继续传给终端）；语义对齐 macOS SquallModal onDismiss
@@ -254,7 +255,12 @@ export default function QuickCommandSidebar({
                       </button>
                     </div>
                   </div>
-                  {open && children.map((item) => commandRow(item, true))}
+                  {/* 子命令块：左侧 1px 竖线由 .qcmd-children::before 绘制（对齐文件夹箭头中心） */}
+                  {open && children.length > 0 && (
+                    <div className="qcmd-children">
+                      {children.map((item) => commandRow(item, true))}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -264,6 +270,27 @@ export default function QuickCommandSidebar({
       </div>
     </aside>
   );
+}
+
+// MARK: - 文件夹下拉选项（同名消歧，对齐 macOS QuickFolderLabels.make）
+
+/// 根级 + 全部文件夹；同名第 2 个起追加「 (N)」，N 为该名字的出现序号（含第 1 次）。
+/// 例：测试、运维、测试 → 根级、测试、运维、测试 (2)。
+export function folderDropdownOptions(
+  folders: QuickCommandFolder[],
+  rootLabel: string,
+): DropdownOption[] {
+  const options: DropdownOption[] = [{ value: "", label: rootLabel }];
+  const seen: Record<string, number> = {};
+  for (const folder of folders) {
+    const count = (seen[folder.name] ?? 0) + 1;
+    seen[folder.name] = count;
+    options.push({
+      value: folder.id,
+      label: count === 1 ? folder.name : `${folder.name} (${count})`,
+    });
+  }
+  return options;
 }
 
 // MARK: - 命令编辑弹窗内容（新建/编辑）
@@ -318,19 +345,12 @@ export function CommandEditorDialog({
           aria-label={t("quickcmd.cmdHint")}
           onChange={(event) => setCommand(event.target.value)}
         />
-        <select
-          className="qcmd-field"
+        <SquallDropdown
           value={folderId ?? ""}
-          aria-label={t("quickcmd.folderHint")}
-          onChange={(event) => setFolderId(event.target.value === "" ? null : event.target.value)}
-        >
-          <option value="">{t("quickcmd.root")}</option>
-          {folders.map((folder) => (
-            <option key={folder.id} value={folder.id}>
-              {folder.name}
-            </option>
-          ))}
-        </select>
+          options={folderDropdownOptions(folders, t("quickcmd.root"))}
+          ariaLabel={t("quickcmd.folderHint")}
+          onChange={(next) => setFolderId(next === "" ? null : next)}
+        />
         <label className="qcmd-check">
           <input
             type="checkbox"
@@ -344,7 +364,15 @@ export function CommandEditorDialog({
           <button
             className="primary"
             disabled={!valid}
-            onClick={() => onSave(name.trim(), command.trim(), folderId, appendNL)}
+            onClick={() =>
+              onSave(
+                name.trim(),
+                command.trim(),
+                // 编辑期间所属文件夹可能已被删除：不命中则落根级（对齐 macOS 容错）
+                folders.some((folder) => folder.id === folderId) ? folderId : null,
+                appendNL,
+              )
+            }
           >
             {t("common.save")}
           </button>

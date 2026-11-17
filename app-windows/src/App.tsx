@@ -229,6 +229,11 @@ export default function App() {
   }, [tabs, pendingSplit, cloneTabId]);
   const localSeq = useRef(0);
   const [toast, setToast] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
+  /// 全屏状态（1.3.1）：F11 显式切换，不查询后端状态取反（避免 isFullscreen 与实际不一致导致反向）；
+  /// onResized 校正覆盖系统级窗口操作（Win+↑、任务栏）
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const fullscreenRef = useRef(false);
+  const showToastRef = useRef<(kind: "ok" | "err" | "info", text: string) => void>(() => {});
   const toastTimer = useRef<number | undefined>(undefined);
   /// 编辑装载序号：防止快速切换主机时旧密码回填到新表单
   const editSeq = useRef(0);
@@ -533,6 +538,7 @@ export default function App() {
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 3000);
   }
+  showToastRef.current = showToast;
 
   async function reloadBookmarks() {
     try {
@@ -547,7 +553,7 @@ export default function App() {
     const index = tabs.findIndex((tab) => tab.id === id);
     const next = tabs.filter((tab) => tab.id !== id);
     setTabs(next);
-    // 标签关闭后预设面板的锚点已不存在，一并收起
+    // 标签关闭后预设面板的定位基准已不存在，一并收起
     setSplitMenu(false);
     if (activeId === id) {
       setActiveId(next[Math.min(index, next.length - 1)]?.id ?? null);
@@ -908,6 +914,42 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [settings]);
 
+  // 全屏状态校正：系统级窗口操作（Win+↑、任务栏）也会改变全屏态，统一以实际状态为准。
+  // 防抖 200ms：setFullscreen 是异步 IPC（tao 在独立线程应用），resize 事件可能先于
+  // 内部全屏状态更新到达，立即读取会把刚切好的 state 回滚（表现为标题栏闪一下又回来）。
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let timer: number | null = null;
+    const win = getCurrentWindow();
+    const sync = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        void win
+          .isFullscreen()
+          .then((full) => {
+            if (disposed || fullscreenRef.current === full) return;
+            fullscreenRef.current = full;
+            setIsFullscreen(full);
+          })
+          .catch(() => {});
+      }, 200);
+    };
+    void win.onResized(sync).then((fn) => {
+      if (disposed) fn();
+      else {
+        unlisten = fn;
+        sync();
+      }
+    });
+    return () => {
+      disposed = true;
+      if (timer !== null) window.clearTimeout(timer);
+      unlisten?.();
+    };
+  }, []);
+
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       // 收缩/克隆确认层是模态：确认期间不响应全局快捷键，避免切标签后标记错位
@@ -915,9 +957,14 @@ export default function App() {
       // F11 全屏切换（Windows 无绿钮，键盘为唯一全屏入口）
       if (event.key === "F11") {
         event.preventDefault();
+        const next = !fullscreenRef.current;
         void getCurrentWindow()
-          .isFullscreen()
-          .then((full) => getCurrentWindow().setFullscreen(!full));
+          .setFullscreen(next)
+          .then(() => {
+            fullscreenRef.current = next;
+            setIsFullscreen(next);
+          })
+          .catch((error) => showToastRef.current("err", String(error)));
         return;
       }
       const ctrl = event.ctrlKey || event.metaKey;
@@ -1000,7 +1047,7 @@ export default function App() {
 
   return (
     <LanguageContext.Provider value={lang}>
-    <div className="app">
+    <div className="app" data-fullscreen={isFullscreen ? "1" : undefined}>
       <div className="titlebar">
         <span className="brand">Squall</span>
         <span className="sub">{t("app.brand")}</span>

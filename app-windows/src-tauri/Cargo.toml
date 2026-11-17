@@ -1,6 +1,6 @@
 [package]
 name = "squall-windows"
-version = "1.3.0"
+version = "1.3.1"
 description = "Squall 疾风终端 Windows 前端"
 edition = "2021"
 rust-version = "1.85"
