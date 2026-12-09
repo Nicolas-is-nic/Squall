@@ -231,7 +231,7 @@ export default function TerminalPane({
     }
     fit.fit();
     // Windows 惯例快捷键：Ctrl+Shift+C 复制（有选区时）、Ctrl+Shift+V 粘贴、Ctrl+Shift+K 清屏
-    // 返回 false 阻止 xterm 把按键写入终端
+    // 返回 false 只跳过 xterm 的按键处理，不阻止浏览器默认动作
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
       if (!event.ctrlKey || !event.shiftKey) return true;
@@ -240,6 +240,8 @@ export default function TerminalPane({
         return false;
       }
       if (event.code === "KeyV") {
+        // 不阻止默认动作时 WebView2 仍会派发原生「纯文本粘贴」事件，被 xterm 再粘一次
+        event.preventDefault();
         void navigator.clipboard
           .readText()
           .then((text) => {
@@ -708,6 +710,13 @@ export default function TerminalPane({
     });
   }
 
+  /// 收起右键菜单并把焦点还给终端：点击菜单项或遮罩会让焦点落到按钮或 body，
+  /// xterm 的 textarea 失焦后光标变空心、后续按键进不了终端
+  function closeCtxMenu() {
+    setCtxMenu(null);
+    termRef.current?.focus();
+  }
+
   function reconnectHint(): string {
     if (!reconnect) return "";
     const total = `${reconnect.attempt}/${MAX_ATTEMPTS}`;
@@ -756,10 +765,10 @@ export default function TerminalPane({
         <>
           <div
             className="menu-backdrop"
-            onClick={() => setCtxMenu(null)}
+            onClick={closeCtxMenu}
             onContextMenu={(event) => {
               event.preventDefault();
-              setCtxMenu(null);
+              closeCtxMenu();
             }}
           />
           <div className="context-menu" style={{ left: ctxMenu.x, top: ctxMenu.y }}>
@@ -769,7 +778,7 @@ export default function TerminalPane({
                 const term = termRef.current;
                 const selection = term?.getSelection() ?? "";
                 if (selection) void navigator.clipboard.writeText(selection).catch(() => {});
-                setCtxMenu(null);
+                closeCtxMenu();
               }}
             >
               {t("ctx.copy")}
@@ -777,7 +786,7 @@ export default function TerminalPane({
             <button
               onClick={() => {
                 const term = termRef.current;
-                setCtxMenu(null);
+                closeCtxMenu();
                 if (!term) return;
                 void navigator.clipboard
                   .readText()
@@ -792,14 +801,14 @@ export default function TerminalPane({
             <button
               onClick={() => {
                 termRef.current?.clear();
-                setCtxMenu(null);
+                closeCtxMenu();
               }}
             >
               {t("ctx.clear")}
             </button>
             <button
               onClick={() => {
-                setCtxMenu(null);
+                closeCtxMenu();
                 void pickAndSend(true);
               }}
             >
@@ -807,7 +816,7 @@ export default function TerminalPane({
             </button>
             <button
               onClick={() => {
-                setCtxMenu(null);
+                closeCtxMenu();
                 void pickAndSend(false);
               }}
             >
@@ -815,7 +824,7 @@ export default function TerminalPane({
             </button>
             <button
               onClick={() => {
-                setCtxMenu(null);
+                closeCtxMenu();
                 onToggleQuickSidebar();
               }}
             >
@@ -823,7 +832,7 @@ export default function TerminalPane({
             </button>
             <button
               onClick={() => {
-                setCtxMenu(null);
+                closeCtxMenu();
                 onOpenBroadcast();
               }}
             >
@@ -831,7 +840,7 @@ export default function TerminalPane({
             </button>
             <button
               onClick={() => {
-                setCtxMenu(null);
+                closeCtxMenu();
                 const id = sessionRef.current;
                 if (id === null) return;
                 void invoke("xfer_cancel", { sessionId: id, zmodem: true }).catch(() => {});
