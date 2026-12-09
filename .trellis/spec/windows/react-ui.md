@@ -44,6 +44,7 @@
 | `attachCustomKeyEventHandler` 返回 `false` 只跳过 xterm 自身的按键处理，不调用 `preventDefault()`；组合键在浏览器里有默认动作时，要么 `event.preventDefault()`，要么确认原生动作与手动动作幂等。粘贴不幂等：曾因手动 `term.paste` 与原生 `paste` 事件叠加让 Ctrl+Shift+V 粘贴两遍，V 分支必须 `preventDefault()`。复制幂等：C 分支不阻止默认动作，原生 copy 事件与手动 `writeText` 写入同一选区，保留现状 | `app-windows/src/TerminalPane.tsx` 的 KeyV 与 KeyC 分支；xterm `src/browser/CoreBrowserTerminal.ts` 的 `_keyDown`；1.3.2 终端粘贴修复 |
 | 自绘右键菜单的每个关闭点（菜单项与遮罩）都必须经 `closeCtxMenu()` 收起并 `term.focus()` 回焦；点击 `<button>` 或不可聚焦的遮罩会让焦点离开 xterm 的 textarea，菜单卸载后焦点落到 `document.body`，光标变空心、后续按键进不了终端 | `app-windows/src/TerminalPane.tsx` 的 `closeCtxMenu` 及其调用点；1.3.2 终端粘贴修复 |
 | 回焦在点击处理器内同步调用即可：焦点先转移到 textarea，React 随后卸载菜单时按钮已不是焦点元素，不会再次改变焦点；且不依赖异步剪贴板读取的结果 | 同上 |
+| 从终端上下文打开的模态弹窗（输入框带 `autoFocus`）关闭后要把焦点还给打开前的元素：挂载时用 `useState` 惰性初始化记下 `document.activeElement`，卸载清理里 `focus({ preventScroll: true })` 还回去；不要为此让 App 层持有 Terminal 实例。曾因弹窗关闭只收起状态，输入框卸载后焦点落到 body | `app-windows/src/QuickCommands.tsx` 的 `BroadcastSheet`；1.3.2 追加修复 |
 
 新增菜单条目时关闭路径统一走 `closeCtxMenu()`，不要再直接写 `setCtxMenu(null)`：
 

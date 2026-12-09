@@ -471,6 +471,18 @@ export function BroadcastSheet({
 }) {
   const t = useT();
   const [text, setText] = useState("");
+  /// 打开弹窗前持有焦点的元素（从右键菜单进入时是终端的 textarea）：输入框随弹窗卸载后
+  /// 焦点会落到 body，终端光标变空心、无法继续键入，所以关闭时把焦点还给它
+  const [opener] = useState(
+    () => (document.activeElement instanceof HTMLElement ? document.activeElement : null),
+  );
+  useEffect(() => {
+    return () => {
+      if (opener && opener.isConnected && opener !== document.body) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [opener]);
   useEscClose(onClose);
   return (
     <div className="modal-backdrop" onClick={onClose}>
