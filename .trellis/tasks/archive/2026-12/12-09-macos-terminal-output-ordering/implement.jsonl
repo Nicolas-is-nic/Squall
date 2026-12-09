@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/macos/index.md", "reason": "macos 层规范入口：前置阅读与完成前检查（swift build、swift test、NSLog 清理、验收装包方式）"}
+{"file": ".trellis/spec/macos/c-abi-bridge.md", "reason": "C ABI 桥接与事件订阅约束：回调入口只拷贝并经 Relay.queue 转发、订阅冲积压、旁路流与断线处理"}
+{"file": "agent_docs/archive/1.3.2-Mac端-终端输出有序投递改造方案.md", "reason": "本轮方案：输出乱序的证据链、阶段一诊断插桩规格、阶段二任务链修复设计与回归测试、版本号落点"}

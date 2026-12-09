@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/macos/index.md", "reason": "macos 层完成前检查：swift build 与 swift test、NSLog 全部删除、无新增文案键"}
+{"file": ".trellis/spec/macos/c-abi-bridge.md", "reason": "核对改动未破坏回调入口约束、订阅冲积压语义、旁路流路由与断线处理"}
+{"file": "agent_docs/archive/1.3.2-Mac端-终端输出有序投递改造方案.md", "reason": "按方案第 2 章不改动项与第 8 章验收清单核对范围，确认 deliver、subscribe*、close 与输入方向未被顺带修改"}
