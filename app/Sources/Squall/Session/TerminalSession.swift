@@ -14,6 +14,9 @@ actor TerminalSession: Identifiable {
         let queue = DispatchQueue(label: "squall.session.relay")
         var onData: ((Data) -> Void)?
         var onEvent: ((String) -> Void)?
+        /// 投递任务链尾：只在 queue 上读写，用来把逐块投递串行化
+        var dataTail: Task<Void, Never>?
+        var eventTail: Task<Void, Never>?
     }
 
     /// nonisolated(unsafe)：init 写一次、close 清空；Rust 侧墓园保证清空后调用安全
@@ -140,10 +143,18 @@ actor TerminalSession: Identifiable {
         let session = self
         relay.queue.async {
             relay.onData = { data in
-                Task { await session.deliver(data) }
+                // 无结构 Task 不保证先后：紧邻两块曾乱序到达，表现为粘贴回车后换行与提示符错位。
+                // 每块先等上一块投递完成再进 actor，次序由链保证
+                relay.dataTail = Task { [prev = relay.dataTail] in
+                    await prev?.value
+                    await session.deliver(data)
+                }
             }
             relay.onEvent = { json in
-                Task { await session.deliver(json) }
+                relay.eventTail = Task { [prev = relay.eventTail] in
+                    await prev?.value
+                    await session.deliver(json)
+                }
             }
         }
     }

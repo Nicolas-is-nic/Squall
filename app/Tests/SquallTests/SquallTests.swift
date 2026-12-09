@@ -61,6 +61,57 @@ final class TerminalSessionE2ETests: XCTestCase {
         closedEvent.fulfill()
         await fulfillment(of: [closedEvent], timeout: 1)
     }
+    /// 回归（1.3.2）：输出块必须按到达顺序进入会话 actor，逐块投递不得乱序。
+    /// 输出约 108 KB，至少跨 13 个读泵块（8192 字节一块），能放大紧邻两块互换的概率
+    func test本地会话输出按序到达() async throws {
+        let session = try TerminalSession(config: SessionConfigSwift.local(shell: "/bin/zsh"))
+        await session.start()
+        let stream = await session.subscribeData()
+
+        // 结束标记须锚定行首：pty 会回显命令行，其中同样含标记文本，不能当结束信号
+        let endMarker = Data("\nsquall-e2e-end".utf8)
+        let done = expectation(description: "收到结束标记")
+
+        // 单消费者把收到的块按到达顺序拼进缓冲，直到出现结束标记
+        let consumer = Task { () -> Data in
+            var received = Data()
+            for await chunk in stream {
+                received.append(chunk)
+                if received.range(of: endMarker) != nil {
+                    done.fulfill()
+                    break
+                }
+            }
+            return received
+        }
+
+        // 等订阅建立后再写入，避免数据在订阅前被丢弃。
+        // 先 echo 一个换行：zsh 可能 preexec 发标题序列后紧接命令输出，保证首个数字从新行开始
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await session.write(Data("echo; seq 1 20000; echo squall-e2e-end\n".utf8))
+
+        await fulfillment(of: [done], timeout: 20)
+        consumer.cancel()
+        // 先关会话再取结果：超时路径上关流才会让消费 Task 退出 for await，不至于挂住
+        await session.close()
+        let received = await consumer.value
+
+        let text = String(data: received, encoding: .utf8) ?? ""
+        // 只保留能解析为整数的行：zsh 提示符与命令回显行会被自然过滤。
+        // 按 isNewline 切分：Swift 把 \r\n 当单个 Character，用 "\n" 作分隔符切不开
+        let numbers = text
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .compactMap { Int($0) }
+        let expected = Array(1...20000)
+        let firstDiff = (0..<min(numbers.count, expected.count)).first { numbers[$0] != expected[$0] }
+        // 两万元素的数组若用 XCTAssertEqual 会把两个完整数组打进失败信息，这里只报长度与首处差异
+        var diffText = "无"
+        if let i = firstDiff {
+            diffText = "下标 \(i)，实际 \(numbers[i])，期望 \(expected[i])"
+        }
+        XCTAssertTrue(numbers == expected, "整数行数 \(numbers.count)，期望 \(expected.count)；第一处不相等：\(diffText)")
+    }
     func testssh配置编码形状匹配rust契约() throws {
         let cfg = SessionConfigSwift.ssh(host: "h", port: 2222, username: "u", password: "pw")
         let data = try JSONEncoder().encode(cfg)
