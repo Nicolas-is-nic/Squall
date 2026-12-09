@@ -43,3 +43,44 @@
 - AGENTS.md 被根 .gitignore 忽略，spec 对它的引用在其他克隆上会落空，需决定是否纳入版本控制
 - .pi/ 被根 .gitignore 忽略，Trellis 的 pi 扩展与 agent 定义不在版本控制内，换机器需重跑 trellis init
 - 后续任务在 implement.jsonl 与 check.jsonl 中引用新层路径 .trellis/spec/<层>/index.md
+
+
+## Session 2: 1.3.2 两端终端粘贴与输出乱序修复
+<!-- trellis-session: v=2 fp=55ec4f7779f1fb65 -->
+
+**Date**: 2026-12-09
+**Task**: 1.3.2 两端终端粘贴与输出乱序修复
+**Branch**: `main`
+
+### Summary
+
+Windows 端修复右键菜单关闭后终端失焦、Ctrl+Shift+V 重复粘贴与广播弹窗关闭后失焦；Mac 端先插桩取证证实会话输出桥接的逐块无结构 Task 竞争，再用任务链串行化修复并加顺序回归测试；两端版本号升至 1.3.2 并推送。
+
+### Main Changes
+
+- Windows：closeCtxMenu 统一右键菜单回焦，Ctrl+Shift+V 分支补 preventDefault，BroadcastSheet 关闭回焦
+- Mac：TerminalSession.start 改任务链串行投递，新增 test本地会话输出按序到达
+- 规范：windows/react-ui.md 与 macos/c-abi-bridge.md 各补约束；AGENTS.md 记录 4 项既有问题
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `dd9fd5c` | [FIX]:修复1.3.2右键粘贴失焦与Ctrl+Shift+V重复粘贴 |
+| `eacb493` | [FEAT]:补充Windows终端按键与右键菜单回焦规范 |
+| `bdaae47` | [FIX]:修复广播弹窗关闭后终端失焦 |
+| `6f4d2e0` | [FIX]:修复1.3.2Mac端粘贴回车后终端输出乱序 |
+| `ce7e51e` | [FEAT]:补充Mac会话输出投递串行化规范 |
+
+### Testing
+
+- [OK] Windows：npm run build、cargo check、cargo test 7 例通过；真机走查待补
+- [OK] Mac：swift build、swift test 68 例通过；用户真机验收通过
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Windows 1.3.2 出包真机走查后归档 12-09-windows-terminal-paste-fix
