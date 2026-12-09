@@ -17,6 +17,7 @@
 | 订阅即冲积压：新消费者沿用 `subscribe*()` 形态，不得绕过 pending 缓冲直接接 Continuation | `app/Sources/Squall/Session/TerminalSession.swift` 的 `subscribeData` 等；AGENTS.md 契约 3 |
 | 新增一类旁路事件时在 `deliver` 里按 `type` 前缀或全名路由到专用 Continuation，并同时加 pending 缓冲、`close()` 与 `session_closed` 分支里的 `finish` | `app/Sources/Squall/Session/TerminalSession.swift` 的 `deliver`、`close` |
 | 通用事件流 `subscribeEvents` 是单订阅槽，由 `listenEvents` 占用；SFTP、隧道、传输、遥测各走专用槽 | `app/Sources/Squall/Features/Terminal/TerminalTabView.swift` 的 `listenEvents`、`app/Sources/Squall/Session/TerminalSession.swift` |
+| Relay 队列到会话 actor 的逐块投递必须串行化：不得每块各起一个无结构 `Task` 直接 `await deliver`。语言不保证无结构 `Task` 的先后，紧邻两块会互换，曾表现为粘贴回车后换行块晚于提示符块到达、提示符被接在命令同一行。用 `start()` 里的任务链（`dataTail`、`eventTail`，每块先等上一块的 `value`）或等价的单生产者单消费者结构；`deliver`、`pending*` 缓冲与 `subscribe*()` 不动 | `app/Sources/Squall/Session/TerminalSession.swift` 的 `start()`；1.3.2 终端输出有序投递修复；`app/Tests/SquallTests/SquallTests.swift` 的 `test本地会话输出按序到达` |
 | 信封 `ver` 不匹配只记日志不硬拒；未知 `type` 由消费者忽略 | `app/Sources/Squall/Core/SquallCore.swift` 的 `ScEvent.parse` |
 
 ## 会话配置编码
