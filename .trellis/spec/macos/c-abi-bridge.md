@@ -1,0 +1,32 @@
+# C ABI 桥接
+
+## 调用规则
+
+| 约束 | 依据 |
+|---|---|
+| 业务代码只调 `TerminalSession` 的 `*Bridge` 方法，不直接调 `sc_*` | `app/Sources/Squall/Session/TerminalSession.swift` 末尾的 extension |
+| 拿到 `sc_result` 后必须经 `try scCheck(&result)`：内部释放并按非 0 码抛 `ScErrorFfi`，不得自己读 `code` | `app/Sources/Squall/Core/SquallCore.swift` 的 `scCheck` |
+| 拿到 `sc_value` 后先 `defer { sc_value_free(&value) }` 再解析 JSON | `app/Sources/Squall/Session/TerminalSession.swift` 的 `sftpCallBridge` |
+| 含网络往返或阻塞的桥接方法标 `nonisolated`，调用方放 `Task.detached { ... }.value`，不得在主线程直接调 | `app/Sources/Squall/Session/TerminalSession.swift` 的 `sftpCallBridge`、`app/Sources/Squall/Features/Sftp/SftpStore.swift` 的 `call` |
+| C 回调入口必须是 `nonisolated static`，回调内只拷贝并经 `Relay.queue` 转发 | `app/Sources/Squall/Session/TerminalSession.swift` 的 `relayData`、`relayEvent` |
+
+## 事件订阅
+
+| 约束 | 依据 |
+|---|---|
+| 订阅即冲积压：新消费者沿用 `subscribe*()` 形态，不得绕过 pending 缓冲直接接 Continuation | `app/Sources/Squall/Session/TerminalSession.swift` 的 `subscribeData` 等；AGENTS.md 契约 3 |
+| 新增一类旁路事件时在 `deliver` 里按 `type` 前缀或全名路由到专用 Continuation，并同时加 pending 缓冲、`close()` 与 `session_closed` 分支里的 `finish` | `app/Sources/Squall/Session/TerminalSession.swift` 的 `deliver`、`close` |
+| 通用事件流 `subscribeEvents` 是单订阅槽，由 `listenEvents` 占用；SFTP、隧道、传输、遥测各走专用槽 | `app/Sources/Squall/Features/Terminal/TerminalTabView.swift` 的 `listenEvents`、`app/Sources/Squall/Session/TerminalSession.swift` |
+| 信封 `ver` 不匹配只记日志不硬拒；未知 `type` 由消费者忽略 | `app/Sources/Squall/Core/SquallCore.swift` 的 `ScEvent.parse` |
+
+## 会话配置编码
+
+| 约束 | 依据 |
+|---|---|
+| `SessionConfigSwift` 的 `CodingKeys` 用 snake_case 对齐 Rust `SessionConfig` 字段名 | `app/Sources/Squall/Core/SquallCore.swift` 的 `SessionConfigSwift`、`rust/crates/core/src/session.rs` 的 `SessionConfig` |
+| 认证形态手写编解码，输出 serde 外部标签形状（`{"Password": {...}}`、`"Agent"`） | `app/Sources/Squall/Core/SquallCore.swift` 的 `SshAuthSwift` |
+| 改 Rust 侧 `SessionConfig`、`SshConfig` 字段时同步改这里的结构体与 `CodingKeys` | `rust/crates/core/src/ssh.rs` 的 `SshConfig` |
+
+## 断线处理
+
+断线不调 `close()`：收到 `session_closed` 时由 `deliver` 主动结束各旁路事件流，让消费者退出并清理队列。规则见 AGENTS.md 契约 19，代码在 `app/Sources/Squall/Session/TerminalSession.swift` 的 `deliver`。
