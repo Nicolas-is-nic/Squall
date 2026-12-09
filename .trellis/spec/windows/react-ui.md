@@ -36,3 +36,27 @@
 | 终端主题表 `TERMINAL_THEMES` 与 macOS 的 `app/Sources/Squall/Features/Common/TerminalTheme.swift` 数值一致，不单独调色 | `app-windows/src/TerminalPane.tsx` 文件头注释 |
 | 窗格与分隔条矩形只由 `layoutPanes` 推导，预设由 `presetNode` 等函数生成 | `app-windows/src/SplitLayout.tsx`、`app-windows/src/SplitChrome.tsx` |
 | 侧栏内弹窗提升到 App 根并挂窗口级遮罩类，不挂在窄容器里 | `app-windows/src/QuickCommands.tsx` 的 `qcmd-dialog-backdrop`；AGENTS.md 契约 26d |
+
+## 终端输入与剪贴板
+
+| 约束 | 依据 |
+|---|---|
+| `attachCustomKeyEventHandler` 返回 `false` 只跳过 xterm 自身的按键处理，不调用 `preventDefault()`；组合键在浏览器里有默认动作时，要么 `event.preventDefault()`，要么确认原生动作与手动动作幂等。粘贴不幂等：曾因手动 `term.paste` 与原生 `paste` 事件叠加让 Ctrl+Shift+V 粘贴两遍，V 分支必须 `preventDefault()`。复制幂等：C 分支不阻止默认动作，原生 copy 事件与手动 `writeText` 写入同一选区，保留现状 | `app-windows/src/TerminalPane.tsx` 的 KeyV 与 KeyC 分支；xterm `src/browser/CoreBrowserTerminal.ts` 的 `_keyDown`；1.3.2 终端粘贴修复 |
+| 自绘右键菜单的每个关闭点（菜单项与遮罩）都必须经 `closeCtxMenu()` 收起并 `term.focus()` 回焦；点击 `<button>` 或不可聚焦的遮罩会让焦点离开 xterm 的 textarea，菜单卸载后焦点落到 `document.body`，光标变空心、后续按键进不了终端 | `app-windows/src/TerminalPane.tsx` 的 `closeCtxMenu` 及其调用点；1.3.2 终端粘贴修复 |
+| 回焦在点击处理器内同步调用即可：焦点先转移到 textarea，React 随后卸载菜单时按钮已不是焦点元素，不会再次改变焦点；且不依赖异步剪贴板读取的结果 | 同上 |
+
+新增菜单条目时关闭路径统一走 `closeCtxMenu()`，不要再直接写 `setCtxMenu(null)`：
+
+```ts
+// 错误：菜单卸载后终端失焦，光标空心，回车无效
+onClick={() => {
+  setCtxMenu(null);
+  doSomething();
+}}
+
+// 正确：收起菜单的同时把焦点还给终端
+function closeCtxMenu() {
+  setCtxMenu(null);
+  termRef.current?.focus();
+}
+```

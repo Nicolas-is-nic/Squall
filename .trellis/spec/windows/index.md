@@ -16,7 +16,7 @@
 | [directory-structure.md](./directory-structure.md) | 新建文件、找某类代码该放哪 |
 | [tauri-host.md](./tauri-host.md) | 新增或修改 Tauri 命令、事件转发、日志 |
 | [persistence-and-types.md](./persistence-and-types.md) | 改书签、设置、隧道、快速命令的数据结构 |
-| [react-ui.md](./react-ui.md) | 写组件、加文案、订阅事件、改样式 |
+| [react-ui.md](./react-ui.md) | 写组件、加文案、订阅事件、改样式、改终端按键或右键菜单 |
 
 ## 开工前检查
 
