@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 2
-- **Last Active**: 2026-12-09
+- **Total Sessions**: 3
+- **Last Active**: 2026-12-10
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~86 | Active |
+| `journal-1.md` | ~123 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 3 | 2026-12-10 | 归档 Windows 终端粘贴修复任务 | `dd9fd5c`, `eacb493`, `bdaae47` | `main` |
 | 2 | 2026-12-09 | 1.3.2 两端终端粘贴与输出乱序修复 | `dd9fd5c`, `eacb493`, `bdaae47`, `6f4d2e0`, `ce7e51e` | `main` |
 | 1 | 2026-12-09 | 填充 Trellis 项目规范并归档 bootstrap 任务 | - | `main` |
 <!-- @@@/auto:session-history -->

@@ -84,3 +84,40 @@ Windows 端修复右键菜单关闭后终端失焦、Ctrl+Shift+V 重复粘贴�
 ### Next Steps
 
 - Windows 1.3.2 出包真机走查后归档 12-09-windows-terminal-paste-fix
+
+
+## Session 3: 归档 Windows 终端粘贴修复任务
+<!-- trellis-session: v=2 fp=b90bffb85bc4961f -->
+
+**Date**: 2026-12-10
+**Task**: 归档 Windows 终端粘贴修复任务
+**Branch**: `main`
+
+### Summary
+
+用户与同事经 CI 产物走查 Windows 1.3.2 终端粘贴修复，反馈无问题；方案文档移入 archive，Trellis 任务归档，AGENTS.md 同步。至此 1.3.2 两端任务全部归档。
+
+### Main Changes
+
+- agent_docs/1.3.2-Windows端-终端粘贴修复改造方案.md 收口并移入 archive（仅本地）
+- .trellis/tasks/12-09-windows-terminal-paste-fix 归档至 archive/2026-12
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `dd9fd5c` | [FIX]:修复1.3.2右键粘贴失焦与Ctrl+Shift+V重复粘贴 |
+| `eacb493` | [FEAT]:补充Windows终端按键与右键菜单回焦规范 |
+| `bdaae47` | [FIX]:修复广播弹窗关闭后终端失焦 |
+
+### Testing
+
+- [OK] 用户与同事真机走查通过（2026-12-09）
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 无进行中任务；待处理既有问题 4 项见 AGENTS.md，是否立项待定
