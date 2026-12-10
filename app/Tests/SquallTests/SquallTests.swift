@@ -112,6 +112,60 @@ final class TerminalSessionE2ETests: XCTestCase {
         }
         XCTAssertTrue(numbers == expected, "整数行数 \(numbers.count)，期望 \(expected.count)；第一处不相等：\(diffText)")
     }
+    /// 回归：会话自行结束（本地 shell 退出，对应远端 exit）的断线路径。
+    /// 既有两例都由测试调用 close() 收尾，没有覆盖「不经 close、由 session_closed 收口」：
+    /// Swift 侧应置 closed、把 session_closed 投给订阅者，且之后 close() 仍然安全。
+    func test本地会话自行退出只收一条session_closed且close幂等() async throws {
+        let session = try TerminalSession(config: SessionConfigSwift.local(shell: "/bin/sh"))
+        await session.start()
+        let events = await session.subscribeEvents()
+        let data = await session.subscribeData()
+
+        let gotClosed = expectation(description: "收到 session_closed")
+        let dataFinished = expectation(description: "close 后数据流结束")
+
+        // 单消费者收到流结束为止，返回期间的全部控制事件
+        let eventConsumer = Task { () -> [ScEvent] in
+            var received: [ScEvent] = []
+            var seenClosed = false
+            for await event in events {
+                received.append(event)
+                if event.type == "session_closed", !seenClosed {
+                    seenClosed = true
+                    gotClosed.fulfill()
+                }
+            }
+            return received
+        }
+        let dataConsumer = Task {
+            for await _ in data {}
+            dataFinished.fulfill()
+        }
+
+        // 等订阅与回调泵就绪后再写入，与上面两例一致
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await session.write(Data("exit 7\n".utf8))
+        await fulfillment(of: [gotClosed], timeout: 10)
+
+        // 断开通知由核心 emit_closed_once 保证只发一次：关流前留 0.5 秒观察窗
+        try await Task.sleep(nanoseconds: 500_000_000)
+        // 自行断开后 close() 仍须安全：连调两次（幂等），并由它结束仍在订阅的数据流
+        await session.close()
+        await session.close()
+        let received = await eventConsumer.value
+        await fulfillment(of: [dataFinished], timeout: 2)
+        // closed 之后的写入是静默空操作，不应抛错
+        try await session.write(Data("echo after-closed\n".utf8))
+        dataConsumer.cancel()
+
+        let closedEvents = received.filter { $0.type == "session_closed" }
+        XCTAssertEqual(closedEvents.count, 1, "session_closed 应只到一条，实际 \(closedEvents.count) 条")
+        guard let payload = closedEvents.first?.payload else { return }
+        // 本地 PTY 子进程退出走核心 run_pump 的 EOF 分支：reason 为 peer_closed、code 为 0，不带子进程退出码。
+        // SSH 远端 exit 才是 normal 加退出码（契约 2）；本层起不了 SSH 服务器，这里只固化本地行为
+        XCTAssertEqual(payload["reason"] as? String, "peer_closed")
+        XCTAssertEqual(payload["code"] as? Int, 0)
+    }
     func testssh配置编码形状匹配rust契约() throws {
         let cfg = SessionConfigSwift.ssh(host: "h", port: 2222, username: "u", password: "pw")
         let data = try JSONEncoder().encode(cfg)
