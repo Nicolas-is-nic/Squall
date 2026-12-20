@@ -1365,7 +1365,12 @@ mod tests {
                 "local" => std::fs::write(&part, b"modified").unwrap(),
                 "remote" => {
                     std::fs::write(&source, b"other").unwrap();
-                    std::fs::File::open(&source).unwrap().set_modified(stamp).unwrap();
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&source)
+                        .unwrap()
+                        .set_modified(stamp)
+                        .unwrap();
                 }
                 _ => {}
             }
