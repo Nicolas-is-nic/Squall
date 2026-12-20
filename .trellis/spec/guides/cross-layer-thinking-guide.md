@@ -52,3 +52,108 @@
 - [ ] 上表每一行都能指到已改的文件，或写明本次不涉及的原因。
 - [ ] 两端验证命令已跑（AGENTS.md「COMMANDS」）。
 - [ ] 已在对端方案文档的同步清单里回填（AGENTS.md「跨端闭环」）。
+
+## 终端协议、SFTP 和外部编辑
+
+### 1. Scope / Trigger
+
+修改终端读泵、协议发送与取消、SFTP 任务派发、下载续传或编辑器回传时，同时核对共享核心和两个客户端。暂存与下载测试使用隔离目录、独立历史文件和清理替身。
+
+### 2. Signatures (command/API/DB)
+
+- `rust/crates/core/src/xfer.rs` 的 `on_incoming` 返回有序的 `Vec<XferOp>`。本地 PTY 执行 `apply_ops_sync`，SSH 读泵等待 `apply_ops_async`。`sc_zmodem_send`、`sc_trzsz_send` 和对应 `*_shared` 共用 `read_files`。
+- `sftp::task_new` 返回会话内任务号。完成事件 `sftp_task_done` 携带 `task_id`、`ok`、`code`，列表成功时读取 `data.entries`。Mac `SftpStore` 每会话一个，`TransferQueue` 按窗口共享。
+- Windows `localfs.rs` 的 `editor_file_version({path})` 返回 `{size, mtime, digest}` 或 `null`，`editor_snapshot_create({source})` 返回 `{path, size, digest}`，`editor_snapshot_remove({path})` 只清理暂存区内的快照。三个命令在 `lib.rs` 登记，在 `types.ts` 同步 `StagingVersion` 和 `StagingSnapshot`。耗时操作交给 `spawn_blocking`。
+
+### 3. Contracts (request/response/env)
+
+- 只暂留可构成协议标记的尾部。80 毫秒无后续输入或自然结束时交还普通字节。锁内推进协议状态，锁外按序回包和通知。SSH 读泵不得嵌套 `block_on`。
+- 每次发送独占应答通道、取消标记和编号。挂载、取消、驱动写入共用 `xfer_writes`。写入取锁后再次检查取消，尾包写完才报告成功。Windows 一次点击只派发一次会话级取消。
+- `prepare_send` 在读盘前取会话的 `cancel_generation`，锁外预读。`cancel` 即使看到空闲也递增代次。`commit_send` 在 `xfer_writes` 和 `xfer` 下复查代次与关闭状态。挂载后释放 `xfer`，发送启动通知后才释放 `xfer_writes`。不得在回调内重入核心。
+- Zmodem 内部帧头解析返回可选帧头和消费位置。暂存的部分帧头已经消费，外层只可重送尚未缓存的后缀。
+- 列表和传输在创建期间可能先收到终态。按会话与任务号暂存，登记后取走一次。断线结束等待并拒绝迟到登记。暂停产生的 4004 保留回调和快照，真正取消才结算失败。
+- 下载续传由核心判定。会话内只登记已停写的残片，核对本地路径、原始远端路径、远端大小和修改时间、本地普通文件属性以及全部已下载字节。核对会重新读取远端前缀。无可用记录时保留旧件并独占创建新残片。冲突弹窗前不增加远端请求。
+- 外部编辑按会话和区分大小写的完整远端路径分配目录。下载前取 `stat` 基线，回传前再次比较。只上传独立快照。原位回传成功且远端大小匹配才更新基线，另存保留原基线。草稿继续受监测，放弃入口在回传或暂停期间禁用。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 两种协议预读时取消 | 挂载前检测到旧代次时静默退出，不发启动、结束或中止字节，不吞终端输出。挂载后取消必须先启动再结束 |
+| 多选中任一文件不可读 | `LOCAL_IO` 列明所有失败项，整批不启动 |
+| 当前发送尾包写失败 | 当前任务报告失败 |
+| 旧发送编号迟到 | 丢弃旧结果，不得结算新任务 |
+| 上传空文件且偏移为零 | 执行创建或截断，远端失败保留草稿 |
+| 残片无来源、缺版本、内容不符 | 保留原件，另起下载。重连后不继承旧会话记录 |
+| 核对残片时暂停或读错 | 交还已停写登记，不覆盖同键新记录。暂停优先返回 4004，其他读取错误按来源返回。再次继续须重新核对全部前缀 |
+| 回传期间再次保存、草稿不可读或原位新基线不明 | 保留待回传状态，终态只清本次快照 |
+
+### 5. Good/Base/Bad Cases
+
+- 正常续传时同一会话在核对前缀后追加，改名成功后移除记录。
+- 普通下载从零开始，同名未知残片保持原样。
+- 同秒同长度的中段替换也会改变内容。仅核对首尾会放过这类变化。
+
+### 6. Tests Required (with assertion points)
+
+- `xfer::tests` 和 `tunnel::tests::已挂接通道异步协议回包与取消后输出` 覆盖大块与分段输入、PTY 和回环 SSH 握手、取消重发、迟到写入、尾包和唯一终态。
+- 用 `SendPhase::Read` 与 `SendPhase::Mounted` 分别截停两种协议，前者断言取消后无事件和字节且立即重发有效，后者断言事件仅一对且顺序正确。Zmodem 对空和非空结束子包逐字节拆分，比对单块结果。
+- `sftp::tests` 比对零字节目标、续传内容、原残片和改名重试。`SftpLifecycleTests` 断言断线唤醒、早到结果归属和暂停前后回调次数。
+- `ExternalEditRepairTests` 与 Windows `localfs.rs` 测试核对大小写隔离、版本变化、快照清理和序列化。两端另验清空草稿、延迟回执、取消、冲突另存及失败重试。
+
+### 7. Wrong vs Correct
+
+| 错误做法 | 正确做法 |
+| --- | --- |
+| 取消时只将模式设为空闲，旧线程稍后仍能发送尾包 | 关闭旧应答通道，在写入锁内复核取消状态，按发送编号收尾 |
+| 以空闲模式推断没有预读请求，或放开写锁后才发启动通知 | 预读前记录取消代次，挂载前核对，启动通知和取消共用写锁 |
+| 以 `.part` 长度或客户端偏移决定续传 | 由核心核对会话、路径、元数据和已下载内容 |
+| 收到 4004 一律调用完成回调并删快照 | 暂停回执只解除旧任务号，最终结束再结算 |
+| 回传成功就删除编辑器正在使用的文件 | 清本次快照，核对草稿版本后更新待回传状态 |
+
+## 目录传输、拖放与隧道启停
+
+### 1. Scope / Trigger
+
+修改面板拖放、递归传输、隧道创建或会话清理时，核对来源会话、实际目标、任务登记和底层资源释放。
+
+### 2. Signatures (command/API/DB)
+
+- Mac 入口为 `SftpStore.uploadDirByPath(localPath:remotePath:)`、`downloadByPath(remotePath:isDir:name:to:refreshLocal:)` 和 `TunnelStore.start(_:session:)`。
+- Windows 页内拖动走 `SftpPanel.dispatchDrop(target, drag)`，外部拖入走 `onDragDropEvent`。`App.onSessionEnd(sessionId)` 接收远端结束和组件卸载清理。
+- Rust 的 `sc_tunnel_new`、`sc_tunnel_close` 与宿主 `tunnel_new_shared`、`tunnel_close_shared` 共用 `tunnel_start`、`tunnel_shutdown`。`Session::mark_closed` 调用 `TunnelRegistry::cancel_all`。
+
+### 3. Contracts (request/response/env)
+
+- 指针按下时保存来源路径、条目、指针号及面板身份，松手时检查目标栏和当前会话。目录下载只对存在的最终目标应用冲突策略。仅有 `.part` 时从偏移 0 派发，由核心确认能否续传。
+- `tunnel_state` 按会话和 `tunnel_id` 匹配。创建返回前按配置记录会话，返回后复查归属。同步失败不写入运行记录。
+- 取消与资源登记由同一把锁保护。R 注册成功后只有一个撤销方，网络请求放到锁外。L、D 监听在取消时释放，`watch` 唤醒等待者，单次 `poll_accept` 返回后释放锁。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 预期结果 |
+| --- | --- |
+| Mac 远端目录创建失败 | 复查后仍非目录则提示并阻断当前分支，兄弟分支继续 |
+| 指针取消、同栏、栏外、面板失效 | 不派发传输 |
+| 先停止再收到远端注册成功 | 由注册任务撤销一次，不发 `active` |
+| 创建失败或会话已结束 | 清理对应记录，保留其他会话的同号隧道 |
+
+### 5. Good/Base/Bad Cases
+
+- 正常路径覆盖新目录双向传输、R 注册后停止和端口复用。
+- 边界路径覆盖空目录、仅有残片、固定端口成功应答不带端口号、取消早于监听任务调度。
+- 失败路径覆盖同名文件阻挡、目标端口无效、监听被占用和远端拒绝注册。
+
+### 6. Tests Required (with assertion points)
+
+- `DirectoryTransferTests` 验证先有父目录再派发，跳过冲突后仍补齐缺失文件。Windows 核对拖动源路径、实际落点、每项入队次数、取消与切换会话。
+- `tunnel::tests` 检查原 SSH 保持在线时远端撤销次数及端口。已激活的空闲 L、D 在单停和关闭会话返回后直接重绑，不自拨唤醒。
+- `TunnelLifecycleTests` 验证无效端口不留运行记录。Windows 核对关闭 A、保留 B、重开同一配置及迟到结果。
+
+### 7. Wrong vs Correct
+
+| 错误做法 | 正确做法 |
+| --- | --- |
+| 选择跳过就忽略目录内所有文件 | 逐个检查最终目标是否存在 |
+| 看到面板行消失就判定端口已释放 | 本地直接重绑，远端核对实际撤销及端口复用 |
+| 只按隧道号清理 | 同时匹配会话编号和隧道号 |

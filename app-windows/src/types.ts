@@ -28,6 +28,8 @@ export type Tab = {
   view: "terminal" | "sftp";
   /// 是否已打开过 SFTP（打开后常驻，切视图不销毁）
   sftpOpened: boolean;
+  /// 打开时的目标会话，目标消失时禁止自动改投邻格。
+  sftpSessionId?: number;
   /// 跳板层数（仅书签连接，用于 TARGET 地址行）
   hopCount: number;
 };
@@ -93,6 +95,9 @@ export type ExportOutcome = {
   file: number[];
   undecryptable: number;
 };
+
+export type StagingVersion = { size: number; mtime: number; digest: string };
+export type StagingSnapshot = { path: string; size: number; digest: string };
 
 export type LocalEntry = {
   name: string;

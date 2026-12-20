@@ -43,6 +43,10 @@ actor TerminalSession: Identifiable {
     private var pendingEvents: [ScEvent] = []
 
     private(set) var closed = false
+    /// 主动关闭抑制已入 Relay 队列的迟到投递；自然结束仍允许冲积压。
+    private var explicitlyClosed = false
+    private var streamsFinished = false
+    private var started = false
 
     init(config: SessionConfigSwift) throws {
         let encoder = JSONEncoder()
@@ -61,14 +65,7 @@ actor TerminalSession: Identifiable {
         }
         handle = raw
 
-        // 注册回调：user 指针携带 Relay 盒（与句柄同生命周期）
-        let user = Unmanaged.passRetained(relay).toOpaque()
-        sc_set_event_cb(raw, { user, json, len in
-            TerminalSession.relayEvent(user, json, len)
-        }, user)
-        sc_set_data_cb(raw, { user, data, len in
-            TerminalSession.relayData(user, data, len)
-        }, user)
+        // 回调注册会同步补投：留到 start() 装好接收链之后，早到内容由核心缓冲。
     }
 
     /// 订阅终端输出流：先冲积压数据
@@ -79,6 +76,7 @@ actor TerminalSession: Identifiable {
                 continuation.yield(chunk)
             }
             self.pendingData = []
+            if self.streamsFinished { continuation.finish() }
         }
     }
 
@@ -90,6 +88,7 @@ actor TerminalSession: Identifiable {
                 continuation.yield(event)
             }
             self.pendingSftpEvents = []
+            if self.closed { continuation.finish() }
         }
     }
 
@@ -101,6 +100,7 @@ actor TerminalSession: Identifiable {
                 continuation.yield(event)
             }
             self.pendingXferEvents = []
+            if self.closed { continuation.finish() }
         }
     }
 
@@ -112,6 +112,7 @@ actor TerminalSession: Identifiable {
                 continuation.yield(event)
             }
             self.pendingTunnelEvents = []
+            if self.closed { continuation.finish() }
         }
     }
 
@@ -123,6 +124,7 @@ actor TerminalSession: Identifiable {
                 continuation.yield(event)
             }
             self.pendingTelemetryEvents = []
+            if self.closed { continuation.finish() }
         }
     }
 
@@ -134,11 +136,14 @@ actor TerminalSession: Identifiable {
                 continuation.yield(event)
             }
             self.pendingEvents = []
+            if self.streamsFinished { continuation.finish() }
         }
     }
 
     /// 启动消费：把 Relay 队列里的数据/事件泵进各 Stream
     func start() {
+        guard !started, !explicitlyClosed, let handle else { return }
+        started = true
         let relay = self.relay
         let session = self
         relay.queue.async {
@@ -156,10 +161,20 @@ actor TerminalSession: Identifiable {
                     await session.deliver(json)
                 }
             }
+            // 与安装闭包处于同一串行队列；同步补投只会排在接收端就绪之后。
+            // 保留既有 Relay 保留关系，生命周期回收由 M02 单独处理。
+            let user = Unmanaged.passRetained(relay).toOpaque()
+            sc_set_event_cb(handle, { user, json, len in
+                TerminalSession.relayEvent(user, json, len)
+            }, user)
+            sc_set_data_cb(handle, { user, data, len in
+                TerminalSession.relayData(user, data, len)
+            }, user)
         }
     }
 
     private func deliver(_ data: Data) {
+        guard !explicitlyClosed else { return }
         if let cont = dataContinuation {
             cont.yield(data)
         } else {
@@ -168,6 +183,7 @@ actor TerminalSession: Identifiable {
     }
 
     private func deliver(_ json: String) {
+        guard !explicitlyClosed else { return }
         guard let event = ScEvent.parse(json) else {
             NSLog("[Squall] 忽略无法解析的事件: %@", json)
             return
@@ -259,11 +275,24 @@ actor TerminalSession: Identifiable {
     }
 
     /// 关闭会话（幂等）；返回后回调静默
-    func close() {
+    func close() async {
         guard let h = handle else { return }
+        // 自然终态后的资源回收不等于主动取消：仍须排空已接收的数据任务链。
+        explicitlyClosed = !closed
         closed = true
         sc_session_close(h)
         handle = nil
+        if !explicitlyClosed {
+            let relay = self.relay
+            let tails: (Task<Void, Never>?, Task<Void, Never>?) = await withCheckedContinuation { continuation in
+                relay.queue.async {
+                    continuation.resume(returning: (relay.dataTail, relay.eventTail))
+                }
+            }
+            await tails.0?.value
+            await tails.1?.value
+        }
+        streamsFinished = true
         dataContinuation?.finish()
         eventContinuation?.finish()
         sftpContinuation?.finish()

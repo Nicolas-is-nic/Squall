@@ -336,9 +336,7 @@ struct TransferFloatView: View {
             Text(entry.kind)
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(entry.ok ? p.signal : p.alert)
-            Text((entry.kind == "↑" ? entry.localPath : entry.remotePath) as NSString != ""
-                 ? ((entry.kind == "↑" ? entry.localPath : entry.remotePath) as NSString).lastPathComponent
-                 : "")
+            Text(entry.displayName)
                 .font(.system(size: 11.5))
                 .foregroundStyle(p.snow)
                 .lineLimit(1)

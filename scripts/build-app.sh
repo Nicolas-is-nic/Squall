@@ -14,15 +14,14 @@ BIN="$ROOT/app/.build/release/Squall"
 
 # 签名身份运行时动态获取（固定串会把账号邮箱写进仓库）：取本机第一个 Apple Development 证书 hash；
 # ad-hoc 签名每次打包都变，会丢 Keychain/TCC 授权，故必须用固定证书
-IDENTITY="$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')"
+IDENTITY="$(security find-identity -v -p codesigning | awk '/Apple Development/ && !found {print toupper($2); found=1}')"
 [[ -n "$IDENTITY" ]] || { echo "错误: 未找到 Apple Development 签名身份（钥匙串里需已导入）"; exit 1; }
 
 echo "[2/3] 组装 .app bundle..."
-DIST="$ROOT/app/dist/Squall.app"
-rm -rf "$DIST"
+mkdir -p "$ROOT/app/dist" "$ROOT/agent_scripts/tmp"
+STAGE="$(mktemp -d "$ROOT/agent_scripts/tmp/app-stage.XXXXXX")"
+DIST="$STAGE/Squall.app"
 mkdir -p "$DIST/Contents/MacOS" "$DIST/Contents/Resources"
-
-cp "$BIN" "$DIST/Contents/MacOS/Squall"
 cp "$BIN" "$DIST/Contents/MacOS/Squall"
 
 # 应用图标（scripts/make-icon.sh 产出）
@@ -65,13 +64,28 @@ cat > "$DIST/Contents/Info.plist" <<'EOF'
 EOF
 
 # 固定身份签名：DR 稳定 → Keychain ACL / 系统授权不因重打包失效
-if security find-identity -v -p codesigning 2>/dev/null | grep -qF "$IDENTITY"; then
-    codesign --force --sign "$IDENTITY" --identifier com.yangming.squall "$DIST" \
-        && echo "已签名: $IDENTITY" \
-        || echo "警告: 签名失败（不影响运行，但钥匙串授权可能因身份变化重置）"
-else
-    echo "警告: 未找到签名证书，跳过签名（钥匙串授权可能在重打包后重置）"
+codesign --force --sign "$IDENTITY" --identifier com.yangming.squall "$DIST"
+codesign --verify --strict --deep "$DIST"
+codesign --display --extract-certificates="$STAGE/cert" "$DIST"
+ACTUAL="$(shasum -a 1 "$STAGE/cert0" | awk '{print toupper($1)}')"
+[[ "$ACTUAL" == "$IDENTITY" ]] || { echo "错误：签名证书与选定身份不一致" >&2; exit 1; }
+FINAL="$ROOT/app/dist/Squall.app"
+if [[ -e "$FINAL" ]]; then
+    mv "$FINAL" "$STAGE/previous.app"
 fi
+if ! mv "$DIST" "$FINAL"; then
+    if [[ -e "$STAGE/previous.app" ]]; then
+        mv "$STAGE/previous.app" "$FINAL"
+    fi
+    exit 1
+fi
+if command -v trash >/dev/null; then
+    trash "$STAGE" || echo "暂存目录保留在 $STAGE" >&2
+else
+    echo "暂存目录保留在 $STAGE"
+fi
+DIST="$FINAL"
+echo "签名和身份核验通过"
 
 # 安装到 /Applications（存在即覆盖）：启动台/Spotlight 可见，可拖程序坞固定，免去命令行启动
 if [[ -w /Applications ]]; then

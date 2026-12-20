@@ -904,6 +904,9 @@ impl Store {
                 if !secret.is_empty() {
                     secrets.push((bm.id.clone(), secret));
                 }
+                if !id.is_empty() {
+                    id_remap.insert(id, bm.id.clone());
+                }
                 to_update.push(bm);
             } else {
                 let mut bm = Bookmark {
@@ -939,13 +942,11 @@ impl Store {
                     secret: None,
                     has_password: false,
                 };
-                // id 撞本机已有或本批已用：重生成并记录 old→new
-                if used_ids.contains(&bm.id) {
-                    let fresh = new_id();
-                    if !id.is_empty() {
-                        id_remap.insert(id.clone(), fresh.clone());
-                    }
-                    bm.id = fresh;
+                while used_ids.contains(&bm.id) {
+                    bm.id = new_id();
+                }
+                if !id.is_empty() {
+                    id_remap.insert(id, bm.id.clone());
                 }
                 used_ids.insert(bm.id.clone());
                 if !secret.is_empty() {
@@ -955,7 +956,7 @@ impl Store {
             }
         }
 
-        // hops 引用重映射（id 撞车重生成的 old→new）+ 悬空过滤
+        // 新增与合并都已确定本机编号，此时按源引用顺序恢复跳板链。
         let mut dropped_hops = 0usize;
         let valid: HashSet<String> = existing_ids
             .iter()
@@ -1305,6 +1306,45 @@ mod tests {
         cleanup(&store);
     }
 
+    #[test]
+    fn 导入混合编号前向引用与合并跳板() {
+        let store = temp_store("import-hops");
+        let local = sample_bookmark("jump");
+        let id = local.id.clone();
+        store.save_bookmark(local, None).unwrap();
+        store.save_bookmark(sample_bookmark("updated"), None).unwrap();
+        let uuid = "6BF8B778-F3FC-4149-B876-39C8E65941D3";
+        let hops = serde_json::json!(["source-jump", uuid, id]).to_string();
+        let input = serde_json::json!({"bookmarks": [
+            {"id":"target", "host":"target", "username":"root", "hops":hops},
+            {"id":"old", "host":"updated", "username":"root", "hops":hops},
+            {"id":"source-jump", "host":"jump", "username":"root"},
+            {"id":uuid, "host":"second", "username":"root"},
+            {"id":id, "host":"third", "username":"root"},
+            {"id":"empty", "host":"", "username":"root"}
+        ]});
+        let outcome = store.import_bookmarks(&input.to_string()).unwrap();
+        assert_eq!((outcome.added, outcome.updated, outcome.dropped_hops), (4, 2, 0));
+        let items = store.list_bookmarks();
+        assert!(items.iter().any(|b| b.host.is_empty()));
+        let third = &items.iter().find(|b| b.host == "third").unwrap().id;
+        assert_ne!(third, &id);
+        for host in ["target", "updated"] {
+            let b = items.iter().find(|b| b.host == host).unwrap();
+            assert_eq!(b.hops, [id.as_str(), uuid, third.as_str()]);
+            let cfg: Value = serde_json::from_str(&store.connection_cfg_json(&b.id).unwrap()).unwrap();
+            let chain = cfg["ssh"]["hops"].as_array().unwrap();
+            let hosts: Vec<_> = chain.iter().map(|hop| hop["host"].as_str().unwrap()).collect();
+            assert_eq!(hosts, ["jump", "second", "third"]);
+        }
+        let (json, _) = store.export_bookmarks().unwrap();
+        let copy = temp_store("import-hops-copy");
+        assert_eq!(copy.import_bookmarks(&json).unwrap().dropped_hops, 0);
+        let target = copy.list_bookmarks().into_iter().find(|b| b.host == "target").unwrap();
+        assert_eq!(target.hops, [id.as_str(), uuid, third.as_str()]);
+        cleanup(&copy);
+        cleanup(&store);
+    }
     /// 快速命令：增删改与文件夹删除回根级（不级联删命令）
     #[test]
     fn 快速命令增删与删除文件夹回根级() {

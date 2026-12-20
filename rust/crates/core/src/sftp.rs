@@ -49,6 +49,7 @@ pub(crate) struct SftpState {
     pub client: Arc<SftpSession>,
     tasks: Mutex<HashMap<u64, Arc<TaskFlag>>>,
     next_id: AtomicU64,
+    partials: PartialDownloads,
 }
 
 impl SftpState {
@@ -57,6 +58,7 @@ impl SftpState {
             client: Arc::new(client),
             tasks: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            partials: Mutex::default(),
         }
     }
 
@@ -355,7 +357,7 @@ pub fn task_new(session: &Arc<Session>, task: &serde_json::Value) -> Result<u64,
     let state_for_finish = Arc::clone(&state);
     let session = Arc::clone(session);
     crate::ssh::runtime().spawn(async move {
-        let result = run_task(&session, &client, &flag, &task).await;
+        let result = run_task(&session, &client, &flag, &task, &state_for_finish.partials).await;
         state_for_finish.finish(task_id);
         match result {
             Ok(Some(data)) => {
@@ -388,12 +390,13 @@ async fn run_task(
     client: &SftpSession,
     flag: &TaskFlag,
     task: &serde_json::Value,
+    partials: &PartialDownloads,
 ) -> Result<Option<serde_json::Value>, ScError> {
     let kind = task.get("kind").and_then(|v| v.as_str()).unwrap_or("");
     match kind {
         "list" => run_list(session, client, flag, task).await,
         "upload" => run_upload(session, client, flag, task).await,
-        "download" => run_download(session, client, flag, task).await,
+        "download" => run_download(session, client, flag, task, partials).await,
         other => Err(ScError::new(codes::INVALID_ARG, format!("未知任务类型: {other}"))),
     }
 }
@@ -448,8 +451,8 @@ async fn run_upload(
         .await
         .map_err(|e| ScError::new(codes::LOCAL_IO, format!("读取本地文件属性失败: {e}")))?
         .len();
-    if offset >= total_local {
-        return Ok(None); // 已全部传完（空传）
+    if should_stop(session, flag) {
+        return Err(cancelled_err());
     }
     if offset > 0 {
         // 对账远端实际大小：进度事件 100ms 节流 + 取消生效有窗口，内存 offset
@@ -522,17 +525,109 @@ async fn run_upload(
     Ok(None)
 }
 
-/// 下载：远程 -> 本地；写入临时名 `<local>.part`，完成后原子改名（残片留盘供续传）。
-/// offset>0 时远端 seek 后继续、本地残片追加写（续传）
+/// 只有同一 SFTP 会话中已停止写入的任务能交还续传凭据。会话结束后磁盘残片原样保留。
+type PartialDownloads = Mutex<HashMap<(String, String), PartialDownload>>;
+
+struct PartialDownload {
+    path: String,
+    version: (u64, u32),
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+impl PartialDownload {
+    /// 重新打开并校验残片元数据。文件已变化返回 `Ok(None)`，其他读写失败返回 `Err`。
+    async fn reopen(&self) -> Result<Option<tokio::fs::File>, ScError> {
+        let info = match tokio::fs::symlink_metadata(&self.path).await {
+            Ok(info) => info,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(ScError::new(codes::LOCAL_IO, format!("读取残片属性失败: {e}"))),
+        };
+        if !info.is_file() || self.len > self.version.0 {
+            return Ok(None);
+        }
+        let file = match tokio::fs::OpenOptions::new().read(true).append(true).open(&self.path).await {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(ScError::new(codes::LOCAL_IO, format!("打开残片失败: {e}"))),
+        };
+        let info = file
+            .metadata()
+            .await
+            .map_err(|e| ScError::new(codes::LOCAL_IO, format!("读取残片属性失败: {e}")))?;
+        let modified = info
+            .modified()
+            .map_err(|e| ScError::new(codes::LOCAL_IO, format!("读取残片修改时间失败: {e}")))?;
+        Ok((info.len() == self.len && modified == self.modified).then_some(file))
+    }
+}
+
+/// SFTP v3 修改时间只精确到秒。逐块核对全部前缀，只有确认不匹配才另起残片。
+async fn verified_partial(
+    old: &PartialDownload,
+    remote: &mut (impl tokio::io::AsyncRead + Unpin),
+    session: &Session,
+    flag: &TaskFlag,
+) -> Result<Option<tokio::fs::File>, ScError> {
+    let Some(mut local) = old.reopen().await? else { return Ok(None); };
+    let mut remaining = old.len;
+    let mut left = vec![0; remaining.min(256 * 1024) as usize];
+    let mut right = vec![0; left.len()];
+    while remaining > 0 {
+        if should_stop(session, flag) {
+            return Err(cancelled_err());
+        }
+        let n = remaining.min(left.len() as u64) as usize;
+        local
+            .read_exact(&mut left[..n])
+            .await
+            .map_err(|e| ScError::new(codes::LOCAL_IO, format!("核对本地残片前缀失败: {e}")))?;
+        remote
+            .read_exact(&mut right[..n])
+            .await
+            .map_err(|e| ScError::new(codes::SFTP_OP_FAILED, format!("核对远端文件前缀失败: {e}")))?;
+        if left[..n] != right[..n] {
+            return Ok(None);
+        }
+        remaining -= n as u64;
+    }
+    Ok(Some(local))
+}
+
+/// 登记已停写残片（中断交还或本次停止）；若同键已有更新记录则保留更新记录，不并发覆盖。
+fn register_partial(partials: &PartialDownloads, key: (String, String), old: PartialDownload) {
+    partials.lock().unwrap().entry(key).or_insert(old);
+}
+
+/// 旧版残片、其他会话的残片和正在写入的文件均不能直接打开截断。
+async fn create_part(local: &str) -> Result<(String, tokio::fs::File), ScError> {
+    if let Some(parent) = std::path::Path::new(local).parent() {
+        tokio::fs::create_dir_all(parent).await
+            .map_err(|e| ScError::new(codes::LOCAL_IO, format!("创建下载目录失败: {e}")))?;
+    }
+    let mut path = format!("{local}.part");
+    for n in 1u64.. {
+        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                path = format!("{local}.{n}.part");
+            }
+            Err(e) => return Err(ScError::new(codes::LOCAL_IO, format!("创建下载残片失败: {e}"))),
+        }
+    }
+    Err(ScError::new(codes::LOCAL_IO, "没有可用的下载临时名"))
+}
+
 async fn run_download(
     session: &Session,
     client: &SftpSession,
     flag: &TaskFlag,
     task: &serde_json::Value,
+    partials: &PartialDownloads,
 ) -> Result<Option<serde_json::Value>, ScError> {
     let remote = str_field(task, "remote")?;
     let local = str_field(task, "local")?;
-    let mut offset = task.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
+    let key = (local.clone(), remote.clone());
 
     let mut remote_file = client
         .open_with_flags(&remote, OpenFlags::READ)
@@ -540,89 +635,38 @@ async fn run_download(
         .map_err(sftp_err)?;
     let attrs = remote_file.metadata().await.map_err(sftp_err)?;
     let total_remote = attrs.size.unwrap_or(0);
-    let part = part_path(&local);
-    // 残片失效判定：远端比残片小（被替换/截断过），续传必产出新旧混杂的错版文件，改为重传
-    if offset > total_remote {
-        offset = 0;
-    }
-    // 已写完待收尾：残片已在但上次没改名就中断，直接改名并报完成
-    if total_remote > 0 && offset == total_remote {
-        if tokio::fs::try_exists(&part).await.unwrap_or(false) {
-            finalize_part(&part, &local).await?;
-            emit_done_progress(session, task, total_remote);
-            return Ok(None);
+    let version = attrs.size.zip(attrs.mtime);
+    let saved = partials.lock().unwrap().remove(&key);
+    let resume = match saved {
+        Some(old) if Some(old.version) == version => {
+            match verified_partial(&old, &mut remote_file, session, flag).await {
+                Ok(Some(file)) => Some((old.path, file, old.len)),
+                Ok(None) => None,
+                Err(error) => {
+                    register_partial(partials, key, old);
+                    return Err(if should_stop(session, flag) { cancelled_err() } else { error });
+                }
+            }
         }
-        return Err(ScError::new(codes::LOCAL_IO, "续传残片缺失，无法收尾".to_string()));
-    }
-    // 残片前置检查：offset>0 却无残片，续传会写出缺头的损坏文件
-    if offset > 0 && !tokio::fs::try_exists(&part).await.unwrap_or(false) {
-        return Err(ScError::new(codes::LOCAL_IO, "续传残片缺失，无法续传".to_string()));
-    }
-    // Windows 的 append 句柄只带 FILE_APPEND_DATA，set_len 会 Access denied。
-    // 先用独立写句柄把残片截到 offset，再按 append 打开续写。
-    if offset > 0 {
-        let len = tokio::fs::metadata(&part)
-            .await
-            .map_err(|e| ScError::new(codes::LOCAL_IO, format!("读取本地残片属性失败: {e}")))?
-            .len();
-        if len < offset {
-            return Err(ScError::new(
-                codes::LOCAL_IO,
-                format!("本地残片长度 {len} 小于续传偏移 {offset}，请改用覆盖重传"),
-            ));
+        _ => None,
+    };
+    let (part, mut local_file, offset) = match resume {
+        Some(resume) => resume,
+        None => {
+            if should_stop(session, flag) { return Err(cancelled_err()); }
+            remote_file.seek(std::io::SeekFrom::Start(0)).await
+                .map_err(|e| ScError::new(codes::SFTP_OP_FAILED, format!("远程文件定位失败: {e}")))?;
+            let (path, file) = create_part(&local).await?;
+            (path, file, 0)
         }
-        if len > offset {
-            let truncate = tokio::fs::OpenOptions::new()
-                .write(true)
-                .open(&part)
-                .await
-                .map_err(|e| ScError::new(codes::LOCAL_IO, format!("打开本地残片失败: {e}")))?;
-            truncate
-                .set_len(offset)
-                .await
-                .map_err(|e| ScError::new(codes::LOCAL_IO, format!("本地残片截齐失败: {e}")))?;
-        }
-    }
-    if offset > 0 {
-        remote_file
-            .seek(std::io::SeekFrom::Start(offset))
-            .await
-            .map_err(|e| ScError::new(codes::SFTP_OP_FAILED, format!("远程文件定位失败: {e}")))?;
-    }
-    // 父目录缺失时创建（下载到新建目录的场景由 Swift 侧保证，这里兜底）
-    if let Some(parent) = std::path::Path::new(&local).parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
-    }
-    let mut local_file = tokio::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(offset == 0)
-        .append(offset > 0)
-        .open(&part)
-        .await
-        .map_err(|e| ScError::new(codes::LOCAL_IO, format!("打开本地文件失败: {e}")))?;
-    // append 句柄打开后再核对一次长度：前一步截齐后应严格等于 offset；
-    // 这里不再 set_len（Windows append 句柄无 FILE_WRITE_DATA）
-    if offset > 0 {
-        let len = local_file
-            .metadata()
-            .await
-            .map_err(|e| ScError::new(codes::LOCAL_IO, format!("读取本地文件属性失败: {e}")))?
-            .len();
-        if len != offset {
-            return Err(ScError::new(
-                codes::LOCAL_IO,
-                format!("本地残片长度 {len} 与续传偏移 {offset} 不一致，请改用覆盖重传"),
-            ));
-        }
-    }
+    };
 
     let mut transferred: u64 = 0;
     let mut throttle = Throttle::new();
     let mut buffer = vec![0u8; 256 * 1024];
     loop {
         if should_stop(session, flag) {
-            return Err(cancelled_err());
+            break;
         }
         let n = remote_file
             .read(&mut buffer)
@@ -640,15 +684,28 @@ async fn run_download(
     }
     local_file.flush().await
         .map_err(|e| ScError::new(codes::LOCAL_IO, format!("本地文件刷盘失败: {e}")))?;
+    let len = offset + transferred;
+    let stopped = should_stop(session, flag);
+    let stamp = local_file.metadata().await.ok();
     drop(local_file);
-    finalize_part(&part, &local).await?;
+    let result = if stopped {
+        Err(cancelled_err())
+    } else if attrs.size.is_some_and(|size| len != size) {
+        return Err(ScError::new(codes::SFTP_OP_FAILED, "下载期间远端文件长度发生变化"));
+    } else {
+        finalize_part(&part, &local).await
+    };
+    if let Err(error) = result {
+        if let (Some(version), Some(info)) = (version, stamp)
+            && info.len() == len && len > 0
+            && let Ok(modified) = info.modified()
+        {
+            register_partial(partials, key, PartialDownload { path: part, version, len, modified });
+        }
+        return Err(error);
+    }
     emit_done_progress(session, task, total_remote);
     Ok(None)
-}
-
-/// 下载临时名：写入目标为 `<local>.part`，与最终名一一对应
-fn part_path(local: &str) -> String {
-    format!("{local}.part")
 }
 
 /// 残片收尾：改名到最终名（Unix rename 对普通文件原子替换）；失败保留残片并报错
@@ -707,6 +764,64 @@ mod tests {
         files: StdHashMap<String, std::fs::File>,
         dirs: StdHashMap<String, Vec<(String, PathBuf)>>,
         next: u32,
+        omit_time: bool,
+        probe: Option<ReadProbe>,
+    }
+
+    /// 服务端读取探针：按偏移注入任务取消、读取失败或阻塞点，并记录实际读取位置
+    #[derive(Clone, Default)]
+    struct ReadProbe {
+        state: Arc<Mutex<ReadProbeState>>,
+    }
+
+    #[derive(Default)]
+    struct ReadProbeState {
+        cancel_at: Option<(Arc<TaskFlag>, u64)>,
+        fail_at: Option<u64>,
+        hold_at: Option<u64>,
+        held: Option<tokio::sync::oneshot::Sender<()>>,
+        release: Option<tokio::sync::oneshot::Receiver<()>>,
+        seen: Vec<(u64, usize)>,
+    }
+
+    enum ReadStep {
+        Continue,
+        Fail,
+        Hold(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>),
+    }
+
+    impl ReadProbe {
+        fn arm_cancel(&self, flag: &Arc<TaskFlag>, offset: u64) {
+            self.state.lock().unwrap().cancel_at = Some((Arc::clone(flag), offset));
+        }
+
+        fn arm_fail(&self, offset: u64) {
+            self.state.lock().unwrap().fail_at = Some(offset);
+        }
+
+        fn arm_hold(
+            &self,
+            offset: u64,
+        ) -> (
+            tokio::sync::oneshot::Receiver<()>,
+            tokio::sync::oneshot::Sender<()>,
+        ) {
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            let mut state = self.state.lock().unwrap();
+            state.hold_at = Some(offset);
+            state.held = Some(started_tx);
+            state.release = Some(release_rx);
+            (started_rx, release_tx)
+        }
+
+        fn seen(&self) -> Vec<(u64, usize)> {
+            self.state.lock().unwrap().seen.clone()
+        }
+
+        fn clear_seen(&self) {
+            self.state.lock().unwrap().seen.clear();
+        }
     }
 
     fn io_err(e: std::io::Error) -> StatusReply {
@@ -818,6 +933,43 @@ mod tests {
         }
 
         async fn read(&mut self, _id: u32, handle: String, offset: u64, len: u32) -> Result<Data, Self::Error> {
+            if let Some(probe) = &self.probe {
+                let step = {
+                    let mut state = probe.state.lock().unwrap();
+                    state.seen.push((offset, len as usize));
+                    if state.cancel_at.as_ref().is_some_and(|(_, at)| *at == offset)
+                        && let Some((flag, _)) = state.cancel_at.take()
+                    {
+                        flag.cancel();
+                    }
+                    if state.fail_at == Some(offset) {
+                        state.fail_at = None;
+                        ReadStep::Fail
+                    } else {
+                        let hold = if state.hold_at == Some(offset) {
+                            state.hold_at = None;
+                            match (state.held.take(), state.release.take()) {
+                                (Some(started), Some(release)) => Some((started, release)),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        match hold {
+                            Some((started, release)) => ReadStep::Hold(started, release),
+                            None => ReadStep::Continue,
+                        }
+                    }
+                };
+                match step {
+                    ReadStep::Continue => {}
+                    ReadStep::Fail => return Err(StatusCode::Failure.with_message("注入读取失败")),
+                    ReadStep::Hold(started, release) => {
+                        let _ = started.send(());
+                        let _ = release.await;
+                    }
+                }
+            }
             let file = self
                 .files
                 .get_mut(&handle)
@@ -870,7 +1022,9 @@ mod tests {
                 .get(&handle)
                 .ok_or_else(|| StatusCode::Failure.with_message("bad handle"))?;
             let meta = file.metadata().map_err(io_err)?;
-            Ok(Attrs { id: _id, attrs: FileAttributes::from(&meta) })
+            let mut attrs = FileAttributes::from(&meta);
+            if self.omit_time { attrs.atime = None; attrs.mtime = None; }
+            Ok(Attrs { id: _id, attrs })
         }
 
         async fn fsetstat(&mut self, _id: u32, handle: String, attrs: FileAttributes) -> Result<Status, Self::Error> {
@@ -957,6 +1111,18 @@ mod tests {
 
     /// 起一对进程内 client/server，返回客户端会话与服务器根目录
     async fn make_pair() -> (SftpSession, PathBuf) {
+        make_pair_with_attrs(false).await
+    }
+
+    async fn make_pair_with_attrs(omit_time: bool) -> (SftpSession, PathBuf) {
+        make_pair_impl(omit_time, None).await
+    }
+
+    async fn make_pair_with_probe(omit_time: bool, probe: ReadProbe) -> (SftpSession, PathBuf) {
+        make_pair_impl(omit_time, Some(probe)).await
+    }
+
+    async fn make_pair_impl(omit_time: bool, probe: Option<ReadProbe>) -> (SftpSession, PathBuf) {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
         let root = std::env::temp_dir().join(format!("squall-sftp-test-{}-{}", std::process::id(), n));
@@ -970,6 +1136,8 @@ mod tests {
                 files: StdHashMap::new(),
                 dirs: StdHashMap::new(),
                 next: 0,
+                omit_time,
+                probe,
             })
             .await;
         });
@@ -1121,128 +1289,443 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn 空文件上传必须新建或截断并返回写入错误() {
+        let (client, root) = make_pair().await;
+        let session = leak_shell_session();
+        let local = root.join("draft");
+        std::fs::write(&local, []).unwrap();
+        let task = serde_json::json!({"local": local, "remote": "/target", "offset": 0});
+        let target = root.join("target");
+        for existing in [false, true] {
+            if existing {
+                std::fs::write(&target, b"before").unwrap();
+            }
+            run_upload(session, &client, &TaskFlag::new(), &task).await.unwrap();
+            assert_eq!(std::fs::metadata(&target).unwrap().len(), 0);
+        }
+        let invalid = serde_json::json!({"local": local, "remote": "/missing/target"});
+        let err = run_upload(session, &client, &TaskFlag::new(), &invalid).await.unwrap_err();
+        assert_eq!(err.code, codes::SFTP_OP_FAILED);
+        assert!(local.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn 下载临时名收尾与续传() {
         let (client, root) = make_pair().await;
-        let remote_path = root.join("remote.bin");
         let payload: Vec<u8> = (0..300_000u32).map(|i| (i % 241) as u8).collect();
-        std::fs::write(&remote_path, &payload).unwrap();
+        std::fs::write(root.join("remote.bin"), &payload).unwrap();
         let local = root.join("down.bin");
         let part = root.join("down.bin.part");
-        let session = leak_shell_session();
-
-        // 断点续传：残片挂 .part，从 offset 继续补齐，收尾改名不残留
-        std::fs::write(&part, &payload[..120_000]).unwrap();
-        let task = serde_json::json!({
-            "kind":"download","remote":"/remote.bin",
-            "local":local.to_str().unwrap(),"offset":120_000,"__task_id":3
-        });
-        run_download(session, &client, &TaskFlag::new(), &task).await.unwrap();
-        let got = std::fs::read(&local).unwrap();
-        assert_eq!(got, payload, "续传后本地内容应与远端完全一致");
-        assert!(!part.exists(), "收尾后不应残留 .part");
-
-        // 全新下载：只写 .part，成功后改名
-        let local2 = root.join("fresh.bin");
-        let task = serde_json::json!({
-            "kind":"download","remote":"/remote.bin",
-            "local":local2.to_str().unwrap(),"__task_id":4
-        });
-        run_download(session, &client, &TaskFlag::new(), &task).await.unwrap();
-        assert_eq!(std::fs::read(&local2).unwrap(), payload);
-        assert!(!root.join("fresh.bin.part").exists(), "收尾后不应残留 .part");
-
-        // 已写完待收尾：offset==total 且残片在，仅改名不再读写
-        let local3 = root.join("tail.bin");
-        std::fs::write(root.join("tail.bin.part"), &payload).unwrap();
-        let task = serde_json::json!({
-            "kind":"download","remote":"/remote.bin",
-            "local":local3.to_str().unwrap(),"offset":300_000,"__task_id":5
-        });
-        run_download(session, &client, &TaskFlag::new(), &task).await.unwrap();
-        assert_eq!(std::fs::read(&local3).unwrap(), payload);
-        assert!(!root.join("tail.bin.part").exists());
-
-        // 取消：残片留盘，不产出最终名
-        let local4 = root.join("cancel.bin");
+        let session = Session::new_shell_state(80, 24);
+        let partials = PartialDownloads::default();
         let flag = TaskFlag::new();
-        flag.cancel();
-        let task = serde_json::json!({
-            "kind":"download","remote":"/remote.bin",
-            "local":local4.to_str().unwrap(),"__task_id":6
-        });
-        let err = run_download(session, &client, &flag, &task).await.unwrap_err();
+        extern "C" fn pause(user: *mut std::ffi::c_void, _: *const std::ffi::c_char, _: usize) {
+            // 安全：仅本测试同步发送进度，关闭会话之前标记始终有效。
+            unsafe { &*user.cast::<TaskFlag>() }.cancel();
+        }
+        session.set_event_cb(pause, std::ptr::from_ref(&flag).cast_mut().cast());
+        let task = serde_json::json!({"remote":"/remote.bin", "local":local, "offset":0});
+        let err = run_download(&session, &client, &flag, &task, &partials).await.unwrap_err();
         assert_eq!(err.code, codes::SFTP_CANCELLED);
-        assert!(!local4.exists(), "取消后不应有最终名文件");
-        let _ = std::fs::remove_dir_all(&root);
+        assert!(!local.exists());
+        let len = std::fs::metadata(&part).unwrap().len();
+        assert!(len > 0 && len < payload.len() as u64);
+        assert_eq!(partials.lock().unwrap().len(), 1);
+        run_download(&session, &client, &TaskFlag::new(), &task, &partials).await.unwrap();
+        assert!(partials.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(&local).unwrap(), payload);
+        assert!(!part.exists(), "应复用原残片并完成改名");
+        session.close();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn 下载改名重试核对会话路径版本与残片内容() {
+        let (client, root) = make_pair().await;
+        let session = Session::new_shell_state(80, 24);
+        for scenario in ["valid", "session", "path", "local", "remote"] {
+            let target = root.join(scenario);
+            std::fs::create_dir(&target).unwrap();
+            let source = root.join("source");
+            std::fs::write(&source, b"first").unwrap();
+            let stamp = std::fs::metadata(&source).unwrap().modified().unwrap();
+            let mut task = serde_json::json!({"remote":"/source", "local":target});
+            let mut partials = PartialDownloads::default();
+            let err = run_download(&session, &client, &TaskFlag::new(), &task, &partials).await.unwrap_err();
+            assert_eq!(err.code, codes::LOCAL_IO);
+            let part = target.with_extension("part");
+            std::fs::remove_dir(&target).unwrap();
+            match scenario {
+                "session" => partials = PartialDownloads::default(),
+                "path" => {
+                    std::fs::copy(&source, root.join("second")).unwrap();
+                    task["remote"] = serde_json::json!("/second");
+                }
+                "local" => std::fs::write(&part, b"modified").unwrap(),
+                "remote" => {
+                    std::fs::write(&source, b"other").unwrap();
+                    std::fs::File::open(&source).unwrap().set_modified(stamp).unwrap();
+                }
+                _ => {}
+            }
+            run_download(&session, &client, &TaskFlag::new(), &task, &partials).await.unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), std::fs::read(&source).unwrap());
+            if scenario == "valid" {
+                assert!(!part.exists());
+            } else {
+                let expected: &[u8] = if scenario == "local" { b"modified" } else { b"first" };
+                assert_eq!(std::fs::read(&part).unwrap(), expected, "{scenario}");
+            }
+        }
+        session.close();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn 下载同秒同长度中段替换或缺少时间均保留旧残片() {
+        for omit_time in [false, true] {
+            let (client, root) = make_pair_with_attrs(omit_time).await;
+            let session = Session::new_shell_state(80, 24);
+            let partials = PartialDownloads::default();
+            let source = root.join("source");
+            let target = root.join("target");
+            let payload = vec![1u8; 600_000];
+            std::fs::write(&source, &payload).unwrap();
+            let stamp = std::fs::metadata(&source).unwrap().modified().unwrap();
+            std::fs::create_dir(&target).unwrap();
+            let task = serde_json::json!({"remote": "/source", "local": target});
+            let err = run_download(&session, &client, &TaskFlag::new(), &task, &partials).await.unwrap_err();
+            assert_eq!(err.code, codes::LOCAL_IO);
+            assert_eq!(partials.lock().unwrap().is_empty(), omit_time);
+            std::fs::remove_dir(&target).unwrap();
+            if !omit_time {
+                let mut file = std::fs::OpenOptions::new().write(true).open(&source).unwrap();
+                file.seek(SeekFrom::Start(300_000)).unwrap();
+                file.write_all(&[2]).unwrap();
+                file.set_modified(stamp).unwrap();
+            }
+            run_download(&session, &client, &TaskFlag::new(), &task, &partials).await.unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), std::fs::read(&source).unwrap());
+            assert_eq!(std::fs::read(target.with_extension("part")).unwrap(), payload);
+            session.close();
+            let _ = std::fs::remove_dir_all(root);
+        }
     }
 
     #[tokio::test]
     async fn 下载残片失效与边界() {
         let (client, root) = make_pair().await;
+        let session = leak_shell_session();
+        let partials = PartialDownloads::default();
         let payload: Vec<u8> = (0..100_000u32).map(|i| (i % 199) as u8).collect();
         std::fs::write(root.join("remote.bin"), &payload).unwrap();
-        let session = leak_shell_session();
+        // 偏移、尺寸和同名文件都不能证明来源。保留短、等长和过长的旧残片。
+        for len in [0, 10_000, 100_000, 120_000] {
+            let local = root.join(format!("other-{len}"));
+            let part = local.with_extension("part");
+            let stale = vec![19; len];
+            if len != 0 {
+                std::fs::write(&part, &stale).unwrap();
+            }
+            let task = serde_json::json!({"remote":"/remote.bin", "local":local, "offset":len});
+            run_download(session, &client, &TaskFlag::new(), &task, &partials).await.unwrap();
+            assert_eq!(std::fs::read(local).unwrap(), payload);
+            if len != 0 {
+                assert_eq!(std::fs::read(part).unwrap(), stale);
+            } else {
+                assert!(!part.exists());
+            }
+        }
+        std::fs::write(root.join("empty.bin"), []).unwrap();
+        let empty = root.join("empty-local.bin");
+        let task = serde_json::json!({"remote":"/empty.bin", "local":empty});
+        run_download(session, &client, &TaskFlag::new(), &task, &partials).await.unwrap();
+        assert_eq!(std::fs::metadata(empty).unwrap().len(), 0);
 
-        // 远端变小：offset 越界判残片失效，整份重传，产物与远端一致（无新旧混杂）
-        let local = root.join("shrink.bin");
-        std::fs::write(root.join("shrink.bin.part"), b"stale-stale-stale").unwrap();
-        let task = serde_json::json!({
-            "kind":"download","remote":"/remote.bin",
-            "local":local.to_str().unwrap(),"offset":999_999,"__task_id":1
-        });
-        run_download(session, &client, &TaskFlag::new(), &task).await.unwrap();
-        assert_eq!(std::fs::read(&local).unwrap(), payload, "残片失效应整份重传");
-
-        // 远端空文件：产出本地空文件（1.0.0 缺陷回归项）
-        std::fs::write(root.join("empty.bin"), b"").unwrap();
-        let local2 = root.join("empty-local.bin");
-        let task = serde_json::json!({
-            "kind":"download","remote":"/empty.bin",
-            "local":local2.to_str().unwrap(),"__task_id":2
-        });
-        run_download(session, &client, &TaskFlag::new(), &task).await.unwrap();
-        assert!(local2.exists(), "空文件也应产出");
-        assert_eq!(std::fs::metadata(&local2).unwrap().len(), 0);
-
-        // offset>0 无残片：报 LOCAL_IO（防缺头损坏文件）
-        let local3 = root.join("missing.bin");
-        let task = serde_json::json!({
-            "kind":"download","remote":"/remote.bin",
-            "local":local3.to_str().unwrap(),"offset":50_000,"__task_id":3
-        });
-        let err = run_download(session, &client, &TaskFlag::new(), &task).await.unwrap_err();
+        let blocked = root.join("blocked.bin");
+        std::fs::create_dir(&blocked).unwrap();
+        let task = serde_json::json!({"remote":"/remote.bin", "local":blocked});
+        let err = run_download(session, &client, &TaskFlag::new(), &task, &partials).await.unwrap_err();
         assert_eq!(err.code, codes::LOCAL_IO);
+        assert_eq!(partials.lock().unwrap().len(), 1);
+        std::fs::remove_dir(&blocked).unwrap();
+        // 同会话同路径，版本变化后也不得把上次收尾失败的完整旧文件改名。
+        std::fs::write(root.join("remote.bin"), b"updated").unwrap();
+        run_download(session, &client, &TaskFlag::new(), &task, &partials).await.unwrap();
+        assert_eq!(std::fs::read(&blocked).unwrap(), b"updated");
+        assert_eq!(std::fs::read(root.join("blocked.bin.part")).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
-        // 残片长于 offset：截齐后续传，内容正确
-        let local4 = root.join("longpart.bin");
-        std::fs::write(root.join("longpart.bin.part"), &payload[..60_000]).unwrap();
-        let task = serde_json::json!({
-            "kind":"download","remote":"/remote.bin",
-            "local":local4.to_str().unwrap(),"offset":50_000,"__task_id":4
-        });
-        run_download(session, &client, &TaskFlag::new(), &task).await.unwrap();
-        assert_eq!(std::fs::read(&local4).unwrap(), payload);
+    struct PauseAfter {
+        flag: Arc<TaskFlag>,
+        remaining: AtomicU64,
+    }
 
-        // 残片短于 offset：报 LOCAL_IO
-        let local5 = root.join("shortpart.bin");
-        std::fs::write(root.join("shortpart.bin.part"), &payload[..10_000]).unwrap();
-        let task = serde_json::json!({
-            "kind":"download","remote":"/remote.bin",
-            "local":local5.to_str().unwrap(),"offset":50_000,"__task_id":5
-        });
-        let err = run_download(session, &client, &TaskFlag::new(), &task).await.unwrap_err();
-        assert_eq!(err.code, codes::LOCAL_IO);
+    extern "C" fn pause_after_event(user: *mut std::ffi::c_void, _: *const std::ffi::c_char, _: usize) {
+        // 安全：回调期间宿主结构体在测试栈上保持存活。
+        let pause = unsafe { &*user.cast::<PauseAfter>() };
+        let left = pause.remaining.load(Ordering::SeqCst);
+        if left > 0 {
+            pause.remaining.store(left - 1, Ordering::SeqCst);
+            if left == 1 {
+                pause.flag.cancel();
+            }
+        }
+    }
 
-        // 收尾改名失败：最终名被目录占用，报错且残片保留
-        let local6 = root.join("blocked.bin");
-        std::fs::create_dir(&local6).unwrap();
-        let task = serde_json::json!({
-            "kind":"download","remote":"/remote.bin",
-            "local":local6.to_str().unwrap(),"__task_id":6
+    extern "C" fn ignore_event(_: *mut std::ffi::c_void, _: *const std::ffi::c_char, _: usize) {}
+
+    fn part_files(root: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with("down.bin.") && name.ends_with(".part"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn root_names(root: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn 下载多块前缀核对中再次暂停保留登记并重新核对() {
+        let probe = ReadProbe::default();
+        let (client, root) = make_pair_with_probe(false, probe.clone()).await;
+        let session = Session::new_shell_state(80, 24);
+        let partials = PartialDownloads::default();
+        let payload: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(root.join("source"), &payload).unwrap();
+        let local = root.join("down.bin");
+        let local_str = local.to_str().unwrap().to_string();
+        let part = root.join("down.bin.part");
+        let key = (local_str.clone(), "/source".to_string());
+        let task = serde_json::json!({"remote":"/source", "local":local, "offset":0});
+
+        // 第一次下载：写到第二块后暂停，残片长度越过核对块 256 KiB
+        let flag1 = Arc::new(TaskFlag::new());
+        let pause = PauseAfter { flag: Arc::clone(&flag1), remaining: AtomicU64::new(2) };
+        session.set_event_cb(pause_after_event, std::ptr::from_ref(&pause).cast_mut().cast());
+        let err = run_download(&session, &client, &flag1, &task, &partials).await.unwrap_err();
+        assert_eq!(err.code, codes::SFTP_CANCELLED);
+        session.set_event_cb(ignore_event, std::ptr::null_mut());
+
+        let first = {
+            let guard = partials.lock().unwrap();
+            let record = guard.get(&key).expect("首次暂停应登记残片");
+            (record.path.clone(), record.len)
+        };
+        assert_eq!(first.0, part.to_str().unwrap());
+        assert!(first.1 > 256 * 1024 && first.1 < payload.len() as u64, "残片应跨过核对块边界: {}", first.1);
+        assert_eq!(std::fs::read(&part).unwrap(), payload[..first.1 as usize], "首次暂停残片字节");
+        assert_eq!(part_files(&root), vec!["down.bin.part".to_string()]);
+
+        // 第二次：续传核对多块前缀时再次暂停
+        let flag2 = Arc::new(TaskFlag::new());
+        probe.arm_cancel(&flag2, 0);
+        let err = run_download(&session, &client, &flag2, &task, &partials).await.unwrap_err();
+        assert_eq!(err.code, codes::SFTP_CANCELLED);
+        assert!(probe.seen().iter().any(|(offset, _)| *offset == 0), "核对应读取远端前缀");
+        let second = {
+            let guard = partials.lock().unwrap();
+            let record = guard.get(&key).expect("核对中断后应恢复残片登记");
+            (record.path.clone(), record.len)
+        };
+        assert_eq!(second, first, "中断后登记应保持原临时路径与长度");
+        assert_eq!(std::fs::read(&part).unwrap(), payload[..first.1 as usize], "中断后残片字节不得变化");
+        assert_eq!(part_files(&root), vec!["down.bin.part".to_string()], "中断不得另建残片");
+
+        // 第三次：重新核对完整前缀后复用原残片完成
+        probe.clear_seen();
+        let flag3 = Arc::new(TaskFlag::new());
+        run_download(&session, &client, &flag3, &task, &partials).await.unwrap();
+        assert!(probe.seen().iter().any(|(offset, _)| *offset == 0), "恢复后仍应从偏移 0 重新核对前缀");
+        assert!(partials.lock().unwrap().is_empty(), "完成后不应保留残片登记");
+        assert_eq!(std::fs::read(&local).unwrap(), payload, "复用残片后最终字节");
+        assert!(part_files(&root).is_empty(), "完成后残片应已改名");
+        assert!(!part.exists());
+        assert_eq!(root_names(&root), vec!["down.bin".to_string(), "source".to_string()], "不应留下多余临时文件");
+        session.close();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn 下载核对前缀读错保留登记且不当作不匹配() {
+        let probe = ReadProbe::default();
+        let (client, root) = make_pair_with_probe(false, probe.clone()).await;
+        let session = Session::new_shell_state(80, 24);
+        let partials = PartialDownloads::default();
+        let payload: Vec<u8> = (0..700_000u32).map(|i| (i % 233) as u8).collect();
+        std::fs::write(root.join("source"), &payload).unwrap();
+        let local = root.join("down.bin");
+        let key = (local.to_str().unwrap().to_string(), "/source".to_string());
+        let part = root.join("down.bin.part");
+        let task = serde_json::json!({"remote":"/source", "local":local, "offset":0});
+
+        let flag1 = Arc::new(TaskFlag::new());
+        let pause = PauseAfter { flag: Arc::clone(&flag1), remaining: AtomicU64::new(1) };
+        session.set_event_cb(pause_after_event, std::ptr::from_ref(&pause).cast_mut().cast());
+        let err = run_download(&session, &client, &flag1, &task, &partials).await.unwrap_err();
+        assert_eq!(err.code, codes::SFTP_CANCELLED);
+        session.set_event_cb(ignore_event, std::ptr::null_mut());
+        let first = {
+            let guard = partials.lock().unwrap();
+            let record = guard.get(&key).expect("首次暂停应登记残片");
+            (record.path.clone(), record.len)
+        };
+        assert_eq!(first.0, part.to_str().unwrap());
+        assert!(first.1 > 0 && first.1 < payload.len() as u64);
+        assert_eq!(std::fs::read(&part).unwrap(), payload[..first.1 as usize]);
+
+        // 核对前缀时注入远端读错：不得当作内容不匹配另建残片
+        let flag2 = Arc::new(TaskFlag::new());
+        probe.arm_fail(0);
+        let err = run_download(&session, &client, &flag2, &task, &partials).await.unwrap_err();
+        assert_eq!(err.code, codes::SFTP_OP_FAILED, "核对读错应返回传输失败");
+        assert!(probe.seen().iter().any(|(offset, _)| *offset == 0), "应尝试核对远端前缀");
+        let second = {
+            let guard = partials.lock().unwrap();
+            let record = guard.get(&key).expect("核对读错后应保留原登记");
+            (record.path.clone(), record.len)
+        };
+        assert_eq!(second, first, "读错后登记应保持原临时路径与长度");
+        assert_eq!(std::fs::read(&part).unwrap(), payload[..first.1 as usize]);
+        assert_eq!(part_files(&root), vec!["down.bin.part".to_string()], "读错不得另建残片");
+
+        // 同一次读取同时遇到暂停与读错时，队列需要 4004 才能继续暂停的任务。
+        let paused = Arc::new(TaskFlag::new());
+        probe.arm_cancel(&paused, 0);
+        probe.arm_fail(0);
+        let err = run_download(&session, &client, &paused, &task, &partials).await.unwrap_err();
+        assert_eq!(err.code, codes::SFTP_CANCELLED);
+        assert_eq!(partials.lock().unwrap()[&key].path, first.0);
+
+        // 读错解除后仍复用原残片并完成
+        run_download(&session, &client, &TaskFlag::new(), &task, &partials).await.unwrap();
+        assert_eq!(std::fs::read(&local).unwrap(), payload);
+        assert!(partials.lock().unwrap().is_empty());
+        assert!(part_files(&root).is_empty());
+        assert_eq!(root_names(&root), vec!["down.bin".to_string(), "source".to_string()]);
+        session.close();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn 下载核对中断恢复后仍完整核对前缀() {
+        let probe = ReadProbe::default();
+        let (client, root) = make_pair_with_probe(false, probe.clone()).await;
+        let session = Session::new_shell_state(80, 24);
+        let partials = PartialDownloads::default();
+        let payload: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
+        let source = root.join("source");
+        std::fs::write(&source, &payload).unwrap();
+        let stamp = std::fs::metadata(&source).unwrap().modified().unwrap();
+        let local = root.join("down.bin");
+        let part = root.join("down.bin.part");
+        let task = serde_json::json!({"remote":"/source", "local":local, "offset":0});
+
+        let flag1 = Arc::new(TaskFlag::new());
+        let pause = PauseAfter { flag: Arc::clone(&flag1), remaining: AtomicU64::new(2) };
+        session.set_event_cb(pause_after_event, std::ptr::from_ref(&pause).cast_mut().cast());
+        let err = run_download(&session, &client, &flag1, &task, &partials).await.unwrap_err();
+        assert_eq!(err.code, codes::SFTP_CANCELLED);
+        session.set_event_cb(ignore_event, std::ptr::null_mut());
+        let first_len = partials.lock().unwrap().get(&(local.to_str().unwrap().to_string(), "/source".to_string())).unwrap().len;
+        assert!(first_len > 256 * 1024);
+
+        // 第二次在核对首块时中断
+        let flag2 = Arc::new(TaskFlag::new());
+        probe.arm_cancel(&flag2, 0);
+        let err = run_download(&session, &client, &flag2, &task, &partials).await.unwrap_err();
+        assert_eq!(err.code, codes::SFTP_CANCELLED);
+        assert_eq!(partials.lock().unwrap().len(), 1);
+
+        // 改掉远端首块内一个字节并恢复同秒时间：恢复后必须从 0 重新核对并判为不匹配
+        let mut tampered = payload.clone();
+        tampered[100] ^= 0xff;
+        let mut file = std::fs::OpenOptions::new().write(true).open(&source).unwrap();
+        file.seek(SeekFrom::Start(100)).unwrap();
+        file.write_all(&tampered[100..101]).unwrap();
+        file.set_modified(stamp).unwrap();
+        drop(file);
+
+        run_download(&session, &client, &TaskFlag::new(), &task, &partials).await.unwrap();
+        assert_eq!(std::fs::read(&local).unwrap(), tampered, "不匹配应重新下载新内容");
+        assert_eq!(std::fs::read(&part).unwrap(), payload[..first_len as usize], "旧残片应原样保留");
+        assert_eq!(part_files(&root), vec!["down.bin.part".to_string()]);
+        assert!(partials.lock().unwrap().is_empty());
+        session.close();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn 下载核对中断不覆盖同键更新记录() {
+        let probe = ReadProbe::default();
+        let (client, root) = make_pair_with_probe(false, probe.clone()).await;
+        let session = Session::new_shell_state(80, 24);
+        let partials = PartialDownloads::default();
+        let payload: Vec<u8> = (0..1_000_000u32).map(|i| (i % 227) as u8).collect();
+        std::fs::write(root.join("source"), &payload).unwrap();
+        let local = root.join("down.bin");
+        let local_str = local.to_str().unwrap().to_string();
+        let key = (local_str.clone(), "/source".to_string());
+        let part = root.join("down.bin.part");
+        let task = serde_json::json!({"remote":"/source", "local":local, "offset":0});
+
+        let flag1 = Arc::new(TaskFlag::new());
+        let pause = PauseAfter { flag: Arc::clone(&flag1), remaining: AtomicU64::new(2) };
+        session.set_event_cb(pause_after_event, std::ptr::from_ref(&pause).cast_mut().cast());
+        let err = run_download(&session, &client, &flag1, &task, &partials).await.unwrap_err();
+        assert_eq!(err.code, codes::SFTP_CANCELLED);
+        session.set_event_cb(ignore_event, std::ptr::null_mut());
+        let first = {
+            let guard = partials.lock().unwrap();
+            let record = guard.get(&key).expect("首次暂停应登记残片");
+            (record.path.clone(), record.len)
+        };
+        assert_eq!(first.0, part.to_str().unwrap());
+        assert!(first.1 > 256 * 1024);
+
+        // 核对首块时阻塞，期间另一流程为同键写入更新的残片登记
+        let flag2 = Arc::new(TaskFlag::new());
+        probe.arm_cancel(&flag2, 0);
+        let (mut started, release) = probe.arm_hold(0);
+        let run = run_download(&session, &client, &flag2, &task, &partials);
+        tokio::pin!(run);
+        tokio::select! {
+            result = run.as_mut() => panic!("核对不应在阻塞前结束: {}", result.is_ok()),
+            started = &mut started => started.expect("服务端应到达核对读取"),
+        }
+        assert!(partials.lock().unwrap().get(&key).is_none(), "核对期间已取走登记，不允许并发复用");
+        let newer_path = format!("{local_str}.1.part");
+        std::fs::write(&newer_path, &payload[..1024]).unwrap();
+        let newer_meta = std::fs::metadata(&newer_path).unwrap();
+        partials.lock().unwrap().insert(key.clone(), PartialDownload {
+            path: newer_path.clone(),
+            version: (payload.len() as u64, 0),
+            len: 1024,
+            modified: newer_meta.modified().unwrap(),
         });
-        let err = run_download(session, &client, &TaskFlag::new(), &task).await.unwrap_err();
-        assert_eq!(err.code, codes::LOCAL_IO);
-        assert!(root.join("blocked.bin.part").exists(), "改名失败应保留残片");
-        let _ = std::fs::remove_dir_all(&root);
+        release.send(()).unwrap();
+        let err = run.as_mut().await.unwrap_err();
+        assert_eq!(err.code, codes::SFTP_CANCELLED);
+        let record = {
+            let guard = partials.lock().unwrap();
+            let record = guard.get(&key).expect("更新记录应保留");
+            (record.path.clone(), record.len)
+        };
+        assert_eq!(record, (newer_path, 1024), "中断恢复不得覆盖同键更新记录");
+        assert_eq!(std::fs::read(&part).unwrap(), payload[..first.1 as usize], "旧残片文件应原样保留");
+        assert_eq!(part_files(&root), vec!["down.bin.1.part".to_string(), "down.bin.part".to_string()]);
+        session.close();
+        let _ = std::fs::remove_dir_all(root);
     }
 }

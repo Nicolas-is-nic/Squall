@@ -18,6 +18,9 @@
 | 应用设置 | `UserDefaults`，键名见各属性的 `didSet` | `app/Sources/Squall/Storage/SettingsStore.swift` |
 | 书签密码与加密材料 | 经核心凭据库（`sc_secret_*`），明文不落盘不写日志 | `app/Sources/Squall/Storage/SecretStore.swift`；AGENTS.md 契约 5 |
 | 外部编辑暂存 | `~/Library/Application Support/Squall/editor-staging`，启动时清空 | `app/Sources/Squall/Features/Sftp/ExternalEditStore.swift`、`app/Sources/Squall/SquallApp.swift`；AGENTS.md 契约 23 |
+| 暂存文件名 | 完整远端路径决定隔离目录。文件名转义后含扩展名最多 200 个 UTF-8 字节，给 `.part` 和重名后缀留空间 | `ExternalEditStore.safeFileName`，`ExternalEditRepairTests` 实建长扩展名残片 |
+| 回传快照 | 准备失败用 `sftp.edit.snapshotFailed` 提示，释放占位、保留草稿。历史仅对符合快照前后缀和 UUID 的上传记录显示远端目标名，另存显示副本名，不增加持久化字段 | `SftpStore.uploadStaged`、`TransferHistoryEntry.displayName`，核对成功、失败、重载和普通上传 |
+| 测试隔离 | `TransferQueue` 传入临时 `historyURL`。会修改偏好的测试还需传独立 `defaults`，仅清理对应套件。独立 SwiftPM 构建目录不能隔离标准偏好 | `DirectoryTransferTests` |
 
 ## 资源文件
 

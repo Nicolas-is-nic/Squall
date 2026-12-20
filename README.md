@@ -50,20 +50,38 @@ macOS 端从源码构建安装，见下节。
 
 ## 从源码构建
 
-依赖：Node 22、Rust stable；macOS 另需 Xcode 16.x。
+以下命令均从仓库根目录执行。需要 Rust stable。macOS 另需 Xcode 16.x，Windows 前端需要 Node.js 22 和已安装的项目依赖。
+
+### macOS
+
+首次构建或修改 Rust 后先生成核心框架。以下命令只编译，不安装应用。
 
 ```bash
-# 构建 Rust 核心（macOS 端改了 Rust 代码后必须先跑，否则客户端链接旧静态库）
 ./scripts/build-core.sh
+(cd app && swift build)
+```
 
-# macOS 客户端
-cd app && swift build        # 仅编译校验
-./scripts/build-app.sh       # release 构建 + 安装到 /Applications
+`./scripts/build-core.sh --debug` 使用开发配置。指定配置构建失败时脚本会退出。
 
-# Windows 前端校验
-cd app-windows && npm install && npm run build
-cd app-windows/src-tauri && cargo check
+正式打包需要可用的 Apple Development 签名身份。签名、严格验签及证书身份核对通过后，脚本才更新 `app/dist/Squall.app`。如果 `/Applications` 可写，脚本会覆盖安装。制作 DMG 也会执行这一步。
 
-# Windows 安装包（需在 Windows 机器上执行）
-scripts/build-windows.ps1
+```bash
+./scripts/build-app.sh
+# 如需分发镜像，可直接改用下面的命令
+./scripts/build-dmg.sh
+```
+
+### Windows
+
+在 Bash 中校验前端和宿主。
+
+```bash
+(cd app-windows && npm run build)
+(cd app-windows/src-tauri && cargo check)
+```
+
+在 Windows 的 PowerShell 中构建安装包。
+
+```powershell
+./scripts/build-windows.ps1
 ```

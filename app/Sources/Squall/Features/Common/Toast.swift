@@ -62,14 +62,13 @@ final class ToastManager: ObservableObject {
     func dismiss(_ id: UUID) {
         timers[id]?.cancel()
         timers.removeValue(forKey: id)
-        withAnimation(.easeOut(duration: 0.18)) {
-            toasts.removeAll { $0.id == id }
-        }
+        toasts.removeAll { $0.id == id }
     }
 }
 
 /// 全局 toast 层（挂窗口顶部）
 struct ToastOverlay: View {
+    @Environment(\.palette) private var p
     @ObservedObject private var manager = ToastManager.shared
 
     var body: some View {
@@ -81,7 +80,7 @@ struct ToastOverlay: View {
         .padding(.top, 52)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .allowsHitTesting(!manager.toasts.isEmpty)
-        .animation(.easeOut(duration: 0.18), value: manager.toasts.map(\.id))
+        .animation(p.contentAnimation, value: manager.toasts.map(\.id))
     }
 }
 

@@ -165,10 +165,11 @@ struct SftpPanelView: View {
                     onDiscardEdited: { entry in
                         let remotePath = entry.fullPath(under: store.path)
                         if let item = store.editor.items.first(where: { $0.remotePath == remotePath }) {
-                            editor.discard(item)
+                            store.discardEdited(item)
                         }
                     },
                     editedPaths: Set(editor.items.filter(\.dirty).map(\.remotePath)),
+                    uploadingPaths: Set(editor.items.filter { store.uploadingEdits.contains($0.id) }.map(\.remotePath)),
                     showSizeColumn: SettingsStore.shared.fileProps.contains("size"),
                     showDateColumn: SettingsStore.shared.fileProps.contains("modifyTime")
                 )
@@ -303,6 +304,7 @@ struct FilePaneView: View {
     /// 有未回传修改的条目完整路径（行首黄点 + 右键菜单切换；按全路径而不是文件名，
     /// 否则浏览 / 时 /root/x/b.txt 的标记会串到 /b.txt）
     var editedPaths: Set<String> = []
+    var uploadingPaths: Set<String> = []
 
     /// 列显隐（P1 filePropsEnabled）
     var showSizeColumn = true
@@ -461,7 +463,9 @@ struct FilePaneView: View {
         if !entry.isDir {
             if editedPaths.contains(entry.fullPath(under: path)) {
                 Button(L10n.t("sftp.edit.upload")) { onUploadEdited?(entry) }
+                    .disabled(uploadingPaths.contains(entry.fullPath(under: path)))
                 Button(L10n.t("sftp.edit.discard")) { onDiscardEdited?(entry) }
+                    .disabled(uploadingPaths.contains(entry.fullPath(under: path)))
             } else if onEditExternal != nil {
                 Button(L10n.t("sftp.edit.open")) { onEditExternal?(entry) }
             }

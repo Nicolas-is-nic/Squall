@@ -34,6 +34,12 @@ final class SessionStore: ObservableObject {
         var focusedPane: Int = 0
         /// SFTP 页开关（每 tab 独立；新会话默认终端页，切换不影响其他 tab 的传输）
         var showsSftp = false
+        /// 打开面板时固定目标；失效后退回终端，不借用邻格连接。
+        var sftpSessionID: UUID?
+
+        var focusedSlot: PaneSlot? {
+            panes.indices.contains(focusedPane) ? panes[focusedPane] : nil
+        }
         /// M5b：断线重连用的原始配置
         var reconnectConfig: SessionConfigSwift?
 
@@ -91,6 +97,7 @@ final class SessionStore: ObservableObject {
     var onBookmarkConnected: ((UUID) -> Void)?
 
     func markConnected(_ session: TerminalSession) {
+        guard sessions.contains(where: { $0.id == session.id }) else { return }
         sessionStates[session.id] = .connected
         // RECENT 真实化：session_opened（首连与重连共用此点）回填书签连接时间
         if let bid = bookmarkID(ofSession: session) {
@@ -111,7 +118,9 @@ final class SessionStore: ObservableObject {
     /// 收到 session_closed 后置 closed（spec §5.2；曾全仓无人写该相位成死码——
     /// 断开圆点靠 tab 关闭兜底存在短暂绿点窗口，review P2）
     func markClosed(_ session: TerminalSession) {
+        guard sessions.contains(where: { $0.id == session.id }) else { return }
         sessionStates[session.id] = .closed
+        reconcileSftpTargets()
     }
 
     // MARK: - 断线自动重连
@@ -143,6 +152,8 @@ final class SessionStore: ObservableObject {
             tab.panes.contains { $0.session?.id == session.id }
         }), let paneIdx = tabItems[tabIdx].panes.firstIndex(where: { $0.session?.id == session.id })
         else { return false }
+        sessionStates[session.id] = .closed
+        reconcileSftpTargets()
         let item = tabItems[tabIdx]
         let slot = item.panes[paneIdx]
         // 认证被拒（2xxx）与本地会话重试无意义；normal 是远端主动结束（exit）
@@ -153,24 +164,24 @@ final class SessionStore: ObservableObject {
         // 重连途中又断开：这次断开的是「重连尝试建的新会话」。
         // 建连失败不会从 TerminalSession.start() 抛错（连接是异步的），失败只以本事件回来，
         // 所以退避续接必须在这里推进，否则一次失败就停摆（覆盖层永久停在第 2 次）
-        if inFlight {
+        if inFlight, !explicit {
             Task { await session.close() }
             if authFailed {
-                cancelReconnect(slotID: slot.id)
+                clearReconnect(slotID: slot.id)
                 finishReconnect(slotID: slot.id)
                 return true
             }
             if retryable, let config, SettingsStore.shared.autoReconnect {
                 scheduleReconnect(tabID: item.id, slotID: slot.id, config: config)
             } else {
-                cancelReconnect(slotID: slot.id)
+                clearReconnect(slotID: slot.id)
                 finishReconnect(slotID: slot.id)
             }
             return true
         }
         guard !explicit, retryable, !authFailed,
               let config, config.kind == "ssh", SettingsStore.shared.autoReconnect else {
-            cancelReconnect(slotID: slot.id)
+            clearReconnect(slotID: slot.id)
             Task { await session.close() }   // 幂等；结束的会话也要释放 C 句柄
             endPaneSession(session)
             return false
@@ -224,6 +235,18 @@ final class SessionStore: ObservableObject {
 
     /// 取消重连并回到空窗格引导页（覆盖层「取消」/关 tab/关窗格/关开关）
     func cancelReconnect(slotID: UUID) {
+        let wasReconnecting = reconnectStates[slotID] != nil
+        // 在任何 await 之前固定归属并撤销重试；迟到事件不能再取得这个槽位。
+        let session = tabItems.flatMap(\.panes).first { $0.id == slotID }?.session
+        clearReconnect(slotID: slotID)
+        guard wasReconnecting, let session else { return }
+        userClosedSessions.insert(session.id)
+        Task { await session.close() }
+        endPaneSession(session)
+    }
+
+    /// 自然失败只清调度状态，不记成用户取消。
+    private func clearReconnect(slotID: UUID) {
         reconnectTasks[slotID]?.cancel()
         reconnectTasks[slotID] = nil
         reconnectStates[slotID] = nil
@@ -270,10 +293,10 @@ final class SessionStore: ObservableObject {
     /// 成功/失败分别由 session_opened / session_closed 推进
     private func attemptReconnect(tabID: UUID, slotID: UUID, config: SessionConfigSwift,
                                   attempt: Int) async {
-        guard reconnectStates[slotID] != nil else { return }   // 已取消
+        guard !Task.isCancelled, reconnectStates[slotID] != nil else { return }   // 已取消
         // 关掉设置开关后不再发起（父级取消入口另有覆盖层/关 tab）
         guard SettingsStore.shared.autoReconnect else {
-            cancelReconnect(slotID: slotID)
+            clearReconnect(slotID: slotID)
             finishReconnect(slotID: slotID)
             return
         }
@@ -286,8 +309,8 @@ final class SessionStore: ObservableObject {
                   let k = tabItems[idx].panes.firstIndex(where: { $0.id == slotID }) else {
                 // 槽位已消失：回收刚建的会话
                 unregisterPane(session)
+                clearReconnect(slotID: slotID)
                 await session.close()
-                cancelReconnect(slotID: slotID)
                 return
             }
             // 换新会话前先注销旧会话的状态链，否则每次尝试累积一条死会话条目
@@ -296,9 +319,13 @@ final class SessionStore: ObservableObject {
             }
             registerPane(session, config: config)
             tabItems[idx].panes[k].session = session
-            tabItems[idx].focusedPane = k
+            reconcileSftpTargets()
             // start() 只是装回调泵（actor 跳一次），不等建连；连上与否经 session_opened/session_closed 回来
             await session.start()
+            // actor 跳转期间用户可能已取消或替换；只回收本次创建的会话。
+            if Task.isCancelled {
+                await session.close()
+            }
         } catch {
             if let created {
                 unregisterPane(created)
@@ -338,10 +365,49 @@ final class SessionStore: ObservableObject {
     }
     var sessions: [TerminalSession] { tabItems.flatMap(\.panes).compactMap(\.session) }
 
-    /// 切换指定 tab 的 SFTP 页
+    /// SFTP 只接受焦点槽内已就绪的 SSH，不回退到首槽或邻格。
+    func sftpSession(for item: TabItem) -> TerminalSession? {
+        guard let session = item.focusedSlot?.session,
+              sessionMetas[session.id]?.isLocal == false,
+              sessionStates[session.id] == .connected else { return nil }
+        return session
+    }
+
+    /// 切换指定 tab 的 SFTP 页；关闭入口始终可用。
     func toggleSftp(tabID: UUID) {
         guard let idx = tabItems.firstIndex(where: { $0.id == tabID }) else { return }
-        tabItems[idx].showsSftp.toggle()
+        if tabItems[idx].showsSftp {
+            tabItems[idx].showsSftp = false
+            tabItems[idx].sftpSessionID = nil
+        } else if let session = sftpSession(for: tabItems[idx]) {
+            tabItems[idx].sftpSessionID = session.id
+            tabItems[idx].showsSftp = true
+        }
+    }
+
+    private func reconcileSftpTargets() {
+        for idx in tabItems.indices where tabItems[idx].showsSftp {
+            if sftpSession(for: tabItems[idx])?.id != tabItems[idx].sftpSessionID {
+                tabItems[idx].showsSftp = false
+                tabItems[idx].sftpSessionID = nil
+            }
+        }
+    }
+
+    /// 显式断开只清指定会话的槽位，不依赖核心的关闭事件。
+    func disconnectPane(_ session: TerminalSession) {
+        guard let slot = tabItems.flatMap(\.panes).first(where: { $0.session?.id == session.id }) else { return }
+        clearReconnect(slotID: slot.id)
+        userClosedSessions.insert(session.id)
+        endPaneSession(session)
+        Task { await session.close() }
+    }
+
+    func cloneTab(tabID: UUID) {
+        guard let item = tabItems.first(where: { $0.id == tabID }),
+              let slot = item.focusedSlot, slot.session != nil,
+              let config = slot.reconnectConfig else { return }
+        newSession(config, title: item.title, bookmarkID: slot.bookmarkID)
     }
 
     /// 重命名标签页（右键菜单入口；空标题忽略）
@@ -442,6 +508,7 @@ final class SessionStore: ObservableObject {
         guard let idx = tabItems.firstIndex(where: { $0.id == item.id }) else { return }
         tabItems[idx].panes.append(PaneSlot())
         tabItems[idx].focusedPane = tabItems[idx].panes.count - 1
+        reconcileSftpTargets()
     }
 
     /// 空窗格连接（引导页选择后调用）：建连流程与 newSession 相同，结果写回指定槽位
@@ -455,7 +522,8 @@ final class SessionStore: ObservableObject {
                 await session.start()
                 await MainActor.run {
                     guard let idx = self.tabItems.firstIndex(where: { $0.id == tabID }),
-                          let k = self.tabItems[idx].panes.firstIndex(where: { $0.id == slotID }) else {
+                          let k = self.tabItems[idx].panes.firstIndex(where: { $0.id == slotID }),
+                          self.tabItems[idx].panes[k].session == nil else {
                         // 槽位已消失（tab/窗格关闭）：回收刚建的会话
                         self.unregisterPane(session)
                         Task { await session.close() }
@@ -466,7 +534,8 @@ final class SessionStore: ObservableObject {
                     self.tabItems[idx].panes[k].reconnectConfig = config
                     // 书签来源随槽位留存（重连换会话 id 也能回填 RECENT）
                     self.tabItems[idx].panes[k].bookmarkID = bookmarkID
-                    self.tabItems[idx].focusedPane = k
+                    // 异步完成不改写用户在等待期间选中的焦点槽。
+                    self.reconcileSftpTargets()
                 }
             } catch {
                 let failed = created
@@ -495,6 +564,7 @@ final class SessionStore: ObservableObject {
             tabItems[idx].focusedPane = min(tabItems[idx].focusedPane, need - 1)
         }
         tabItems[idx].layout = preset.build()
+        reconcileSftpTargets()
         if have < need {
             // 补空窗格：显示连接引导页（本地终端 / 连接主机）
             for _ in have..<need {
@@ -509,6 +579,7 @@ final class SessionStore: ObservableObject {
               let k = tabItems[idx].panes.firstIndex(where: { $0.session?.id == session.id }),
               tabItems[idx].focusedPane != k else { return }
         tabItems[idx].focusedPane = k
+        reconcileSftpTargets()
     }
 
     /// 焦点切到指定槽位（空窗格引导页点击时用）
@@ -517,6 +588,7 @@ final class SessionStore: ObservableObject {
               let k = tabItems[idx].panes.firstIndex(where: { $0.id == slotID }),
               tabItems[idx].focusedPane != k else { return }
         tabItems[idx].focusedPane = k
+        reconcileSftpTargets()
     }
 
     /// 比例拖动回调（写回布局树）
@@ -570,6 +642,7 @@ final class SessionStore: ObservableObject {
         } else if tabItems[idx].focusedPane > k {
             tabItems[idx].focusedPane -= 1
         }
+        reconcileSftpTargets()
     }
 
     /// 会话结束（logout/SSH 断开）：槽位保留并回到空窗格引导页；显式 × 才彻底关窗格
@@ -578,7 +651,7 @@ final class SessionStore: ObservableObject {
         guard let idx = tabItems.firstIndex(where: { $0.panes.contains { $0.session?.id == session.id } }),
               let k = tabItems[idx].panes.firstIndex(where: { $0.session?.id == session.id }) else { return }
         tabItems[idx].panes[k].session = nil
-        tabItems[idx].focusedPane = k
+        reconcileSftpTargets()
     }
 
     /// 关闭单个窗格（M5a）：末窗格退化为关 tab；多窗格时移除该窗格并重排布局树索引

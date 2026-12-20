@@ -5,11 +5,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "./L10n";
 import TransferFloat, { formatSize } from "./TransferFloat";
 import type { TransferQueueApi } from "./useTransferQueue";
-import type { AppSettings, LocalEntry } from "./types";
+import type { AppSettings, LocalEntry, StagingSnapshot, StagingVersion } from "./types";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   addConflict,
   deleteEdit,
+  editKey,
   getEdit,
   listConflicts,
   listEdits,
@@ -87,9 +88,11 @@ export default function SftpPanel({
   /// 外部编辑登记表版本号：注册表是模块级单例，改动后靠它触发重渲染
   const [editTick, setEditTick] = useState(0);
   const [editBusy, setEditBusy] = useState(false);
-  /// 卸载时用于清队列的会话 id（分屏换焦只换会话不卸载，不能在 sessionId 变化时清）
-  const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
+  // App 按会话编号挂载面板，目录切换时只有最新请求能恢复行操作。
+  const remoteRequest = useRef(0);
+  const requestedPath = useRef("");
+  const readyPath = useRef("");
+  const listening = useRef(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [newFolderSide, setNewFolderSide] = useState<PaneSide | null>(null);
   const [permTarget, setPermTarget] = useState<PermTarget | null>(null);
@@ -128,22 +131,40 @@ export default function SftpPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [edits, remotePath]);
 
-  /// 暂存文件变更监听：2 秒轮询 size + mtime，首次变化标记 dirty（不用文件系统事件）
+  /// 暂存文件变更监听：2 秒轮询版本（含内容摘要），同长同 mtime 改写也标记 dirty
   useEffect(() => {
     const timer = window.setInterval(() => {
-      // 面板隐藏（切回终端视图/后台标签）不轮询；dirty 是终态、downloading 在途无意义，都跳过
+      // 面板隐藏（切回终端视图/后台标签）不轮询；dirty 是终态、downloading/uploading 在途跳过
       if (!visibleRef.current) return;
-      for (const entry of listEdits(sessionIdRef.current)) {
-        if (entry.dirty || entry.downloading) continue;
-        void invoke<{ size: number; isDir: boolean; mtime: number } | null>("local_stat", {
-          path: entry.staging,
-        })
-          .then((stat) => {
-            if (!stat) return;
-            if (stat.size === entry.lastSize && stat.mtime === entry.lastMtime) return;
+      for (const entry of listEdits(sessionId)) {
+        if (entry.dirty || entry.downloading || entry.uploading) continue;
+        void invoke<StagingVersion | null>(
+          "editor_file_version",
+          { path: entry.staging },
+        )
+          .then((version) => {
+            if (!version) return;
+            const current = getEdit(sessionId, entry.remotePath);
+            if (
+              !current ||
+              current.key !== entry.key ||
+              current.dirty ||
+              current.downloading ||
+              current.uploading
+            ) {
+              return;
+            }
+            if (
+              version.size === current.lastSize &&
+              version.mtime === current.lastMtime &&
+              version.digest === current.lastDigest
+            ) {
+              return;
+            }
             patchEdit(entry.key, {
-              lastSize: stat.size,
-              lastMtime: stat.mtime,
+              lastSize: version.size,
+              lastMtime: version.mtime,
+              lastDigest: version.digest,
               dirty: true,
             });
           })
@@ -151,7 +172,7 @@ export default function SftpPanel({
       }
     }, 2000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [sessionId]);
 
   const remoteBackRef = useRef<string[]>([]);
   const localBackRef = useRef<string[]>([]);
@@ -168,7 +189,8 @@ export default function SftpPanel({
   onSettingsChangeRef.current = onSettingsChange;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
-
+  /// 面板身份（会话+客户端）：页内拖动落点与来源校验用，切换后旧拖动失效
+  const panelToken = `${clientKey}:${sessionId}`;
 
   // MARK: 初始装载
 
@@ -184,19 +206,6 @@ export default function SftpPanel({
       } catch (error) {
         if (!disposed) setLocalError(String(error));
       }
-      try {
-        const out = await remoteCall({ op: "realpath", path: "." });
-        const home = typeof out.path === "string" ? out.path : "/";
-        if (disposed) return;
-        setRemotePath(home);
-        await refreshRemote(home);
-      } catch (error) {
-        if (!disposed) {
-          setRemoteError(String(error));
-          setRemotePath("/");
-          await refreshRemote("/").catch(() => {});
-        }
-      }
     })();
     return () => {
       disposed = true;
@@ -205,33 +214,6 @@ export default function SftpPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 分屏换焦后 sessionId 变化：清旧会话的等待者与缓存，按新会话重载远端
-  // （task_id 仅会话内唯一，旧缓存跨会话会脏命中）
-  useEffect(() => {
-    listWaiters.current.clear();
-    earlyDone.current.clear();
-    doneCache.current.clear();
-    let disposed = false;
-    void (async () => {
-      try {
-        const out = await remoteCall({ op: "realpath", path: "." });
-        if (disposed) return;
-        const home = typeof out.path === "string" ? out.path : "/";
-        setRemotePath(home);
-        await refreshRemote(home);
-      } catch (error) {
-        if (!disposed) {
-          setRemoteError(String(error));
-          setRemotePath("/");
-          await refreshRemote("/").catch(() => {});
-        }
-      }
-    })();
-    return () => {
-      disposed = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId]);
 
   // 切到 SFTP 面板时按设置自动刷新
   useEffect(() => {
@@ -248,7 +230,7 @@ export default function SftpPanel({
     void listen<{ session_id: number; client_key: string; event: string }>(
       "squall://event",
       (event) => {
-        if (event.payload.client_key !== clientKey) return;
+        if (disposed || event.payload.client_key !== clientKey || event.payload.session_id !== sessionId) return;
         try {
           const envelope = JSON.parse(event.payload.event) as {
             type?: string;
@@ -291,14 +273,26 @@ export default function SftpPanel({
       },
     ).then((fn) => {
       if (disposed) fn();
-      else unlisten = fn;
+      else {
+        unlisten = fn;
+        listening.current = true;
+        void goRemoteHome();
+      }
+    }).catch((error) => {
+      if (!disposed) setRemoteError(String(error));
     });
     return () => {
       disposed = true;
+      listening.current = false;
+      remoteRequest.current++;
+      readyPath.current = "";
       unlisten?.();
+      for (const waiter of listWaiters.current.values()) waiter.reject(new Error(t("sftp.listFailed")));
+      listWaiters.current.clear();
+      earlyDone.current.clear();
+      doneCache.current.clear();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clientKey]);
+  }, [clientKey, sessionId]);
 
 
   // MARK: 远程调用与列目录
@@ -319,6 +313,7 @@ export default function SftpPanel({
             sessionId,
             taskJson: JSON.stringify({ kind: "list", path }),
           });
+          if (!listening.current) throw new Error(t("sftp.listFailed"));
           const early = earlyDone.current.get(taskId);
           if (early) {
             earlyDone.current.delete(taskId);
@@ -346,20 +341,36 @@ export default function SftpPanel({
     });
   }
 
-  async function refreshRemote(path: string) {
-    if (!path) return;
+  async function refreshRemote(path: string, navigate = false) {
+    if (!listening.current || !path || (!navigate && requestedPath.current !== path)) return;
+    const request = ++remoteRequest.current;
+    requestedPath.current = path;
+    readyPath.current = "";
+    setRemotePath(path);
+    setRemoteEntries([]);
+    setMenu((old) => old?.side === "remote" ? null : old);
+    setSelection((old) => old?.side === "remote" ? null : old);
+    if (navigate) {
+      setRenameTarget((old) => old?.side === "remote" ? null : old);
+      setPermTarget(null);
+      setNewFolderSide((old) => old === "remote" ? null : old);
+    }
     setRemoteLoading(true);
     try {
       const entries = await listRemote(path);
+      if (request !== remoteRequest.current) return;
+      readyPath.current = path;
       setRemoteEntries(sortEntries(entries));
-      setRemotePath(path);
       setRemoteError("");
     } catch (error) {
-      setRemoteError(String(error));
-      setRemoteEntries([]);
+      if (request === remoteRequest.current) setRemoteError(String(error));
     } finally {
-      setRemoteLoading(false);
+      if (request === remoteRequest.current) setRemoteLoading(false);
     }
+  }
+
+  function remoteReady() {
+    return !!remotePath && readyPath.current === remotePath;
   }
 
   async function refreshLocal(path: string) {
@@ -377,23 +388,27 @@ export default function SftpPanel({
 
   function openRemote(target: string) {
     remoteBackRef.current.push(remotePath);
-    void refreshRemote(target);
+    void refreshRemote(target, true);
   }
 
   async function goRemoteHome() {
+    const request = ++remoteRequest.current;
+    let home = "/";
     try {
       const out = await remoteCall({ op: "realpath", path: "." });
-      const home = typeof out.path === "string" ? out.path : "/";
-      remoteBackRef.current = [];
-      await refreshRemote(home);
+      if (typeof out.path === "string" && out.path) home = out.path;
     } catch (error) {
+      if (request !== remoteRequest.current) return;
       setRemoteError(String(error));
     }
+    if (request !== remoteRequest.current) return;
+    remoteBackRef.current = [];
+    await refreshRemote(home, true);
   }
 
   function backRemote() {
     const last = remoteBackRef.current.pop();
-    if (last) void refreshRemote(last);
+    if (last) void refreshRemote(last, true);
   }
 
   function openLocal(target: string) {
@@ -520,7 +535,7 @@ export default function SftpPanel({
     transfers.enqueue(sessionId, "upload", fullLocal, fullRemote, size, 0);
   }
 
-  /// 单文件下载派发（对齐 macOS 1.0.1）：写入目标为 `<local>.part`，按残片三分支定 offset；
+  /// 只处理最终名冲突，残片身份与续传位置由核心在打开远端后核对。
   /// 弹窗之前不得发起远端 stat，大小用目录列表已知值。silent 供目录递归使用：
   /// 不弹冲突窗，按拖放设置静默处理，本地已是完整文件视同跳过。
   async function downloadFile(
@@ -530,79 +545,16 @@ export default function SftpPanel({
     silent = false,
   ) {
     const size = knownSize;
-    const partPath = `${fullLocal}.part`;
-    const partStat = await statLocal(partPath);
-    const hasPart = Boolean(partStat && !partStat.isDir);
-    const partSize = partStat && !partStat.isDir ? partStat.size : 0;
     const localDest = await statLocal(fullLocal);
 
-    // 目录递归：跳过/覆盖优先于残片续传（对齐 Mac downloadDir）
-    if (silent) {
-      const behavior = settingsRef.current.dragDrop;
-      if (behavior === "skip") return;
-      if (behavior === "overwrite") {
-        transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
-        return;
-      }
-    }
-
-    // 仅残片：目标名尚不存在，无冲突，静默续传
-    if (hasPart && !localDest) {
-      transfers.enqueue(
-        sessionId,
-        "download",
-        fullLocal,
-        fullRemote,
-        size,
-        size > 0 && partSize > size ? 0 : partSize,
-      );
-      return;
-    }
-
     if (localDest) {
-      // 目录递归：按设置静默处理，不逐个弹窗
       if (silent) {
-        if (hasPart) {
-          transfers.enqueue(
-            sessionId,
-            "download",
-            fullLocal,
-            fullRemote,
-            size,
-            size > 0 && partSize > size ? 0 : partSize,
-          );
-          return;
-        }
-        if (localDest.isDir) {
-          // 目录无法做种子，按覆盖；收尾改名失败会报错并保留残片
-          transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
-          return;
-        }
-        // 本地已是完整文件：视同跳过
-        if (size > 0 && localDest.size >= size) return;
-        if (localDest.size > 0) {
-          // 1.0.0 残留半文件：改名成 .part 做种子后续传
-          let seeded = false;
-          try {
-            await invoke("local_rename", { old: fullLocal, new: partPath });
-            seeded = true;
-          } catch {
-            // 种子改名失败（文件被占用等）按重传处理，避免 Rust 报「续传残片缺失」
-          }
-          transfers.enqueue(
-            sessionId,
-            "download",
-            fullLocal,
-            fullRemote,
-            size,
-            seeded ? localDest.size : 0,
-          );
-          return;
-        }
+        const behavior = settingsRef.current.dragDrop;
+        if (behavior === "skip") return;
+        if (behavior !== "overwrite" && !localDest.isDir && size > 0 && localDest.size >= size) return;
         transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
         return;
       }
-
       const decision = await resolveConflict(baseName(fullRemote), false, size, localDest.size);
       if (decision.type === "skip") return;
       if (decision.type === "merge") {
@@ -633,21 +585,7 @@ export default function SftpPanel({
           );
           return;
         }
-        // 以 .part 为基数（并存时收尾原子改名覆盖最终名，全程不删文件）；
-        // 无 .part 时把旧文件改名成 .part 做种子（1.0.0 残留半文件升级路径）
-        let offset = 0;
-        if (hasPart) {
-          offset = size > 0 && partSize > size ? 0 : partSize;
-        } else if (localDest.size > 0) {
-          try {
-            await invoke("local_rename", { old: fullLocal, new: partPath });
-            offset = localDest.size;
-          } catch {
-            // 种子改名失败（文件被占用等）按重传处理，避免 Rust 报「续传残片缺失」
-            offset = 0;
-          }
-        }
-        transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, offset);
+        transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
         return;
       }
       if (decision.type === "rename") {
@@ -679,8 +617,8 @@ export default function SftpPanel({
     await uploadFile(fullLocal, fullRemote);
   }
 
-  async function downloadEntry(entry: Entry) {
-    const fullRemote = remoteJoin(remotePath, entry.name);
+  async function downloadEntry(entry: Entry, panePath = remotePath) {
+    const fullRemote = remoteJoin(panePath, entry.name);
     const fullLocal = localJoin(localPath, entry.name);
     if (entry.isDir) {
       const tree = await walkRemote(fullRemote);
@@ -739,6 +677,29 @@ export default function SftpPanel({
     }
     await walk(root, "");
     return { dirs, files };
+  }
+
+  // 页内拖动固定来源条目与路径，松手时按目标栏的当前目录派发。
+  async function dispatchDrop(target: PaneSide, drag: PaneDrag) {
+    if (!visible || drag.panelToken !== panelToken) return;
+    if (!remoteReady() || !localPath) {
+      onToast("info", t("sftp.remoteNotReady"));
+      return;
+    }
+    batchDecision.current = null;
+    try {
+      if (target === "local") {
+        await downloadEntry(drag.entry, drag.sourcePath);
+        await refreshLocal(localPath);
+      } else {
+        await uploadEntry(drag.entry, drag.sourcePath);
+        await refreshRemote(remotePath);
+      }
+    } catch (error) {
+      onToast("err", String(error));
+    } finally {
+      batchDecision.current = null;
+    }
   }
 
   // MARK: 远端操作
@@ -803,6 +764,7 @@ export default function SftpPanel({
   /// 远端文件：下载到暂存后打开；已有暂存则直接打开（下载在途只提示，不重复入队）
   async function openRemoteWithEditor(entry: Entry) {
     const fullRemote = remoteJoin(remotePath, entry.name);
+    const key = editKey(sessionId, fullRemote);
     const existing = getEdit(sessionId, fullRemote);
     if (existing) {
       if (existing.downloading) {
@@ -836,8 +798,9 @@ export default function SftpPanel({
     const baseMtime = Number(stat.mtime ?? 0);
     await invoke("local_mkdir_all", { path: localParent(staging) }).catch(() => {});
     // 入队前先登记 downloading 态：在途期间再点「打开」不会重复入队覆盖暂存
+    if (getEdit(sessionId, fullRemote)) return;
     putEdit({
-      key: `${sessionId}:${fullRemote}`,
+      key,
       sessionId,
       remotePath: fullRemote,
       staging,
@@ -845,6 +808,7 @@ export default function SftpPanel({
       baseMtime,
       lastSize: 0,
       lastMtime: 0,
+      lastDigest: "",
       dirty: false,
       uploading: false,
       downloading: true,
@@ -852,22 +816,33 @@ export default function SftpPanel({
     transfers.enqueue(sessionId, "download", staging, fullRemote, size, 0, (ok) => {
       if (!ok) {
         // 下载取消/失败：清掉在途登记，不留半截状态
-        deleteEdit(`${sessionId}:${fullRemote}`);
+        deleteEdit(key);
         return;
       }
-      void invoke<{ size: number; mtime: number } | null>("local_stat", { path: staging })
-        .then(async (localStat) => {
-          if (!localStat) return;
-          patchEdit(`${sessionId}:${fullRemote}`, {
-            lastSize: localStat.size,
-            lastMtime: localStat.mtime,
+      void invoke<StagingVersion | null>("editor_file_version", {
+        path: staging,
+      })
+        .then(async (localVersion) => {
+          if (!getEdit(sessionId, fullRemote)?.downloading) return;
+          if (!localVersion) {
+            deleteEdit(key);
+            onToast("err", t("sftp.edit.readFailed"));
+            return;
+          }
+          patchEdit(key, {
+            lastSize: localVersion.size,
+            lastMtime: localVersion.mtime,
+            lastDigest: localVersion.digest,
             downloading: false,
           });
           await invoke("open_with_app", { path: staging, app }).catch((error) =>
             onToast("err", String(error)),
           );
         })
-        .catch((error) => onToast("err", String(error)));
+        .catch((error) => {
+          deleteEdit(key);
+          onToast("err", String(error));
+        });
     });
   }
 
@@ -885,13 +860,18 @@ export default function SftpPanel({
     deleteEdit(entry.key);
   }
 
-  /// 回传：远端与基线不一致时弹三选；同一暂存同时只允许一条回传
+  /// 回传：远端与基线不一致时弹三选；同一暂存同时只允许一条回传。
+  /// 上传使用稳定快照；成功回执后只清理快照，保留编辑器工作文件和干净登记至会话结束，
+  /// 确认草稿仍是已上传版本才清除待回传状态，草稿再次保存则保持待回传。
   async function uploadEdit(fullRemote: string) {
+    const key = editKey(sessionId, fullRemote);
     const entry = getEdit(sessionId, fullRemote);
     if (!entry || entry.uploading) return;
-    patchEdit(entry.key, { uploading: true });
+    patchEdit(key, { uploading: true });
+    let snapshotPath = "";
     try {
       const stat = await remoteCall({ op: "stat", path: fullRemote }).catch(() => null);
+      if (!getEdit(sessionId, fullRemote)?.uploading) return;
       if (!stat) {
         onToast("err", t("sftp.edit.remoteMissing"));
         return;
@@ -902,7 +882,7 @@ export default function SftpPanel({
       if (size !== entry.baseSize || mtime !== entry.baseMtime) {
         const decision = await new Promise<EditConflictDecision>((resolve) => {
           addConflict({
-            key: entry.key,
+            key,
             sessionId,
             remotePath: fullRemote,
             name: baseName(fullRemote),
@@ -923,22 +903,77 @@ export default function SftpPanel({
       // 冲突决议耗时期间登记项可能被会话结束/放弃路径清掉：复查，防 0 字节覆盖链
       const fresh = getEdit(sessionId, fullRemote);
       if (!fresh) return;
-      const localSize = await invoke<number>("local_size", { path: entry.staging });
+      // 稳定快照：上传读取固定副本，编辑器在回执前再次保存（含同长度同 mtime 改写）不影响本次上传
+      const snapshot = await invoke<StagingSnapshot>(
+        "editor_snapshot_create",
+        { source: fresh.staging },
+      );
+      snapshotPath = snapshot.path;
+      if (!getEdit(sessionId, fullRemote)?.uploading) return;
       const ok = await new Promise<boolean>((resolve) => {
-        transfers.enqueue(sessionId, "upload", entry.staging, target, localSize, 0, resolve);
+        transfers.enqueue(sessionId, "upload", snapshotPath, target, snapshot.size, 0, resolve, baseName(fullRemote));
       });
-      if (!ok) return;
-      await invoke("local_remove", { path: entry.staging, isDir: false }).catch(() => {});
-      deleteEdit(entry.key);
-      onToast("ok", t("sftp.edit.uploaded", baseName(target)));
+      // 失败或取消也记录刚保存的版本，仍保留待回传标记。暂停的 4004 不触发回调。
+      // 原位/覆盖上传成功后把远端基线更新为上传后的远端状态，避免第二次回传误报冲突；
+      // 另存副本不改写原远端路径，原基线保持不变。
+      let nextBaseline: Partial<EditEntry> = {};
+      if (ok && target === fullRemote) {
+        const after = await remoteCall({ op: "stat", path: fullRemote }).catch(() => null);
+        if (after && Number(after.size) === snapshot.size) {
+          nextBaseline = {
+            baseSize: Number(after.size ?? 0),
+            baseMtime: Number(after.mtime ?? 0),
+          };
+        }
+      }
+      // 成功回执只清快照，不删除工作文件：再次保存的草稿仍保留在暂存位置。
+      // 在基线查询之后最后读取草稿版本，缩小确认与登记之间的窗口；
+      // 确认之后的新保存仍由持续轮询摘要比对重新标记为待回传。
+      const version = await invoke<StagingVersion | null>(
+        "editor_file_version",
+        { path: fresh.staging },
+      ).catch(() => null);
+      const latest = getEdit(sessionId, fullRemote);
+      if (!latest) return;
+      const baselineKnown = ok && (target !== fullRemote || nextBaseline.baseSize !== undefined);
+      if (baselineKnown && version && version.size === snapshot.size && version.digest === snapshot.digest) {
+        // 仍为本次已上传版本：标记干净并继续跟踪后续保存；工作文件保留到会话结束
+        patchEdit(key, {
+          ...nextBaseline,
+          lastSize: version.size,
+          lastMtime: version.mtime,
+          lastDigest: version.digest,
+          dirty: false,
+        });
+      } else {
+        // 无法确认草稿仍是已上传版本：保留为待回传，不丢再次保存的内容
+        patchEdit(key, {
+          ...nextBaseline,
+          ...(version
+            ? {
+                lastSize: version.size,
+                lastMtime: version.mtime,
+                lastDigest: version.digest,
+              }
+            : {}),
+          dirty: true,
+        });
+      }
+      if (ok) onToast("ok", t("sftp.edit.uploaded", baseName(target)));
+    } catch (error) {
+      onToast("err", String(error));
     } finally {
-      patchEdit(entry.key, { uploading: false });
+      // 快照清理与草稿清理分开：只删本次快照，工作文件保留
+      if (snapshotPath) {
+        await invoke("editor_snapshot_remove", { path: snapshotPath }).catch(() => {});
+      }
+      patchEdit(key, { uploading: false });
     }
   }
 
   async function discardRemoteEdit(fullRemote: string) {
     const entry = getEdit(sessionId, fullRemote);
-    if (!entry) return;
+    if (!entry || entry.uploading || entry.downloading) return;
     await discardEdit(entry);
   }
 
@@ -958,15 +993,6 @@ export default function SftpPanel({
 
   // MARK: 渲染
 
-  // 组件卸载（关 tab / 会话断开导致 SFTP 层卸载）时，移除该会话残留队列条目，
-  // 避免残留条目用失效 sessionId 逐条派发失败（对齐 macOS dropSession）
-  useEffect(() => {
-    return () => {
-      transfers.dropSession(sessionIdRef.current);
-    };
-    // 仅卸载时执行：分屏换焦只换 sessionId 不卸载组件
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // 传输完成后由窗口级队列回调刷新当前目录（remotePath/localPath 变化时重注册最新闭包）
   useEffect(() => {
@@ -987,6 +1013,7 @@ export default function SftpPanel({
     let unlisten: (() => void) | undefined;
 
     void getCurrentWebview().onDragDropEvent((event) => {
+      if (disposed) return;
       const payload = event.payload;
       const position = "position" in payload ? payload.position : null;
       const el = position
@@ -1014,6 +1041,10 @@ export default function SftpPanel({
         onToast("info", t("sftp.dragToRemote"));
         return;
       }
+      if (!remoteReady()) {
+        onToast("info", t("sftp.remoteNotReady"));
+        return;
+      }
       for (const item of paths) {
         void uploadFile(item, remoteJoin(remotePath, baseName(item))).catch((error) => {
           onToast("err", t("sftp.uploadFailedName", baseName(item), String(error)));
@@ -1025,6 +1056,7 @@ export default function SftpPanel({
     });
     return () => {
       disposed = true;
+      setExternalDrag(false);
       unlisten?.();
     };
     // remotePath 变化即重挂（上传目标目录取最新值）
@@ -1063,6 +1095,8 @@ export default function SftpPanel({
         <FilePane
           title={t("sftp.pane.local")}
           side="local"
+          panelToken={panelToken}
+          panelVisible={visible}
           path={localPath}
           entries={localEntries}
           loading={false}
@@ -1084,6 +1118,7 @@ export default function SftpPanel({
           onMkdir={() => setNewFolderSide("local")}
           dblClickTransfer={settings.sftpDblClickTransfer}
           onTransfer={(entry) => {
+            if (!remoteReady()) return;
             batchDecision.current = null;
             void uploadEntry(entry, localPath).finally(() => {
               batchDecision.current = null;
@@ -1097,37 +1132,7 @@ export default function SftpPanel({
             }).catch((error) => onToast("err", String(error)));
           }}
           onPerms={() => {}}
-          onDropEntry={(payload) => {
-            if (payload.side !== "remote") return;
-            batchDecision.current = null;
-            void (async () => {
-              for (const item of payload.items) {
-                const fullRemote = remoteJoin(payload.panePath, item.name);
-                if (item.isDir) {
-                  const tree = await walkRemote(fullRemote);
-                  const destRoot = localJoin(localPath, item.name);
-                  await invoke("local_mkdir_all", { path: destRoot }).catch(() => {});
-                  for (const dir of tree.dirs) {
-                    await invoke("local_mkdir_all", {
-                      path: localJoin(destRoot, dir),
-                    }).catch(() => {});
-                  }
-                  for (const file of tree.files) {
-                    await downloadFile(
-                      remoteJoin(fullRemote, file.rel),
-                      localJoin(localPath, item.name, file.rel),
-                      file.size,
-                      true,
-                    );
-                  }
-                } else {
-                  await downloadFile(fullRemote, localJoin(localPath, item.name));
-                }
-              }
-              batchDecision.current = null;
-              await refreshLocal(localPath);
-            })();
-          }}
+          onDropAt={dispatchDrop}
           onMenu={(entry, x, y) => setMenu({ x, y, side: "local", entry })}
         />
 
@@ -1136,6 +1141,9 @@ export default function SftpPanel({
         <FilePane
           title={t("sftp.pane.remote")}
           side="remote"
+          panelToken={panelToken}
+          panelVisible={visible}
+          key={remotePath}
           path={remotePath}
           entries={remoteEntries}
           loading={remoteLoading}
@@ -1155,7 +1163,7 @@ export default function SftpPanel({
           onUp={() => remotePath !== "/" && openRemote(remoteParent(remotePath))}
           onHome={() => void goRemoteHome()}
           onRefresh={() => void refreshRemote(remotePath)}
-          onMkdir={() => setNewFolderSide("remote")}
+          onMkdir={() => remoteReady() && setNewFolderSide("remote")}
           dblClickTransfer={settings.sftpDblClickTransfer}
           onTransfer={(entry) => {
             batchDecision.current = null;
@@ -1168,32 +1176,7 @@ export default function SftpPanel({
             void removeRemote(entry).catch((error) => onToast("err", String(error)));
           }}
           onPerms={(entry) => setPermTarget({ entry })}
-          onDropEntry={(payload) => {
-            if (payload.side !== "local") return;
-            batchDecision.current = null;
-            void (async () => {
-              for (const item of payload.items) {
-                const fullLocal = localJoin(payload.panePath, item.name);
-                if (item.isDir) {
-                  const tree = await walkLocal(fullLocal);
-                  const remoteBase = remoteJoin(remotePath, item.name);
-                  await remoteCall({ op: "mkdir", path: remoteBase }).catch(() => {});
-                  for (const dir of tree.dirs) {
-                    await remoteCall({ op: "mkdir", path: remoteJoin(remoteBase, dir) }).catch(
-                      () => {},
-                    );
-                  }
-                  for (const file of tree.files) {
-                    await uploadFile(file.path, remoteJoin(remoteBase, file.rel));
-                  }
-                } else {
-                  await uploadFile(fullLocal, remoteJoin(remotePath, item.name));
-                }
-              }
-              batchDecision.current = null;
-              await refreshRemote(remotePath);
-            })();
-          }}
+          onDropAt={dispatchDrop}
           onMenu={(entry, x, y) => setMenu({ x, y, side: "remote", entry })}
         />
       </div>
@@ -1218,7 +1201,9 @@ export default function SftpPanel({
               </button>
             ) : (
               <button
+                disabled={!remoteReady()}
                 onClick={() => {
+                  if (!remoteReady()) return;
                   if (menu.side === "local") void uploadEntry(menu.entry, localPath);
                   else void downloadEntry(menu.entry);
                   setMenu(null);
@@ -1241,6 +1226,7 @@ export default function SftpPanel({
               ) : editByRemote.get(remoteJoin(remotePath, menu.entry.name))?.dirty ? (
                 <>
                   <button
+                    disabled={editByRemote.get(remoteJoin(remotePath, menu.entry.name))?.uploading}
                     onClick={() => {
                       const fullRemote = remoteJoin(remotePath, menu.entry.name);
                       setMenu(null);
@@ -1251,6 +1237,7 @@ export default function SftpPanel({
                   </button>
                   <button
                     className="danger-text"
+                    disabled={editByRemote.get(remoteJoin(remotePath, menu.entry.name))?.uploading}
                     onClick={() => {
                       const fullRemote = remoteJoin(remotePath, menu.entry.name);
                       setMenu(null);
@@ -1381,15 +1368,20 @@ export default function SftpPanel({
 
 // MARK: 单栏
 
-type DropPayload = {
-  side: PaneSide;
-  panePath: string;
-  items: { name: string; isDir: boolean }[];
+type PaneDrag = {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  entry: Entry;
+  active: boolean;
+  /// 拖动起点所在来源目录（按拖动开始时固定，不被中途刷新改写）
+  sourcePath: string;
+  panelToken: string;
 };
 
 
-/// 页内拖动源栏标记（两栏实例共享，目标栏高亮判定用）
-let paneDragFrom: PaneSide | null = null;
+/// 页内拖动源栏标记（同一面板两栏实例共享，目标栏高亮判定用）
+let activePaneDrag: { side: PaneSide; panelToken: string } | null = null;
 
 /// 拖动浮签（跟随指针的 ghost）
 let dragGhost: HTMLDivElement | null = null;
@@ -1412,6 +1404,18 @@ function moveGhost(x: number, y: number) {
 function removeGhost() {
   dragGhost?.remove();
   dragGhost = null;
+}
+
+/// 释放本栏发起的拖动状态：只清理自己登记的共享标记与浮签
+function releasePaneDrag(drag: PaneDrag, side: PaneSide) {
+  if (drag.active) removeGhost();
+  if (
+    activePaneDrag &&
+    activePaneDrag.side === side &&
+    activePaneDrag.panelToken === drag.panelToken
+  ) {
+    activePaneDrag = null;
+  }
 }
 function FilePane({
   title,
@@ -1441,12 +1445,16 @@ function FilePane({
   dblClickTransfer,
   onDelete,
   onPerms,
-  onDropEntry,
+  onDropAt,
+  panelToken,
+  panelVisible,
   onMenu,
 }: {
   title: string;
   /// 栏侧（title 已入 L10n，判定一律用本字段）
   side: PaneSide;
+  panelToken: string;
+  panelVisible: boolean;
   path: string;
   entries: Entry[];
   loading: boolean;
@@ -1475,7 +1483,7 @@ function FilePane({
   onRename: (entry: Entry) => void;
   onDelete: (entry: Entry) => void;
   onPerms: (entry: Entry) => void;
-  onDropEntry: (payload: DropPayload) => void;
+  onDropAt: (target: PaneSide, drag: PaneDrag) => void;
   onMenu: (entry: Entry, x: number, y: number) => void;
 }) {
   const t = useT();
@@ -1491,69 +1499,85 @@ function FilePane({
   const [dragOver, setDragOver] = useState(false);
   const ownSide = side;
   /// 页内拖拽自实现（dragDropEnabled 开启后 HTML5 dragstart 被原生拖放拦截）：
-  /// 模块级：页内拖动源栏标记（两栏实例共享，目标栏高亮用）
-  /// pointerdown 记录起点，move 超阈值激活 ghost，up 时按落点栏派发
-  const dragRef = useRef<{
-    startX: number;
-    startY: number;
-    entry: Entry;
-    active: boolean;
-  } | null>(null);
+  /// 两栏共享模块级拖动标记（目标栏高亮用）；pointerdown 记录起点与会话来源，
+  /// move 超阈值激活 ghost，up 时按真实落点的目标栏派发，负载保留来源路径与会话身份。
+  const dragRef = useRef<PaneDrag | null>(null);
+  const dropRef = useRef(onDropAt);
+  dropRef.current = onDropAt;
 
   useEffect(() => {
+    if (!panelVisible) {
+      setDragOver(false);
+      return;
+    }
     function paneSideAt(x: number, y: number): PaneSide | null {
       const el = document.elementFromPoint(x, y);
       const pane = el?.closest(".sftp-pane") as HTMLElement | null;
-      return (pane?.dataset.side as PaneSide | undefined) ?? null;
+      if (!pane || pane.dataset.panelToken !== panelToken) return null;
+      const found = pane.dataset.side as PaneSide | undefined;
+      return found === "local" || found === "remote" ? found : null;
     }
     function onMove(event: PointerEvent) {
       const drag = dragRef.current;
-      if (!drag) return;
+      if (!drag || drag.pointerId !== event.pointerId) return;
       if (!drag.active && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) {
         return;
       }
       drag.active = true;
-      paneDragFrom = ownSide;
+      activePaneDrag = { side: ownSide, panelToken: drag.panelToken };
       ensureGhost(drag);
       moveGhost(event.clientX, event.clientY);
     }
     function onUp(event: PointerEvent) {
       const drag = dragRef.current;
+      if (drag && drag.pointerId !== event.pointerId) return;
       dragRef.current = null;
-      paneDragFrom = null;
-      removeGhost();
       setDragOver(false);
-      if (!drag?.active) return;
-      const side = paneSideAt(event.clientX, event.clientY);
-      if (side && side !== ownSide) {
-        onDropEntry({
-          side: ownSide,
-          panePath: path,
-          items: [{ name: drag.entry.name, isDir: drag.entry.isDir }],
-        });
-      }
+      if (!drag) return;
+      releasePaneDrag(drag, ownSide);
+      if (!drag.active) return;
+      const targetSide = paneSideAt(event.clientX, event.clientY);
+      if (targetSide && targetSide !== ownSide) dropRef.current(targetSide, drag);
+    }
+    function onCancel(event: PointerEvent) {
+      const drag = dragRef.current;
+      if (drag && drag.pointerId !== event.pointerId) return;
+      dragRef.current = null;
+      setDragOver(false);
+      if (drag) releasePaneDrag(drag, ownSide);
     }
     // 目标栏高亮：两栏共享的 move 监听按落点亮自己
     function onHover(event: PointerEvent) {
-      if (!paneDragFrom) return;
+      if (!activePaneDrag) {
+        setDragOver(false);
+        return;
+      }
       const side = paneSideAt(event.clientX, event.clientY);
-      setDragOver(paneDragFrom !== ownSide && side === ownSide);
+      setDragOver(
+        activePaneDrag.panelToken === panelToken && activePaneDrag.side !== ownSide && side === ownSide,
+      );
     }
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointermove", onHover);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
     return () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointermove", onHover);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      // 卸载时清理本栏发起的未完成拖动，避免残留浮签或跨会话落点
+      const drag = dragRef.current;
+      dragRef.current = null;
+      if (drag) releasePaneDrag(drag, ownSide);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ownSide, path, onDropEntry]);
+  }, [ownSide, panelVisible, panelToken]);
 
   return (
     <div
       className={`sftp-pane ${dragOver ? "drag-over" : ""}`}
       data-side={ownSide}
+      data-panel-token={panelToken}
     >
       <div className="sftp-nav">
         <span className="sftp-cap">{title}</span>
@@ -1606,10 +1630,13 @@ function FilePane({
               // 左键记录拖动起点（move 超阈值激活；点击/双击不受影响）
               if (event.button !== 0) return;
               dragRef.current = {
+                pointerId: event.pointerId,
                 startX: event.clientX,
                 startY: event.clientY,
                 entry,
                 active: false,
+                sourcePath: path,
+                panelToken,
               };
             }}
           >

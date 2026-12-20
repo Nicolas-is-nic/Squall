@@ -28,6 +28,10 @@
 | 认证形态手写编解码，输出 serde 外部标签形状（`{"Password": {...}}`、`"Agent"`） | `app/Sources/Squall/Core/SquallCore.swift` 的 `SshAuthSwift` |
 | 改 Rust 侧 `SessionConfig`、`SshConfig` 字段时同步改这里的结构体与 `CodingKeys` | `rust/crates/core/src/ssh.rs` 的 `SshConfig` |
 
+## 建连提示关闭
+
+`TerminalTabView.promptDismissal` 按提示编号一次性消费关闭操作。主机拒绝、遮罩和 Esc 通过 `SessionStore.disconnectPane` 终止本次会话并清除重试。只清界面会让 Rust 继续等待，等待答复不消耗网络超时。交互问题为零时 `answer([])` 是正常提交。正常提交应先捕获本轮回答，旧关闭回调不可断开下一轮。`SessionLifecycleTests` 核对两类提示、零问题、重复和迟到关闭，`ssh.rs` 的回环测试检查等待解除和重建连接。
+
 ## 断线处理
 
 断线不调 `close()`：收到 `session_closed` 时由 `deliver` 主动结束各旁路事件流，让消费者退出并清理队列。规则见 AGENTS.md 契约 19，代码在 `app/Sources/Squall/Session/TerminalSession.swift` 的 `deliver`。

@@ -2,10 +2,25 @@ import AppKit
 import SwiftUI
 import SwiftTerm
 
+/// 每个窗格只持有自己的终端引用，搜索和菜单不遍历窗口中的其他终端。
+@MainActor
+final class TerminalViewReference {
+    weak var view: SquallTerminalView?
+}
+
 // MARK: - Squall 终端视图（右键捕获子类）
 
 final class SquallTerminalView: TerminalView {
     var onRightClick: ((NSPoint) -> Void)?
+    var isInputTarget = false
+
+    func requestInputFocus() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isInputTarget, !self.overlayHitTestGate else { return }
+            self.window?.makeFirstResponder(self)
+        }
+    }
+
     /// 左键点击回调（分屏焦点跟随；先于 SwiftTerm 自身处理）
     var onFocusPick: (() -> Void)?
     /// 浮层命中门：设置抽屉/管理器/模态等 SwiftUI 浮层打开时置 true，
@@ -51,6 +66,8 @@ final class SquallTerminalView: TerminalView {
 /// 链接点击走默认处理器（cmd+点击）、终端主题应用（3.2 联动）。
 struct TerminalViewRepresentable: NSViewRepresentable {
     let session: TerminalSession
+    var terminalReference: TerminalViewReference? = nil
+    var isInputTarget = true
     var onRightClick: ((NSPoint) -> Void)?
     var onFocusPick: (() -> Void)?
     /// 浮层命中门（见 SquallTerminalView.overlayHitTestGate 注释）
@@ -71,6 +88,8 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         view.terminalDelegate = context.coordinator
         // 终端配色：按当前 UI 主题应用（3.2；UI 暗 → 琥珀暗，UI 亮 → 纸白）
         Self.applyTerminalTheme(to: view)
+        terminalReference?.view = view
+        view.isInputTarget = isInputTarget
         view.onRightClick = onRightClick
         view.onFocusPick = onFocusPick
         view.overlayHitTestGate = overlayHitTestGate
@@ -88,19 +107,22 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         context.coordinator.streamTask = streamTask
 
         // 视图就绪后请求焦点，键盘输入直达
-        DispatchQueue.main.async { [weak view] in
-            view?.window?.makeFirstResponder(view)
-        }
+        view.requestInputFocus()
         return view
     }
     func updateNSView(_ nsView: SquallTerminalView, context: Context) {
         Self.applyTerminalTheme(to: nsView)
         Self.applyAppearance(to: nsView, fontSize: fontSize, scrollback: scrollback,
                              cursorStyleKey: cursorStyleKey, cursorBlink: cursorBlink)
+        let shouldFocus = isInputTarget && (!nsView.isInputTarget
+            || (nsView.overlayHitTestGate && !overlayHitTestGate))
+        nsView.isInputTarget = isInputTarget
+        terminalReference?.view = nsView
         nsView.onRightClick = onRightClick
         nsView.onFocusPick = onFocusPick
         nsView.overlayHitTestGate = overlayHitTestGate
         nsView.trailingHitInset = trailingHitInset
+        if shouldFocus { nsView.requestInputFocus() }
     }
 
     /// 外观下发：逐项比对后应用。没有比对时每次 body 求值都会重建调色板并触发终端重排

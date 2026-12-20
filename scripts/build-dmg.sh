@@ -25,6 +25,7 @@ STAGE="$ROOT/agent_scripts/tmp/dmg-stage"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
+codesign --verify --strict --deep "$STAGE/Squall.app"
 ln -s /Applications "$STAGE/Applications"
 
 echo "[dmg] 生成 $DMG ..."

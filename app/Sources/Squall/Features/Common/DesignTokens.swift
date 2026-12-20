@@ -37,22 +37,22 @@ extension ThemePalette {
     var priHoverBg: Color { isDark ? Color(hex: 0xffc472) : Color(hex: 0xc97a05) }
     /// tab 关闭按钮 hover 文字
     var closeHoverText: Color { Color(hex: 0xff6b6b) }
-    /// tab 关闭按钮 hover 底（8% 透明）
-    var closeHoverBg: Color { Color(hex: 0xff6b6b, alpha: 0x1f) }
-    /// 树节点搜索命中高亮底
-    var searchHitBg: Color { Color(hex: 0xffb454, alpha: 0x52) }
-    /// toast 边框（成功/警告/错误）
-    var toastSuccessBorder: Color { Color(hex: 0x3fd68f, alpha: 0x73) }
-    var toastWarnBorder: Color { Color(hex: 0xffb454, alpha: 0x8c) }
-    var toastErrorBorder: Color { Color(hex: 0xf2555a, alpha: 0x8c) }
+    /// 标签关闭按钮的悬停背景
+    var closeHoverBg: Color { Color(hex: 0xff6b6b, alpha: 0x1f / 255.0) }
+    /// 树节点的搜索命中背景
+    var searchHitBg: Color { Color(hex: 0xffb454, alpha: 0x52 / 255.0) }
+    /// 成功、警告和错误提示的边框
+    var toastSuccessBorder: Color { Color(hex: 0x3fd68f, alpha: 0x73 / 255.0) }
+    var toastWarnBorder: Color { Color(hex: 0xffb454, alpha: 0x8c / 255.0) }
+    var toastErrorBorder: Color { Color(hex: 0xf2555a, alpha: 0x8c / 255.0) }
     /// 下拉选项选中底：暗 #2a2216 / 亮 #f7ecd9
     var dropdownSelectedBg: Color { isDark ? Color(hex: 0x2a2216) : Color(hex: 0xf7ecd9) }
     /// 下拉选中文字：暗 amber / 亮 #b26a00
     var dropdownSelectedText: Color { isDark ? amber : Color(hex: 0xb26a00) }
     /// 下拉选项 hover 底：暗 #1c2534 / 亮 #f0f3f7
     var dropdownHoverBg: Color { isDark ? Color(hex: 0x1c2534) : Color(hex: 0xf0f3f7) }
-    /// home 行分隔（line 45% 透明 #2a354773）
-    var rowSeparator: Color { isDark ? Color(hex: 0x2a3547, alpha: 0x45) : Color(hex: 0xd4dbe4, alpha: 0.45) }
+    /// 首页行分隔线，暗色主题使用字节值，亮色主题使用小数
+    var rowSeparator: Color { isDark ? Color(hex: 0x2a3547, alpha: 0x45 / 255.0) : Color(hex: 0xd4dbe4, alpha: 0.45) }
 
     // ---- 阴影规格（3.3：亮色减弱）----
     struct ShadowSpec {

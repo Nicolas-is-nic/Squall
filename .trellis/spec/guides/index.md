@@ -5,7 +5,7 @@
 | 指南 | 解决什么 | 何时读 |
 |---|---|---|
 | [code-reuse-thinking-guide.md](./code-reuse-thinking-guide.md) | macOS 与 Windows 两端对应物对照表 | 新增或修改主题、文案、布局、队列、模型等两端共有的能力之前 |
-| [cross-layer-thinking-guide.md](./cross-layer-thinking-guide.md) | 事件、错误码、C ABI、Tauri 命令、数据字段五类契约变更的跨端同步顺序 | 改动触及 `common/` 契约文件或跨层接口之前 |
+| [cross-layer-thinking-guide.md](./cross-layer-thinking-guide.md) | 事件、错误码、C ABI、Tauri 命令与数据字段的同步顺序，以及终端协议、SFTP、外部编辑、目录拖放和隧道启停的验收约定 | 改动触及 `common/` 契约文件或跨层接口之前 |
 
 ## 何时必须停下来查指南
 

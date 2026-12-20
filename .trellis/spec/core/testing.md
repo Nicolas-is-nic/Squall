@@ -19,6 +19,13 @@
 | `#[tokio::test]` 内不得直接调用会 `block_on` 全局 runtime 的函数（如 `Session::close`），放进 `std::thread::spawn(...).join()` | `rust/crates/core/src/tunnel.rs` 的「会话关闭连坐取消隧道」 |
 | 远端用进程内测试服务代替，不依赖真实主机 | `rust/crates/core/src/tunnel.rs` 的 `TestServer`、`rust/crates/core/src/sftp.rs` 的 `FsServer` |
 
+## 传输边界回归
+
+| 入口 | 输入与判据 |
+| --- | --- |
+| `squall_zmodem` 的 `feed_incoming` | 已缓存的部分帧头计入消费量。按 `feed_zmodem_receiver` 的方式仅重送尚未消费的后缀。`tests.rs` 的 `check_splits` 对空和非空 `ZCRCE` 后的 `ZEOF` 逐位置拆分并逐字节输入，内容、应答、消费位置和事件次数都要与单块一致 |
+| `sftp.rs` 的 `run_download` 和 `verified_partial` | 同一会话独占取走已停写记录。核对时取消或读取失败须交还记录，保留已有同键登记。取消优先报 4004，单独读错按本地或远端错误上报。不得把读错当作内容不符。重新继续从头核对全部前缀，复用时只留最终文件，内容不符时保留旧件另下。用 `ReadProbe` 在实际读取时注入中断 |
+
 ## 运行
 
 命令见 AGENTS.md「COMMANDS」的 Rust 测试、Rust lint 两行；真实主机测试的运行方式写在 `rust/crates/core/tests/chain_proxy_real.rs` 文件头。

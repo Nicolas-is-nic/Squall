@@ -71,8 +71,8 @@ struct MainWindowView: View {
                             // 参考实现行为是聚焦 home 语义，这里关闭选中会话的入口在 tab 上
                             store.selectedTabID = nil
                         },
-                        sftpAvailable: currentSshSession != nil,
-                        sftpActive: currentTabShowsSftp && currentSshSession != nil,
+                        sftpAvailable: currentSftpSession != nil || currentTabShowsSftp,
+                        sftpActive: currentTabShowsSftp && currentSftpSession != nil,
                         onToggleSftp: {
                             // SFTP 页为每 tab 独立状态（新会话默认终端页，互不影响传输）
                             if let id = store.selectedTabID {
@@ -81,8 +81,8 @@ struct MainWindowView: View {
                                 // SwiftUI 丢弃，导致每次求值重建新实例（面板跳回初始路径 /、
                                 // 事件订阅被顶掉、列表等待者孤儿化挂死——传输后跳根目录的根因）
                                 if let item = store.tabItems.first(where: { $0.id == id }),
-                                   item.kind == "ssh", item.showsSftp,
-                                   let session = item.session {
+                                   item.showsSftp,
+                                   let session = store.sftpSession(for: item) {
                                     _ = sftpStore(for: session)
                                 }
                             }
@@ -365,9 +365,12 @@ struct MainWindowView: View {
         }
         .onChange(of: store.sessionStates) { _ in syncTelemetry() }
         .onChange(of: store.sessionMetas) { _ in syncTelemetry() }
-        .onChange(of: focusedPaneKey) { _ in syncTelemetry() }
+        .onChange(of: focusedPaneKey) { _ in
+            syncTelemetry()
+            pruneSftpStores()
+        }
         // SFTP 缓存剪枝：会话换掉（断线重连）或窗格关闭后，旧 store 必须释放
-        .onChange(of: store.tabItems.map(\.id)) { _ in pruneSftpStores() }
+        .onChange(of: store.sessions.map(\.id)) { _ in pruneSftpStores() }
         .onChange(of: store.sessionStates) { _ in pruneSftpStores() }
         // 全局 toast 层（5.9）：最高层级
         .overlay {
@@ -438,6 +441,12 @@ struct MainWindowView: View {
             return session
         }
         return nil
+    }
+
+    private var currentSftpSession: TerminalSession? {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }) else { return nil }
+        return store.sftpSession(for: item)
     }
 
     /// 当前选中 tab 的 SFTP 页开关状态（每 tab 独立）
@@ -523,7 +532,7 @@ struct MainWindowView: View {
         // 否则该页只剩空背景（面板创建只发生在切换按钮的回调里）
         store.pruneClosedMarks()
         for item in store.tabItems where item.showsSftp {
-            for session in item.panes.compactMap(\.session) where sftpStores[session.id] == nil {
+            if let session = store.sftpSession(for: item), sftpStores[session.id] == nil {
                 _ = sftpStore(for: session)
             }
         }
@@ -569,9 +578,7 @@ struct MainWindowView: View {
         HomeView(
             bookmarks: bookmarksStore,
             onConnectBookmark: { bookmark in
-                var cfg = bookmarksStore.config(for: bookmark)
-                SettingsStore.shared.apply(to: &cfg)
-                store.newSession(cfg, bookmarkID: bookmark.id)
+                store.newSession(bookmarksStore.config(for: bookmark), bookmarkID: bookmark.id)
             },
             onOpenManager: { showManager = true },
             onNewHost: {
@@ -635,7 +642,7 @@ struct MainWindowView: View {
                             .accessibilityHidden(!(item.id == store.selectedTabID && !item.showsSftp))
                         // 面板只读缓存里的 store（创建只发生在切换按钮的事件上下文）；
                         // 打开过即随 tab 保活，切回终端页不销毁（传输不中断）
-                        if item.kind == "ssh", let session = item.session,
+                        if let session = store.sftpSession(for: item),
                            let sftp = sftpStores[session.id] {
                             SftpPanelView(store: sftp, transfers: transfers, editor: sftp.editor)
                                 .opacity(item.id == store.selectedTabID && item.showsSftp ? 1 : 0)
@@ -683,6 +690,8 @@ struct MainWindowView: View {
                                 // 焦点环只在分屏时画：单窗格传 nil（TerminalTabView 的 Bool? 语义），
                                 // 此前无条件传 Bool 导致单窗格也描一圈 wave 蓝线（注释与实现不一致）
                                 focused: item.panes.count > 1 ? (paneIdx == item.focusedPane) : nil,
+                                isInputTarget: item.id == store.selectedTabID
+                                    && paneIdx == item.focusedPane && !item.showsSftp,
                                 onFocus: { store.focusPane(session) },
                                 onOpenQuickCommands: { quickSidebarOpen.toggle() },
                                 onOpenBroadcast: { showBroadcast = true },
@@ -723,7 +732,6 @@ struct MainWindowView: View {
                                 onRetry: { store.retryReconnectNow(slotID: slot.id) },
                                 onCancel: {
                                     store.cancelReconnect(slotID: slot.id)
-                                    if let session = slot.session { store.endPaneSession(session) }
                                 }
                             )
                             .padding(24)
@@ -794,10 +802,7 @@ struct MainWindowView: View {
     /// 执行克隆：聚焦窗格配置 → 新标签（单窗格）；远端 cwd 不跟随（协议限制，预期行为）
     private func performClone(tabID: UUID) {
         cloneTabID = nil
-        guard let item = store.tabItems.first(where: { $0.id == tabID }),
-              item.panes.indices.contains(item.focusedPane),
-              let cfg = item.panes[item.focusedPane].reconnectConfig else { return }
-        store.newSession(cfg, title: item.title)
+        store.cloneTab(tabID: tabID)
     }
 }
 /// 分屏窗格关闭钮（M5a：多窗格时右上角常显 ×；仅关该窗格并降级布局）

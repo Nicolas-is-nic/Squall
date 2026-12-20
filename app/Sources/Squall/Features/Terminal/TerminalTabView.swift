@@ -18,6 +18,8 @@ struct TerminalTabView: View {
     @ObservedObject private var settings = SettingsStore.shared
     /// 分屏焦点环（M5a；nil = 单窗格不画）
     var focused: Bool? = nil
+    /// 仅当前可见标签的焦点槽可在创建或更新时请求第一响应者。
+    var isInputTarget = true
     /// 点击窗格回调（分屏焦点跟随；单窗格无影响）
     var onFocus: (() -> Void)? = nil
 
@@ -30,6 +32,7 @@ struct TerminalTabView: View {
     /// 右侧命中排除宽（快速命令侧栏占位，1.3.1）：侧栏开时传其宽度，终端让出该区域命中
     var trailingHitInset: CGFloat = 0
 
+    @State private var terminalReference = TerminalViewReference()
     @State private var showSearch = false
     @State private var searchTerm = ""
 
@@ -73,6 +76,8 @@ struct TerminalTabView: View {
             ZStack(alignment: .topLeading) {
                 TerminalViewRepresentable(
                     session: session,
+                    terminalReference: terminalReference,
+                    isInputTarget: isInputTarget,
                     onRightClick: { screenPoint in
                         showContextMenu(at: screenPoint, in: geo)
                     },
@@ -165,7 +170,8 @@ struct TerminalTabView: View {
         // MARK: host key 确认模态（5.10）
         .overlay {
             if let prompt = hostKeyPrompt {
-                SquallModal(title: L10n.t("ssh.hostkey.title"), width: 460, onDismiss: { hostKeyPrompt = nil }) {
+                let reject = Self.promptDismissal(prompt, current: $hostKeyPrompt, disconnect: disconnect)
+                SquallModal(title: L10n.t("ssh.hostkey.title"), width: 460, onDismiss: reject) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(prompt.knownKind == "changed"
                              ? L10n.t("ssh.hostkey.changed", prompt.host)
@@ -179,22 +185,21 @@ struct TerminalTabView: View {
                             .textSelection(.enabled)
                             .lineLimit(2)
                         ModalButtonRow(
-                                cancelTitle: L10n.t("common.reject"),
-                                onCancel: {
-                                    Task { try? await session.confirmHostKey(accept: false, writeKnownHosts: false) }
-                                    hostKeyPrompt = nil
-                                },
+                            cancelTitle: L10n.t("common.reject"),
+                            onCancel: reject,
                             extraTitle: L10n.t("ssh.hostkey.acceptOnce"),
                             onExtra: {
-                                Task { try? await session.confirmHostKey(accept: true, writeKnownHosts: false) }
+                                guard hostKeyPrompt?.id == prompt.id else { return }
                                 hostKeyPrompt = nil
+                                Task { try? await session.confirmHostKey(accept: true, writeKnownHosts: false) }
                             },
                             onConfirm: {
+                                guard hostKeyPrompt?.id == prompt.id else { return }
+                                hostKeyPrompt = nil
                                 Task {
                                     try? await session.confirmHostKey(accept: true, writeKnownHosts: true)
                                     ToastManager.shared.show(.success, L10n.t("toast.knownHostsSaved"))
                                 }
-                                hostKeyPrompt = nil
                             }
                         )
                     }
@@ -205,8 +210,12 @@ struct TerminalTabView: View {
         // MARK: 2FA 应答模态（5.10）
         .overlay {
             if let prompt = authPrompt {
+                let cancel = Self.promptDismissal(prompt, current: $authPrompt) {
+                    answers = []
+                    disconnect()
+                }
                 SquallModal(title: prompt.name.isEmpty ? L10n.t("ssh.authprompt.title") : prompt.name,
-                            onDismiss: { authPrompt = nil }) {
+                            onDismiss: cancel) {
                     VStack(alignment: .leading, spacing: 10) {
                         if !prompt.instruction.isEmpty {
                             Text(prompt.instruction)
@@ -221,16 +230,35 @@ struct TerminalTabView: View {
                         HStack {
                             Spacer()
                             SquallPrimaryButton(title: L10n.t("ssh.connect")) {
-                                let final = prompt.prefillPassword && prompt.prompts.count == 1 && answers[0].isEmpty
-                                    ? nil // 留空由 Rust 端预填逻辑处理
-                                    : answers
-                                Task { try? await session.answer(final ?? answers) }
+                                guard authPrompt?.id == prompt.id else { return }
+                                let responses = answers
                                 authPrompt = nil
+                                answers = []
+                                Task { try? await session.answer(responses) }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    // 空问题列表的空答复仍是有效提交。取消时主动断开这次连接，同时停止该槽位的重试。
+    static func promptDismissal<Prompt: Identifiable>(_ prompt: Prompt, current: Binding<Prompt?>,
+                                                       disconnect: @escaping () -> Void) -> () -> Void {
+        {
+            guard current.wrappedValue?.id == prompt.id else { return }
+            current.wrappedValue = nil
+            disconnect()
+        }
+    }
+
+    private func disconnect() {
+        if let store {
+            store.disconnectPane(session)
+        } else {
+            onClose()
+            Task { await session.close() }
         }
     }
 
@@ -244,22 +272,15 @@ struct TerminalTabView: View {
         let y = viewFrame.height - (screenPoint.y - winFrame.origin.y - viewFrame.minY)
 
         // 捕获终端视图引用执行复制/粘贴/清缓冲
-        guard let termView = NSApp.keyWindow?.firstResponder as? TerminalView ?? findTerminalView() else {
+        guard let termView = findTerminalView() else {
             contextMenu = ContextMenuState(point: CGPoint(x: x, y: y), entries: baseEntries(termView: nil))
             return
         }
         contextMenu = ContextMenuState(point: CGPoint(x: x, y: y), entries: baseEntries(termView: termView))
     }
 
-    /// 从视图层级找 SwiftTerm 终端视图
     private func findTerminalView() -> TerminalView? {
-        guard let contentView = NSApp.keyWindow?.contentView else { return nil }
-        var stack: [NSView] = [contentView]
-        while let view = stack.popLast() {
-            if let terminal = view as? TerminalView { return terminal }
-            stack.append(contentsOf: view.subviews)
-        }
-        return nil
+        terminalReference.view
     }
 
     private func baseEntries(termView: TerminalView?) -> [ContextMenuEntry] {
@@ -270,10 +291,7 @@ struct TerminalTabView: View {
             .item(label: L10n.t("ctx.clearBuffer")) { termView?.terminal.clearScrollback() },
             .separator,
             .item(label: L10n.t("ctx.disconnect"), danger: true) {
-                Task {
-                    // 只关会话；session_closed 事件流负责 toast 与 tab 移除
-                    try? await session.close()
-                }
+                disconnect()
             },
             .separator,
             .item(label: L10n.t("ctx.zmodemSend")) { pickAndSend(zmodem: true) },
@@ -287,23 +305,32 @@ struct TerminalTabView: View {
 
     /// 文件选择 + 发起 zmodem/trzsz 发送
     private func pickAndSend(zmodem: Bool) {
+        guard let window = NSApp.keyWindow, window.attachedSheet == nil else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
-        guard panel.runModal() == .OK else { return }
-        let paths = panel.urls.map(\.path)
-        guard !paths.isEmpty else { return }
         let s = session
-        Task.detached {
-            do {
-                if zmodem {
-                    try s.zmodemSendBridge(paths)
-                } else {
-                    try s.trzszSendBridge(paths)
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK else { return }
+            let paths = panel.urls.map(\.path)
+            guard !paths.isEmpty else { return }
+            Task { @MainActor in
+                do {
+                    try await Task.detached {
+                        if zmodem {
+                            try s.zmodemSendBridge(paths)
+                        } else {
+                            try s.trzszSendBridge(paths)
+                        }
+                    }.value
+                } catch {
+                    // 多选时失败列表可能超过提示条的三行限制。
+                    let alert = NSAlert()
+                    alert.messageText = L10n.t(zmodem ? "xfer.zmodem.failed" : "xfer.trzsz.failed")
+                    alert.informativeText = String(describing: error)
+                    alert.beginSheetModal(for: window, completionHandler: nil)
                 }
-            } catch {
-                await ToastManager.shared.show(.error, "\(error)")
             }
         }
     }

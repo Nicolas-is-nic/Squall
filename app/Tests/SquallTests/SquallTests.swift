@@ -33,19 +33,23 @@ final class SquallTests: XCTestCase {
 /// 端到端：本地 zsh 会话经 C ABI → actor → AsyncStream 全链路收发（M0-9 冒烟）
 final class TerminalSessionE2ETests: XCTestCase {
     func test本地会话端到端收发() async throws {
-        let session = try TerminalSession(config: SessionConfigSwift.local(shell: "/bin/zsh"))
+        var config = SessionConfigSwift(kind: "local", command: "/bin/sh", ssh: nil)
+        // 非交互命令循环，不读取个人 shell 启动文件；仅执行本测试发送的固定命令。
+        config.args = ["-c", "while IFS= read -r line; do eval \"$line\"; done"]
+        let session = try TerminalSession(config: config)
         await session.start()
 
         let stream = await session.subscribeData()
         let got = expectation(description: "收到回显 marker")
+        let finished = expectation(description: "观察者消费到流终止")
 
+        let lateMarker = Data("squall-after-close-probe".utf8)
+        // 消费到流结束，不能在见到首个标记后退出或提前取消观察者。
         let consumer = Task {
-            for await chunk in stream {
-                if chunk.range(of: Data("squall-e2e-marker".utf8)) != nil {
-                    got.fulfill()
-                    break
-                }
-            }
+            let observation = await observeTerminalOutput(stream, marker: Data("\nsquall-e2e-marker".utf8),
+                                                           forbidden: lateMarker, onMarker: { got.fulfill() })
+            finished.fulfill()
+            return observation
         }
 
         // 等订阅建立后再写入，避免数据在订阅前被丢弃
@@ -53,13 +57,13 @@ final class TerminalSessionE2ETests: XCTestCase {
         try await session.write(Data("echo squall-e2e-marker\n".utf8))
 
         await fulfillment(of: [got], timeout: 10)
-        consumer.cancel()
         await session.close()
-
-        let closedEvent = expectation(description: "会话关闭后不再产出")
-        try await Task.sleep(nanoseconds: 200_000_000)
-        closedEvent.fulfill()
-        await fulfillment(of: [closedEvent], timeout: 1)
+        // 不把关闭前已排进 AsyncStream 的块误判成迟到数据；探针只在 close 返回后发送。
+        try await session.write(Data("echo squall-after-close-probe\n".utf8))
+        await fulfillment(of: [finished], timeout: 2)
+        consumer.cancel() // 仅在关流观察期限结束后兜底，避免失败路径挂住测试进程。
+        let observation = await consumer.value
+        XCTAssertTrue(observation.valid, "观察器收到了关闭后探针：\(observation.output)")
     }
     /// 回归（1.3.2）：输出块必须按到达顺序进入会话 actor，逐块投递不得乱序。
     /// 输出约 108 KB，至少跨 13 个读泵块（8192 字节一块），能放大紧邻两块互换的概率
@@ -212,7 +216,7 @@ final class TerminalSessionE2ETests: XCTestCase {
         let today = Date()
         let mine = Bookmark(title: "本机", host: "same", username: "u", authKind: "password",
                             lastConnectedAt: today)
-        store.save(mine, password: "")
+        try store.save(mine, password: "")
         // 新增条目：导入连接时间应还原
         let importedAt = Date(timeIntervalSince1970: 1600000000)
         let json = """

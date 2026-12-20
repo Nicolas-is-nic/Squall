@@ -1,0 +1,12 @@
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"复核共享接口与两端同步证据。"}
+{"file":".trellis/spec/core/index.md","reason":"核对 Rust 构建和检查要求。"}
+{"file":".trellis/spec/core/testing.md","reason":"区分本地测试、环境依赖和实际覆盖。"}
+{"file":".trellis/spec/core/ffi-and-session.md","reason":"复核会话状态和回调生命周期的判断。"}
+{"file":".trellis/spec/core/errors-and-events.md","reason":"核对错误与事件的分类依据。"}
+{"file":".trellis/spec/macos/index.md","reason":"核对 macOS 质量标准及实机验收范围。"}
+{"file":".trellis/spec/macos/c-abi-bridge.md","reason":"复核桥接与订阅的处理结果。"}
+{"file":".trellis/spec/macos/storage.md","reason":"核对数据隔离与资源加载要求。"}
+{"file":".trellis/spec/windows/index.md","reason":"核对 Windows 宿主和前端的检查范围。"}
+{"file":".trellis/spec/windows/tauri-host.md","reason":"复核命令和事件的处理结果。"}
+{"file":".trellis/spec/windows/persistence-and-types.md","reason":"复核字段名称与数据兼容性。"}
+{"file":".trellis/spec/windows/react-ui.md","reason":"核对组件交互与平台约定。"}

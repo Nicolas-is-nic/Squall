@@ -14,7 +14,6 @@ use crate::error::ScError;
 use crate::session::Session;
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -46,6 +45,8 @@ impl TunnelKind {
 
 /// 隧道运行态资源
 enum TunnelResource {
+    /// L/D 监听由注册表中的状态持有，取消时直接释放端口。
+    Listener(tokio::net::TcpListener),
     /// R：已向服务端注册的转发（地址 + 实际端口）
     RemoteForward { addr: String, port: u32 },
 }
@@ -57,21 +58,39 @@ pub(crate) struct TunnelState {
     /// 目标地址（L/D 为远端目标；R 为本地回连目标）
     pub dest_host: String,
     pub dest_port: u16,
-    /// 监听地址（L/D 关闭时自拨唤醒 accept 用）
-    pub bind_host: String,
     /// 实际监听/注册端口（bind_port 为 0 时由系统分配）
     pub actual_port: Mutex<u32>,
-    cancel: AtomicBool,
+    /// 取消广播：L/D 的 accept 循环直接等待，关闭会话或单停时无须流量即可唤醒
+    cancel_tx: tokio::sync::watch::Sender<bool>,
     resource: Mutex<Option<TunnelResource>>,
 }
 
 impl TunnelState {
-    pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
+    /// 取消与登记共用一把锁。立即释放本地监听，远端注册交给调用方异步撤销。
+    fn cancel(&self) -> Option<(String, u32)> {
+        let mut resource = self.resource.lock().unwrap();
+        self.cancel_tx.send_replace(true);
+        match resource.take() {
+            Some(TunnelResource::RemoteForward { addr, port }) => Some((addr, port)),
+            _ => None,
+        }
     }
 
-    pub fn is_cancelled(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst)
+    fn is_cancelled(&self) -> bool {
+        *self.cancel_tx.borrow()
+    }
+
+    async fn accept(&self) -> Option<tokio::net::TcpStream> {
+        // 一次非阻塞轮询结束就释放锁，等待下一次唤醒时不持有监听或锁。
+        std::future::poll_fn(|cx| {
+            let resource = self.resource.lock().unwrap();
+            match resource.as_ref() {
+                Some(TunnelResource::Listener(listener)) => {
+                    listener.poll_accept(cx).map(|result| result.ok().map(|(tcp, _)| tcp))
+                }
+                _ => std::task::Poll::Ready(None),
+            }
+        }).await
     }
 
     /// R 转发回连路由：远程监听端口匹配
@@ -182,31 +201,29 @@ where
         kind,
         dest_host: dest_host.clone(),
         dest_port,
-        bind_host: bind_host.clone(),
         actual_port: Mutex::new(0),
-        cancel: AtomicBool::new(false),
+        cancel_tx: tokio::sync::watch::channel(false).0,
         resource: Mutex::new(None),
     });
     session.tunnels.register(Arc::clone(&state));
+    if session.is_closed() {
+        // 建连返回前会话已关闭：避免登记表已清空后漏掉本次取消。
+        session.tunnels.remove(id);
+        state.cancel();
+        return Err(ScError::new(codes::PEER_CLOSED, "会话已关闭"));
+    }
 
     match kind {
-        TunnelKind::Local => {
-            let session_arc = session.clone();
-            let state_arc = Arc::clone(&state);
+        TunnelKind::Local | TunnelKind::Dynamic => {
             crate::ssh::runtime().spawn(async move {
-                if let Err(e) = run_local(session_arc.clone(), state_arc, handle, &bind_host, bind_port, &dest_host, dest_port, false).await {
-                    session_arc.emit_event("tunnel_state", &json!({
-                        "tunnel_id": id, "state": "failed", "message": e.message,
-                    }));
-                }
-            });
-        }
-        TunnelKind::Dynamic => {
-            let session_arc = session.clone();
-            let state_arc = Arc::clone(&state);
-            crate::ssh::runtime().spawn(async move {
-                if let Err(e) = run_local(session_arc.clone(), state_arc, handle, &bind_host, bind_port, &dest_host, dest_port, true).await {
-                    session_arc.emit_event("tunnel_state", &json!({
+                let result = run_local(
+                    session.clone(), Arc::clone(&state), handle, &bind_host, bind_port,
+                    &dest_host, dest_port, kind == TunnelKind::Dynamic,
+                ).await;
+                if let Err(e) = result
+                    && session.tunnels.remove(id).is_some()
+                {
+                    session.emit_event("tunnel_state", &json!({
                         "tunnel_id": id, "state": "failed", "message": e.message,
                     }));
                 }
@@ -218,18 +235,35 @@ where
             crate::ssh::runtime().spawn(async move {
                 match handle.tcpip_forward(&bind_host, bind_port as u32).await {
                     Ok(bound) => {
-                        *state_arc.actual_port.lock().unwrap() = bound;
-                        *state_arc.resource.lock().unwrap() =
-                            Some(TunnelResource::RemoteForward { addr: bind_host.clone(), port: bound });
-                        session_arc.emit_event("tunnel_state", &json!({
-                            "tunnel_id": id, "state": "active", "message": format!("{bind_host}:{bound}"),
-                        }));
+                        // 固定端口成功应答可能不带端口号，此时使用请求端口。
+                        let actual = if bound == 0 { bind_port as u32 } else { bound };
+                        // 注册结果与取消共用资源锁：先成功则发布 active 后由停止撤销一次；
+                        // 已取消则跳过 active，并由本任务撤销迟到的远端注册一次。
+                        let published = {
+                            let mut resource = state_arc.resource.lock().unwrap();
+                            if state_arc.is_cancelled() || session_arc.is_closed() {
+                                false
+                            } else {
+                                *state_arc.actual_port.lock().unwrap() = actual;
+                                *resource = Some(TunnelResource::RemoteForward {
+                                    addr: bind_host.clone(), port: actual,
+                                });
+                                session_arc.emit_event("tunnel_state", &json!({
+                                    "tunnel_id": id, "state": "active", "message": format!("{bind_host}:{actual}"),
+                                }));
+                                true
+                            }
+                        };
+                        if !published {
+                            let _ = handle.cancel_tcpip_forward(&bind_host, actual).await;
+                        }
                     }
                     Err(e) => {
-                        session_arc.tunnels.remove(id);
-                        session_arc.emit_event("tunnel_state", &json!({
-                            "tunnel_id": id, "state": "failed", "message": format!("远程转发注册失败: {e}"),
-                        }));
+                        if session_arc.tunnels.remove(id).is_some() {
+                            session_arc.emit_event("tunnel_state", &json!({
+                                "tunnel_id": id, "state": "failed", "message": format!("远程转发注册失败: {e}"),
+                            }));
+                        }
                     }
                 }
             });
@@ -238,7 +272,6 @@ where
     Ok(id)
 }
 
-/// 关闭隧道（sc_tunnel_close 后端；幂等）
 /// 关闭隧道（sc_tunnel_close 后端；幂等）
 pub(crate) fn tunnel_close(session: &'static Session, id: u64) -> Result<(), ScError> {
     tunnel_shutdown(session, id)
@@ -257,12 +290,9 @@ where
     let Some(state) = session.tunnels.remove(id) else {
         return Ok(()); // 不存在视为已关闭（幂等）
     };
-    state.cancel();
-    let resource = state.resource.lock().unwrap().take();
-    if let Some(TunnelResource::RemoteForward { addr, port }) = resource
-        && let Some(ssh) = session.ssh.lock().unwrap().as_ref()
+    if let Some((addr, port)) = state.cancel()
+        && let Some(handle) = session.ssh.lock().unwrap().as_ref().map(|ssh| ssh.handle.clone())
     {
-        let handle = ssh.handle.clone();
         let session_arc = session.clone();
         crate::ssh::runtime().spawn(async move {
             let _ = handle.cancel_tcpip_forward(&addr, port).await;
@@ -272,14 +302,11 @@ where
         });
         return Ok(());
     }
-    // L/D：自拨一次监听端口唤醒 accept 循环（其检视取消位后退出）
-    let host = state.bind_host.clone();
-    let port = *state.actual_port.lock().unwrap();
+    // L/D：取消广播已直接唤醒 accept 并释放监听；R 注册尚未完成时同样直接报告关闭，
+    // 迟到成功由注册任务按取消结果撤销。
+    let session_arc = session.clone();
     crate::ssh::runtime().spawn(async move {
-        if port > 0 {
-            let _ = tokio::net::TcpStream::connect((host.as_str(), port as u16)).await;
-        }
-        session.emit_event("tunnel_state", &json!({
+        session_arc.emit_event("tunnel_state", &json!({
             "tunnel_id": id, "state": "closed",
         }));
     });
@@ -301,51 +328,74 @@ async fn run_local<S>(
 where
     S: std::ops::Deref<Target = Session> + Clone + Send + 'static,
 {
-    let listener = tokio::net::TcpListener::bind((bind_host, bind_port))
-        .await
-        .map_err(|e| ScError::new(codes::LOCAL_IO, format!("隧道监听失败: {e}")))?;
+    let mut cancel_rx = state.cancel_tx.subscribe();
+    // 停止可能早于本任务调度，先检查已保留的取消值。
+    if state.is_cancelled() || session.is_closed() {
+        return Ok(());
+    }
+    let listener = tokio::select! {
+        biased;
+        _ = cancel_rx.wait_for(|cancelled| *cancelled) => return Ok(()),
+        bound = tokio::net::TcpListener::bind((bind_host, bind_port)) => {
+            bound.map_err(|e| ScError::new(codes::LOCAL_IO, format!("隧道监听失败: {e}")))?
+        }
+    };
     let actual = listener.local_addr().map_err(|e| ScError::new(codes::LOCAL_IO, e.to_string()))?.port();
-    *state.actual_port.lock().unwrap() = actual as u32;
 
-    session.emit_event("tunnel_state", &json!({
-        "tunnel_id": state.id, "state": "active", "message": format!("{bind_host}:{actual}"),
-    }));
+    {
+        let mut resource = state.resource.lock().unwrap();
+        if state.is_cancelled() || session.is_closed() {
+            return Ok(());
+        }
+        *resource = Some(TunnelResource::Listener(listener));
+        *state.actual_port.lock().unwrap() = actual as u32;
+        session.emit_event("tunnel_state", &json!({
+            "tunnel_id": state.id, "state": "active", "message": format!("{bind_host}:{actual}"),
+        }));
+    }
 
     loop {
-        let (tcp, _peer) = match listener.accept().await {
-            Ok(v) => v,
-            Err(_) => break,
-        };
         if state.is_cancelled() || session.is_closed() {
             break;
         }
-        let handle = Arc::clone(&handle);
-        let state_arc = Arc::clone(&state);
-        let session_ref = session.clone();
-        let dest_host = dest_host.to_string();
-        crate::ssh::runtime().spawn(async move {
-            if state_arc.is_cancelled() || session_ref.is_closed() {
-                return;
-            }
-            let (target_host, target_port, mut tcp) = if socks {
-                match socks5_handshake(tcp).await {
-                    Ok(v) => v,
-                    Err(_) => return,
+        tokio::select! {
+            biased;
+            _ = cancel_rx.wait_for(|cancelled| *cancelled) => break,
+            accepted = state.accept() => {
+                let Some(tcp) = accepted else { break };
+                if state.is_cancelled() || session.is_closed() {
+                    break;
                 }
-            } else {
-                (dest_host.clone(), dest_port, tcp)
-            };
-            let channel = match handle
-                .channel_open_direct_tcpip(&target_host, target_port as u32, "127.0.0.1", 0)
-                .await
-            {
-                Ok(c) => c,
-                Err(_) => return,
-            };
-            let mut chan_stream = channel.into_stream();
-            let _ = tokio::io::copy_bidirectional(&mut tcp, &mut chan_stream).await;
-        });
+                let handle = Arc::clone(&handle);
+                let state_arc = Arc::clone(&state);
+                let session_ref = session.clone();
+                let dest_host = dest_host.to_string();
+                crate::ssh::runtime().spawn(async move {
+                    if state_arc.is_cancelled() || session_ref.is_closed() {
+                        return;
+                    }
+                    let (target_host, target_port, mut tcp) = if socks {
+                        match socks5_handshake(tcp).await {
+                            Ok(v) => v,
+                            Err(_) => return,
+                        }
+                    } else {
+                        (dest_host.clone(), dest_port, tcp)
+                    };
+                    let channel = match handle
+                        .channel_open_direct_tcpip(&target_host, target_port as u32, "127.0.0.1", 0)
+                        .await
+                    {
+                        Ok(c) => c,
+                        Err(_) => return,
+                    };
+                    let mut chan_stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut tcp, &mut chan_stream).await;
+                });
+            }
+        }
     }
+    state.resource.lock().unwrap().take();
     Ok(())
 }
 
@@ -424,11 +474,29 @@ mod tests {
     use super::*;
     use russh::server::Server as _;
     use russh::server::Session as SrvSession;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    /// 远程转发测试控制：可延迟应答、拒绝注册，并记录注册/撤销次数与端口
+    #[derive(Default)]
+    struct ForwardControl {
+        reject: bool,
+        attempts: AtomicUsize,
+        cancels: AtomicUsize,
+        forwarded_ports: Mutex<Vec<u32>>,
+        cancel_ports: Mutex<Vec<u32>>,
+        /// 处理 tcpip_forward 前释放一次，测试据此确认服务端已收到请求
+        started: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+        /// 延迟应答门：处理 tcpip_forward 时等待一个许可后再返回
+        gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    }
 
     /// 测试服务器共享态：远程转发监听任务登记
     #[derive(Clone, Default)]
     struct Shared {
         forwards: std::sync::Arc<Mutex<HashMap<u32, tokio::task::JoinHandle<()>>>>,
+        replies: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+        ctl: std::sync::Arc<ForwardControl>,
     }
 
     #[derive(Clone)]
@@ -484,6 +552,31 @@ mod tests {
             Ok(())
         }
 
+        // 测试客户端在挂接后写入指令，服务端才发送协议首帧。
+        async fn data(
+            &mut self,
+            channel: russh::ChannelId,
+            data: &[u8],
+            session: &mut SrvSession,
+        ) -> Result<(), Self::Error> {
+            match data {
+                b"start-zmodem" => {
+                    session.data(channel, squall_zmodem::header::zrqinit_header().encode())?;
+                }
+                b"start-trzsz" => {
+                    let act = squall_trzsz::encode_buffer(b"{}");
+                    session.data(channel, format!("::TRZSZ:TRANSFER:#ACT:{act}\n").into_bytes())?;
+                }
+                b"resume-terminal" => session.data(channel, b"terminal-ready".to_vec())?,
+                _ => {
+                    if let Some(tx) = &self.shared.replies {
+                        let _ = tx.send(data.to_vec());
+                    }
+                }
+            }
+            Ok(())
+        }
+
         async fn channel_open_direct_tcpip(
             &mut self,
             channel: russh::Channel<russh::server::Msg>,
@@ -512,12 +605,25 @@ mod tests {
             port: &mut u32,
             session: &mut SrvSession,
         ) -> Result<bool, Self::Error> {
+            let ctl = std::sync::Arc::clone(&self.shared.ctl);
+            ctl.attempts.fetch_add(1, Ordering::SeqCst);
+            if let Some(started) = &ctl.started {
+                started.add_permits(1);
+            }
+            if let Some(gate) = &ctl.gate {
+                let permit = gate.acquire().await.expect("测试门不应关闭");
+                permit.forget();
+            }
+            if ctl.reject {
+                return Ok(false);
+            }
             // 测试服务器：回调即返（保证转发应答先行），accept 循环后台经 Handle 开回连通道
             let listener = tokio::net::TcpListener::bind((address, *port as u16)).await?;
             let bound = listener.local_addr()?.port();
             if *port == 0 {
                 *port = bound as u32;
             }
+            ctl.forwarded_ports.lock().unwrap().push(bound as u32);
             let addr = address.to_string();
             let handle = session.handle();
             let shared = self.shared.clone();
@@ -546,8 +652,13 @@ mod tests {
             port: u32,
             _session: &mut SrvSession,
         ) -> Result<bool, Self::Error> {
-            if let Some(task) = self.shared.forwards.lock().unwrap().remove(&port) {
+            let ctl = std::sync::Arc::clone(&self.shared.ctl);
+            ctl.cancel_ports.lock().unwrap().push(port);
+            ctl.cancels.fetch_add(1, Ordering::SeqCst);
+            let task = self.shared.forwards.lock().unwrap().remove(&port);
+            if let Some(task) = task {
                 task.abort();
+                let _ = task.await;
             }
             Ok(true)
         }
@@ -578,13 +689,17 @@ mod tests {
 
     /// 起进程内 SSH 服务器，返回端口与关停句柄
     async fn ssh_server() -> (u16, ()) {
+        ssh_server_with(Shared::default()).await
+    }
+
+    async fn ssh_server_with(shared: Shared) -> (u16, ()) {
         let config = Arc::new(russh::server::Config {
             keys: vec![russh::keys::PrivateKey::from_openssh(TEST_KEY).unwrap()],
             ..Default::default()
         });
         let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = socket.local_addr().unwrap().port();
-        let mut sh = TestServer { shared: Shared::default() };
+        let mut sh = TestServer { shared };
         tokio::spawn(async move {
             let server = sh.run_on_socket(config, &socket);
             let _ = server.await;
@@ -646,6 +761,138 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         panic!("隧道应在 4 秒内激活");
+    }
+
+    /// 捕获 tunnel_state 负载；列表经 Box::leak 保活到进程结束，后台回调晚到也安全。
+    fn capture_tunnel_events(session: &'static Session) -> &'static Mutex<Vec<serde_json::Value>> {
+        let events: &'static Mutex<Vec<serde_json::Value>> =
+            Box::leak(Box::new(Mutex::new(Vec::new())));
+        extern "C" fn collect(user: *mut std::ffi::c_void, bytes: *const std::ffi::c_char, len: usize) {
+            // 安全：user 指向 Box::leak 保活的互斥列表，回调期间列表有效。
+            type EventList = Mutex<Vec<serde_json::Value>>;
+            let events = unsafe { &*user.cast::<EventList>() };
+            // 安全：回调契约保证 bytes 在 len 范围内可读，且内容仅在本次回调有效。
+            let text = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), len) };
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(text)
+                && value.get("type").and_then(|v| v.as_str()) == Some("tunnel_state")
+                && let Some(payload) = value.get("payload")
+            {
+                events.lock().unwrap().push(payload.clone());
+            }
+        }
+        session.set_event_cb(collect, std::ptr::from_ref(events).cast_mut().cast());
+        events
+    }
+
+    fn tunnel_states(events: &Mutex<Vec<serde_json::Value>>, id: u64) -> Vec<String> {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event["tunnel_id"].as_u64() == Some(id))
+            .filter_map(|event| event["state"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    async fn wait_tunnel_state(
+        events: &Mutex<Vec<serde_json::Value>>,
+        id: u64,
+        state: &str,
+    ) -> serde_json::Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(found) = events
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|event| event["tunnel_id"].as_u64() == Some(id) && event["state"].as_str() == Some(state))
+            {
+                return found.clone();
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "等待隧道 {id} 状态 {state} 超时，现有状态: {:?}",
+                tunnel_states(events, id),
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn wait_until<F: FnMut() -> bool>(mut condition: F, what: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if condition() {
+                return;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "等待超时: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn port_is_bindable(port: u16) -> bool {
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+    }
+
+    async fn wait_port_bindable(port: u16) {
+        wait_until(|| port_is_bindable(port), &format!("端口 {port} 释放")).await;
+    }
+
+    async fn acquire_async_signal(semaphore: &tokio::sync::Semaphore) {
+        let permit = tokio::time::timeout(Duration::from_secs(3), semaphore.acquire())
+            .await
+            .expect("等待测试信号超时")
+            .expect("测试信号量不应关闭");
+        permit.forget();
+    }
+
+    fn close_session(session: &'static Session) {
+        // close 可能等待运行时任务，测试在 tokio 上下文中放到独立线程执行。
+        std::thread::spawn(move || session.close()).join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn 已挂接通道异步协议回包与取消后输出() {
+        type Output = tokio::sync::mpsc::UnboundedSender<Vec<u8>>;
+        extern "C" fn collect(user: *mut std::ffi::c_void, bytes: *const u8, len: usize) {
+            // 安全：上下文由测试持有到关闭完成，立即复制回调内有效的数据。
+            let (tx, data) = unsafe { (&*user.cast::<Output>(), std::slice::from_raw_parts(bytes, len)) };
+            let _ = tx.send(data.to_vec());
+        }
+        let (answers, mut replies) = tokio::sync::mpsc::unbounded_channel();
+        let (port, _) = ssh_server_with(Shared { replies: Some(answers), ..Default::default() }).await;
+        let session = make_session(port).await;
+        let (tx, mut output) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        struct CloseOnDrop(&'static Session);
+        impl Drop for CloseOnDrop {
+            fn drop(&mut self) {
+                self.0.close();
+            }
+        }
+        // 即便断言失败，也先关闭回调入口，再释放发送端。
+        let _guard = CloseOnDrop(session);
+        session.set_data_cb(collect, std::ptr::from_ref(&tx).cast_mut().cast());
+        let limit = std::time::Duration::from_secs(3);
+        tokio::task::spawn_blocking(move || session.write(b"start-zmodem")).await.unwrap().unwrap();
+        let reply = tokio::time::timeout(limit, replies.recv()).await.unwrap().unwrap();
+        assert_eq!(reply, squall_zmodem::Receiver::new().drain_outgoing());
+        tokio::task::spawn_blocking(move || {
+            crate::xfer::cancel(session, "zmodem").unwrap();
+            session.write(b"resume-terminal").unwrap();
+        }).await.unwrap();
+        assert_eq!(tokio::time::timeout(limit, output.recv()).await.unwrap().unwrap(), b"terminal-ready");
+        assert!(!session.is_closed());
+        tokio::task::spawn_blocking(move || session.write(b"start-trzsz")).await.unwrap().unwrap();
+        tokio::time::timeout(limit, async {
+            loop {
+                let reply = replies.recv().await.unwrap();
+                if reply.starts_with(b"#ACT:") { break; }
+            }
+        }).await.unwrap();
+        tokio::task::spawn_blocking(move || {
+            crate::xfer::cancel(session, "trzsz").unwrap();
+            session.write(b"resume-terminal").unwrap();
+        }).await.unwrap();
+        assert_eq!(tokio::time::timeout(limit, output.recv()).await.unwrap().unwrap(), b"terminal-ready");
     }
 
     #[tokio::test]
@@ -796,5 +1043,205 @@ mod tests {
         std::thread::spawn(move || session.close()).join().unwrap();
         assert!(session.is_closed());
         assert!(session.tunnels.get(id).is_none(), "关闭后注册表应清空");
+    }
+
+    #[tokio::test]
+    async fn 远程转发延迟注册先停止后撤销一次且不报告活动() {
+        let started = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let ctl = std::sync::Arc::new(ForwardControl {
+            started: Some(std::sync::Arc::clone(&started)),
+            gate: Some(std::sync::Arc::clone(&gate)),
+            ..Default::default()
+        });
+        let shared = Shared { ctl: std::sync::Arc::clone(&ctl), ..Default::default() };
+        let (srv_port, _srv) = ssh_server_with(shared).await;
+        let echo = echo_server().await;
+        let session = make_session(srv_port).await;
+        let events = capture_tunnel_events(session);
+        let id = tunnel_new(
+            session,
+            &json!({"kind": "R", "bind_host": "127.0.0.1", "bind_port": 0,
+                    "dest_host": "127.0.0.1", "dest_port": echo}),
+        )
+        .unwrap();
+        acquire_async_signal(&started).await;
+
+        // 服务端应答仍被延迟门挡住时先停止，释放门后迟到成功必须撤销一次且不报 active。
+        tunnel_close(session, id).unwrap();
+        gate.add_permits(1);
+        wait_until(|| ctl.cancels.load(Ordering::SeqCst) == 1, "迟到注册应被撤销一次").await;
+        wait_tunnel_state(events, id, "closed").await;
+        let forwarded = ctl.forwarded_ports.lock().unwrap().clone();
+        let cancelled = ctl.cancel_ports.lock().unwrap().clone();
+        assert_eq!(forwarded.len(), 1);
+        assert_eq!(cancelled, forwarded, "远端撤销端口应与注册端口一致");
+        let states = tunnel_states(events, id);
+        assert!(
+            !states.iter().any(|state| state == "active" || state == "failed"),
+            "迟到成功不应报告活动或失败: {states:?}"
+        );
+        assert_eq!(states.iter().filter(|state| *state == "closed").count(), 1, "{states:?}");
+        assert!(!session.is_closed(), "应保持原 SSH 会话在线");
+        assert!(session.ssh.lock().unwrap().is_some(), "SSH 传输仍应挂接");
+        assert!(session.tunnels.get(id).is_none());
+        wait_port_bindable(forwarded[0] as u16).await;
+        close_session(session);
+    }
+
+    #[tokio::test]
+    async fn 远程转发先成功后停止撤销一次并可复用端口() {
+        let shared = Shared::default();
+        let ctl = std::sync::Arc::clone(&shared.ctl);
+        let (srv_port, _srv) = ssh_server_with(shared).await;
+        let echo = echo_server().await;
+        let session = make_session(srv_port).await;
+        let events = capture_tunnel_events(session);
+        let id = tunnel_new(
+            session,
+            &json!({"kind": "R", "bind_host": "127.0.0.1", "bind_port": 0,
+                    "dest_host": "127.0.0.1", "dest_port": echo}),
+        )
+        .unwrap();
+        let port = wait_active(session, id).await;
+        wait_tunnel_state(events, id, "active").await;
+        tunnel_close(session, id).unwrap();
+        wait_until(|| ctl.cancels.load(Ordering::SeqCst) == 1, "首次停止应撤销一次").await;
+        wait_tunnel_state(events, id, "closed").await;
+        assert_eq!(*ctl.cancel_ports.lock().unwrap(), vec![port as u32]);
+        assert!(session.tunnels.get(id).is_none());
+        assert!(!session.is_closed());
+        wait_port_bindable(port).await;
+
+        // 使用首次分配的固定端口再次注册，覆盖固定端口应答归一化与端口复用。
+        let id2 = tunnel_new(
+            session,
+            &json!({"kind": "R", "bind_host": "127.0.0.1", "bind_port": port,
+                    "dest_host": "127.0.0.1", "dest_port": echo}),
+        )
+        .unwrap();
+        let port2 = wait_active(session, id2).await;
+        assert_eq!(port2, port, "固定端口注册应归一化为请求端口");
+        wait_tunnel_state(events, id2, "active").await;
+        tunnel_close(session, id2).unwrap();
+        wait_until(|| ctl.cancels.load(Ordering::SeqCst) == 2, "复用后停止应再次撤销一次").await;
+        wait_tunnel_state(events, id2, "closed").await;
+        assert_eq!(*ctl.cancel_ports.lock().unwrap(), vec![port as u32, port as u32]);
+        assert_eq!(*ctl.forwarded_ports.lock().unwrap(), vec![port as u32, port as u32]);
+        assert!(session.tunnels.get(id2).is_none());
+        assert!(!session.is_closed());
+        wait_port_bindable(port).await;
+        close_session(session);
+    }
+
+    #[tokio::test]
+    async fn 远程转发拒绝注册报告失败且不撤销() {
+        let ctl = std::sync::Arc::new(ForwardControl { reject: true, ..Default::default() });
+        let shared = Shared { ctl: std::sync::Arc::clone(&ctl), ..Default::default() };
+        let (srv_port, _srv) = ssh_server_with(shared).await;
+        let echo = echo_server().await;
+        let session = make_session(srv_port).await;
+        let events = capture_tunnel_events(session);
+        let id = tunnel_new(
+            session,
+            &json!({"kind": "R", "bind_host": "127.0.0.1", "bind_port": 0,
+                    "dest_host": "127.0.0.1", "dest_port": echo}),
+        )
+        .unwrap();
+        let failed = wait_tunnel_state(events, id, "failed").await;
+        assert!(
+            failed["message"].as_str().is_some_and(|message| message.contains("远程转发注册失败")),
+            "失败事件应说明注册失败: {failed}"
+        );
+        let states = tunnel_states(events, id);
+        assert!(!states.iter().any(|state| state == "active" || state == "closed"), "{states:?}");
+        assert!(session.tunnels.get(id).is_none(), "拒绝后应移除登记");
+        assert_eq!(ctl.attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(ctl.cancels.load(Ordering::SeqCst), 0);
+        assert!(ctl.forwarded_ports.lock().unwrap().is_empty());
+        assert!(!session.is_closed());
+
+        // 已拒绝后再关闭保持幂等，不触发远端撤销。
+        tunnel_close(session, id).unwrap();
+        assert_eq!(ctl.cancels.load(Ordering::SeqCst), 0);
+        close_session(session);
+    }
+
+    async fn stop_and_session_close_release(kind: &str) {
+        let shared = Shared::default();
+        let (srv_port, _srv) = ssh_server_with(shared).await;
+        let echo = echo_server().await;
+        let session = make_session(srv_port).await;
+        let events = capture_tunnel_events(session);
+        let cfg = |port: u16| {
+            json!({
+                "kind": kind,
+                "bind_host": "127.0.0.1",
+                "bind_port": port,
+                "dest_host": if kind == "D" { "" } else { "127.0.0.1" },
+                "dest_port": if kind == "D" { 0 } else { echo },
+            })
+        };
+
+        // 单停：无任何流量时关闭，直接唤醒 accept 并释放监听。
+        let id = tunnel_new(session, &cfg(0)).unwrap();
+        let port = wait_active(session, id).await;
+        wait_tunnel_state(events, id, "active").await;
+        tunnel_close(session, id).unwrap();
+        assert!(port_is_bindable(port), "单停返回后应能立即绑定原端口");
+        wait_tunnel_state(events, id, "closed").await;
+        assert!(session.tunnels.get(id).is_none());
+        assert!(!session.is_closed(), "单停不应关闭会话");
+        assert!(session.ssh.lock().unwrap().is_some());
+
+        // 会话关闭：无流量仍在监听时关闭会话，cancel_all 直接唤醒并释放监听。
+        let id2 = tunnel_new(session, &cfg(0)).unwrap();
+        let port2 = wait_active(session, id2).await;
+        wait_tunnel_state(events, id2, "active").await;
+        close_session(session);
+        assert!(session.is_closed());
+        assert!(session.tunnels.get(id2).is_none(), "关闭后注册表应清空");
+        assert!(port_is_bindable(port2), "会话关闭返回后应能立即绑定原端口");
+    }
+
+    #[tokio::test]
+    async fn 本地隧道无流量单停与关闭会话均释放监听() {
+        stop_and_session_close_release("L").await;
+    }
+
+    #[tokio::test]
+    async fn 动态隧道无流量单停与关闭会话均释放监听() {
+        stop_and_session_close_release("D").await;
+    }
+
+    #[tokio::test]
+    async fn 取消先于监听任务调度时不遗失信号() {
+        let shared = Shared::default();
+        let (srv_port, _srv) = ssh_server_with(shared).await;
+        let session = make_session(srv_port).await;
+        let handle = {
+            let ssh = session.ssh.lock().unwrap();
+            ssh.as_ref().unwrap().handle.clone()
+        };
+        let state = std::sync::Arc::new(TunnelState {
+            id: 999,
+            kind: TunnelKind::Local,
+            dest_host: "127.0.0.1".to_string(),
+            dest_port: 1,
+            actual_port: Mutex::new(0),
+            cancel_tx: tokio::sync::watch::channel(false).0,
+            resource: Mutex::new(None),
+        });
+        let observed = std::sync::Arc::clone(&state);
+        state.cancel();
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            run_local(session, state, handle, "127.0.0.1", 0, "127.0.0.1", 1, false),
+        )
+        .await
+        .expect("预取消应直接返回而不等待连接");
+        assert!(result.is_ok());
+        assert_eq!(*observed.actual_port.lock().unwrap(), 0, "预取消不应发布活动端口");
+        close_session(session);
     }
 }

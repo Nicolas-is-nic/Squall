@@ -47,7 +47,13 @@ final class BookmarkStore: ObservableObject {
     private let keychainService = "local.squall.bookmark"
     private let dataDir: String
 
-    init(directory: String? = nil) {
+    private let defaults: UserDefaults
+    private let useLegacyKeychain: Bool
+
+    init(directory: String? = nil, defaults: UserDefaults = .standard, useLegacyKeychain: Bool = true) {
+        self.defaults = defaults
+        self.useLegacyKeychain = useLegacyKeychain
+        emptyFolders = defaults.stringArray(forKey: Self.emptyFoldersKey) ?? []
         // 路径可注入（单测用）；默认用户数据目录
         let dir = directory ?? (NSHomeDirectory() + "/Library/Application Support/Squall")
         dataDir = dir
@@ -182,7 +188,7 @@ final class BookmarkStore: ObservableObject {
     private static let keychainDeleteAfterLaunches = 3
 
     private func migrateFromKeychain() async {
-        guard let db else { return }
+        guard useLegacyKeychain, let db else { return }
         do {
             var migrated: [(UUID, String)] = []
             for b in bookmarks {
@@ -236,33 +242,32 @@ final class BookmarkStore: ObservableObject {
            let plain = try? SecretFfi.decrypt(row.blob) {
             return plain
         }
+        guard useLegacyKeychain else { return "" }
         return KeychainHelper.get(service: keychainService, account: bookmark.id.uuidString) ?? ""
     }
 
-    /// 同事务写书签 + 密文（agent 分支显式删密文行）
-    func save(_ bookmark: Bookmark, password: String?) {
-        guard let db else { return }
-        do {
-            var b = bookmark
-            let needsSecret = bookmark.authKind != "agent"
-            let blob: String? = if needsSecret, let password, !password.isEmpty {
-                try SecretFfi.encrypt(password)
-            } else {
-                nil
-            }
-            try db.write { db in
-                try b.save(db)
-                if let blob {
-                    var row = SecretRow(id: b.id, blob: blob)
-                    try row.save(db)
-                } else {
-                    _ = try SecretRow.deleteOne(db, key: b.id)
-                }
-            }
-            reload()
-        } catch {
-            NSLog("[Squall] 书签保存失败: %@", "\(error)")
+    /// 未编辑凭据传 nil，明确清空传空串，非空值替换。书签与密文同事务提交。
+    func save(_ bookmark: Bookmark, password: String?) throws {
+        guard let db else { throw ScErrorFfi(code: 6002, message: "书签库不可用") }
+        var b = bookmark
+        let change = b.authKind == "agent" ? "" : password
+        let blob: String?
+        if let change, !change.isEmpty {
+            guard secretReady else { throw ScErrorFfi(code: 7001, message: "凭据模块尚未就绪") }
+            blob = try SecretFfi.encrypt(change)
+        } else {
+            blob = nil
         }
+        try db.write { db in
+            try b.save(db)
+            if let blob {
+                var row = SecretRow(id: b.id, blob: blob)
+                try row.save(db)
+            } else if change != nil {
+                _ = try SecretRow.deleteOne(db, key: b.id)
+            }
+        }
+        reload()
     }
 
     func delete(_ bookmark: Bookmark) {
@@ -271,7 +276,7 @@ final class BookmarkStore: ObservableObject {
             _ = try Bookmark.deleteOne(db, key: bookmark.id)
             _ = try SecretRow.deleteOne(db, key: bookmark.id)
         }
-        KeychainHelper.delete(service: keychainService, account: bookmark.id.uuidString)
+        if useLegacyKeychain { KeychainHelper.delete(service: keychainService, account: bookmark.id.uuidString) }
         reload()
     }
 
@@ -316,31 +321,25 @@ final class BookmarkStore: ObservableObject {
         }.prefix(limit))
     }
     /// 书签转连接配置
-    func config(for bookmark: Bookmark) -> SessionConfigSwift {
-        let pw = password(for: bookmark)
-        var cfg: SessionConfigSwift
-        switch bookmark.authKind {
-        case "agent":
-            cfg = SessionConfigSwift.sshAgent(host: bookmark.host, port: bookmark.port, username: bookmark.username)
-        case "key":
-            cfg = SessionConfigSwift.ssh(
-                host: bookmark.host, port: bookmark.port,
-                username: bookmark.username, password: pw,
-                keyPath: bookmark.keyPath)
-        default:
-            cfg = SessionConfigSwift.ssh(
-                host: bookmark.host, port: bookmark.port,
-                username: bookmark.username, password: pw)
+    func config(for bookmark: Bookmark, settings: SettingsStore? = nil) -> SessionConfigSwift {
+        let settings = settings ?? SettingsStore.shared
+        let target = hopConfig(from: bookmark)
+        var cfg = SessionConfigSwift(kind: "ssh", command: nil, ssh: .init(
+            host: target.host, port: target.port, username: target.username,
+            auth: target.auth, knownHostsPath: nil))
+        settings.apply(to: &cfg)
+        if let seconds = bookmark.keepaliveInterval, seconds > 0 {
+            cfg.keepaliveIntervalMs = UInt64(seconds) * 1000
         }
         // M5b→M6：跳板链书签引用化（hops = 有序书签 id JSON；连接时解析，认证凭据跟随被引用书签）
         cfg.ssh?.hops = resolveHopChain(of: bookmark, visited: [bookmark.id])
         // M5b：书签代理（全局开关打开时生效）
         if let proxy = bookmark.proxy, !proxy.isEmpty,
-           SettingsStore.shared.enableGlobalProxy {
+           settings.enableGlobalProxy {
             cfg.ssh?.proxy = proxy
-        } else if SettingsStore.shared.enableGlobalProxy,
-                  !SettingsStore.shared.defaultProxy.isEmpty {
-            cfg.ssh?.proxy = SettingsStore.shared.defaultProxy
+        } else if settings.enableGlobalProxy,
+                  !settings.defaultProxy.isEmpty {
+            cfg.ssh?.proxy = settings.defaultProxy
         }
         return cfg
     }
@@ -363,16 +362,17 @@ final class BookmarkStore: ObservableObject {
         return result
     }
 
-    /// 书签 → 单跳配置（认证按其 authKind：密码/私钥口令走凭据库；读文件失败回退 agent 并记日志）
+    /// 目标和跳板共用认证配置，读取私钥失败时回退到代理认证。
     private func hopConfig(from b: Bookmark) -> SessionConfigSwift.SshHopSwift {
         let auth: SessionConfigSwift.SshAuthSwift
         switch b.authKind {
         case "key":
             if let path = b.keyPath, let key = try? String(contentsOfFile: path, encoding: .utf8) {
                 // 口令与密码同槽位；加密私钥缺口令会在 Rust 侧解密失败（review P1-2）
-                auth = .key(privateKey: key, passphrase: password(for: b))
+                let phrase = password(for: b)
+                auth = .key(privateKey: key, passphrase: phrase.isEmpty ? nil : phrase)
             } else {
-                NSLog("[Squall] 跳板私钥读取失败，回退 agent 认证: %@", b.title)
+                NSLog("[Squall] 书签私钥读取失败，回退 agent 认证: %@", b.title)
                 auth = .agent
             }
         case "agent":
@@ -470,7 +470,8 @@ final class BookmarkStore: ObservableObject {
         var toAdd: [Bookmark] = []
         var toUpdate: [Bookmark] = []
         var secrets: [UUID: String] = [:]
-        var idRemap: [UUID: UUID] = [:]
+        var idRemap: [String: UUID] = [:]
+        func sourceKey(_ id: String) -> String { UUID(uuidString: id)?.uuidString ?? id }
         for item in items {
             // 保真导入：空 host 条目也如实还原（曾静默跳过导致「文件夹整体消失」，
             // 用户口径：导出是啥样导入就应是啥样，不校验不丢弃）
@@ -479,7 +480,8 @@ final class BookmarkStore: ObservableObject {
             let user = (item["username"] as? String) ?? NSUserName()
             let authKind = (item["authKind"] as? String) ?? "password"
             let key = normKey(host, port, user) + "|" + authKind
-            let id = UUID(uuidString: item["id"] as? String ?? "") ?? UUID()
+            let sourceID = item["id"] as? String ?? ""
+            let id = UUID(uuidString: sourceID) ?? UUID()
             var bm: Bookmark
             if let mine = existing[key] {
                 bm = mine // 更新分支保持本机 id（hops 引用不断链）
@@ -509,28 +511,30 @@ final class BookmarkStore: ObservableObject {
                     // 新增条目还原导入的连接时间（跨机迁移不丢字段；更新条目保留本机值——连接历史是设备本机行为）
                     lastConnectedAt: (item["lastConnectedAt"] as? Double)
                         .flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil })
-                // id 撞本机已有：重生成并记录 old→new（供 hops 引用重映射）
                 if bookmarks.contains(where: { $0.id == id }) || toAdd.contains(where: { $0.id == id }) {
-                    let fresh = UUID()
-                    bm.id = fresh
-                    idRemap[id] = fresh
+                    bm.id = UUID()
                 }
                 toAdd.append(bm)
             }
+            if !sourceID.isEmpty { idRemap[sourceKey(sourceID)] = bm.id }
             if let secret = item["secret"] as? String, !secret.isEmpty {
                 secrets[bm.id] = secret
             }
         }
-        // hops 引用重映射（id 撞车重生成的 old→new）+ 悬空过滤
+        // 全部本机编号确定后再按源字符串解析，允许 Windows 非 UUID 编号和前向引用。
+        let valid = Set(bookmarks.map(\.id)).union(toAdd.map(\.id))
         var dropped = 0
         func remapHops(_ json: String?, owner: UUID) -> String? {
             guard let json, let data = json.data(using: .utf8),
-                  var ids = try? JSONDecoder().decode([UUID].self, from: data) else { return json }
-            ids = ids.map { idRemap[$0] ?? $0 }
-            // 悬空引用（指向导入集与本机库都不存在的书签）丢弃
-            let valid = Set(toAdd.map(\.id)).union(Set(toUpdate.map(\.id))).union(Set(bookmarks.map(\.id))).subtracting([owner])
-            let filtered = ids.filter { valid.contains($0) }
-            dropped += ids.count - filtered.count
+                  let ids = try? JSONDecoder().decode([String].self, from: data) else { return json }
+            let filtered = ids.compactMap { raw -> UUID? in
+                guard let id = idRemap[sourceKey(raw)] ?? UUID(uuidString: raw),
+                      id != owner, valid.contains(id) else {
+                    dropped += 1
+                    return nil
+                }
+                return id
+            }
             if filtered.isEmpty { return nil }
             return String(data: (try? JSONEncoder().encode(filtered)) ?? Data(), encoding: .utf8)
         }
@@ -582,7 +586,7 @@ final class BookmarkStore: ObservableObject {
     /// 用户手动创建的空文件夹（持久化 UserDefaults；有书签后从列表移除）
     @Published var emptyFolders: [String] = [] {
         didSet {
-            UserDefaults.standard.set(emptyFolders, forKey: Self.emptyFoldersKey)
+            defaults.set(emptyFolders, forKey: Self.emptyFoldersKey)
         }
     }
 
@@ -619,7 +623,7 @@ final class BookmarkStore: ObservableObject {
                 }
             }
         }
-        for id in keychainVictims {
+        for id in keychainVictims where useLegacyKeychain {
             KeychainHelper.delete(service: keychainService, account: id.uuidString)
         }
         emptyFolders.removeAll { $0 == name }

@@ -90,21 +90,29 @@ fn answer_auth_prompt(
 }
 
 #[tauri::command]
-fn zmodem_send(
+async fn zmodem_send(
     hub: State<'_, Arc<SessionHub>>,
     session_id: u64,
     paths: Vec<String>,
 ) -> Result<(), String> {
-    hub.zmodem_send(session_id, paths).map_err(err_text)
+    let hub = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || hub.zmodem_send(session_id, paths))
+        .await
+        .map_err(|e| format!("发送准备任务失败: {e}"))?
+        .map_err(err_text)
 }
 
 #[tauri::command]
-fn trzsz_send(
+async fn trzsz_send(
     hub: State<'_, Arc<SessionHub>>,
     session_id: u64,
     paths: Vec<String>,
 ) -> Result<(), String> {
-    hub.trzsz_send(session_id, paths).map_err(err_text)
+    let hub = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || hub.trzsz_send(session_id, paths))
+        .await
+        .map_err(|e| format!("发送准备任务失败: {e}"))?
+        .map_err(err_text)
 }
 
 #[tauri::command]
@@ -439,6 +447,9 @@ pub fn run() {
             localfs::local_read_bytes,
             localfs::local_write_bytes,
             localfs::editor_staging_root,
+            localfs::editor_file_version,
+            localfs::editor_snapshot_create,
+            localfs::editor_snapshot_remove,
             localfs::open_with_app,
             localfs::recycle_path,
         ])

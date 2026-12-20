@@ -4,8 +4,10 @@
 
 use serde::Serialize;
 use std::fs;
-
+use std::io::Read;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +30,25 @@ pub struct LocalStat {
     pub is_dir: bool,
     /// Unix 秒（外部编辑器变更检测用）
     pub mtime: i64,
+}
+
+/// 外部编辑器暂存文件版本：摘要用于识别同长度、同 mtime 的内容改写。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagingVersion {
+    pub size: u64,
+    /// Unix 秒（与 LocalStat 一致）
+    pub mtime: i64,
+    pub digest: String,
+}
+
+/// 回传上传使用的稳定快照（位于会话暂存目录内，成功/失败后单独清理）。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagingSnapshot {
+    pub path: String,
+    pub size: u64,
+    pub digest: String,
 }
 
 /// 当前用户主目录
@@ -170,6 +191,160 @@ pub fn editor_staging_root() -> Result<String, String> {
     Ok(root.to_string_lossy().to_string())
 }
 
+fn mtime_secs(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|dur| dur.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 版本仅在本次会话内比较，逐块读取，避免多份草稿同时占用大块内存。
+fn digest_reader<R: Read>(reader: &mut R) -> std::io::Result<(u64, String)> {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut digest = DefaultHasher::new();
+    let mut size = 0;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = reader.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        digest.write(&buf[..read]);
+        size += read as u64;
+    }
+    Ok((size, format!("{:016x}", digest.finish())))
+}
+
+fn file_version_of(path: &std::path::Path) -> Result<StagingVersion, String> {
+    let meta = fs::metadata(path).map_err(|err| format!("读取暂存文件信息失败: {err}"))?;
+    if !meta.is_file() {
+        return Err("暂存路径不是文件".into());
+    }
+    let mut file = fs::File::open(path).map_err(|err| format!("读取暂存文件失败: {err}"))?;
+    let (size, digest) =
+        digest_reader(&mut file).map_err(|err| format!("读取暂存文件失败: {err}"))?;
+    Ok(StagingVersion {
+        size,
+        mtime: mtime_secs(&meta),
+        digest,
+    })
+}
+
+/// 读取暂存文件当前版本（大小、mtime、内容摘要）；不存在或不可读时返回 null。
+#[tauri::command]
+pub async fn editor_file_version(path: String) -> Option<StagingVersion> {
+    tauri::async_runtime::spawn_blocking(move || file_version_of(&resolve(&path)).ok())
+        .await
+        .ok()
+        .flatten()
+}
+
+static SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_snapshot_path(source: &std::path::Path) -> PathBuf {
+    let parent = source.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let seq = SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|dur| dur.as_nanos())
+        .unwrap_or(0);
+    parent.join(format!(
+        ".squall-snapshot-{}-{}-{}.tmp",
+        std::process::id(),
+        seq,
+        nanos
+    ))
+}
+
+fn snapshot_create_inner(source: &std::path::Path) -> Result<StagingSnapshot, String> {
+    let meta = fs::metadata(source).map_err(|err| format!("读取暂存文件失败: {err}"))?;
+    if !meta.is_file() {
+        return Err("暂存路径不是文件".into());
+    }
+    if let Some(parent) = source.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("创建快照目录失败: {err}"))?;
+    }
+    let mut last_error = String::from("暂存文件在复制期间持续变化");
+    for _ in 0..3 {
+        let snapshot = next_snapshot_path(source);
+        if snapshot.exists() {
+            continue;
+        }
+        if let Err(err) = fs::copy(source, &snapshot) {
+            last_error = format!("创建暂存快照失败: {err}");
+            break;
+        }
+        let snap_version = match file_version_of(&snapshot) {
+            Ok(version) => version,
+            Err(err) => {
+                let _ = fs::remove_file(&snapshot);
+                last_error = err;
+                continue;
+            }
+        };
+        // 复制后核对草稿仍与快照一致：编辑器正在写入时重试，避免上传半截内容。
+        match file_version_of(source) {
+            Ok(current) if current.size == snap_version.size && current.digest == snap_version.digest => {
+                return Ok(StagingSnapshot {
+                    path: snapshot.to_string_lossy().to_string(),
+                    size: snap_version.size,
+                    digest: snap_version.digest,
+                });
+            }
+            Ok(_) => {
+                let _ = fs::remove_file(&snapshot);
+                last_error = "暂存文件在复制期间发生变化".into();
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&snapshot);
+                return Err(err);
+            }
+        }
+    }
+    Err(last_error)
+}
+
+/// 为回传创建稳定快照：复制草稿到同目录独立文件，验证复制后草稿未变。
+#[tauri::command]
+pub async fn editor_snapshot_create(source: String) -> Result<StagingSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || snapshot_create_inner(&resolve(&source)))
+        .await
+        .map_err(|e| format!("创建快照线程失败: {e}"))?
+}
+
+fn snapshot_remove_inner(path: &std::path::Path) -> Result<(), String> {
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    if !name.starts_with(".squall-snapshot-") || !name.ends_with(".tmp") {
+        return Err("不是回传快照".into());
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err("快照路径不是文件".into());
+            }
+            fs::remove_file(path).map_err(|err| format!("删除暂存快照失败: {err}"))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("读取暂存快照失败: {err}")),
+    }
+}
+
+/// 只清理回传快照文件；与草稿清理/整目录清理分开，不允许删除目录。
+#[tauri::command]
+pub async fn editor_snapshot_remove(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = resolve(&path);
+        let root = crate::store::data_dir().join("editor-staging");
+        if !path.starts_with(root) || path.components().any(|c| c == std::path::Component::ParentDir) {
+            return Err("快照不在编辑暂存目录内".into());
+        }
+        snapshot_remove_inner(&path)
+    })
+    .await
+    .map_err(|e| format!("清理快照线程失败: {e}"))?
+}
+
 /// 用外部程序打开文件；app 为空时走系统默认关联
 #[tauri::command]
 pub fn open_with_app(path: String, app: String) -> Result<(), String> {
@@ -284,5 +459,111 @@ fn is_hidden(path: &std::path::Path) -> bool {
 #[cfg(not(windows))]
 fn is_hidden(_path: &std::path::Path) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "squall-localfs-{name}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("创建临时目录");
+            Self { path }
+        }
+
+        fn file(&self, name: &str) -> PathBuf {
+            self.path.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn 暂存版本摘要区分同长度不同内容() {
+        let dir = TempDir::new("version");
+        let draft = dir.file("draft.txt");
+        fs::write(&draft, b"aaaa").unwrap();
+        let first = file_version_of(&draft).unwrap();
+        assert_eq!(first.size, 4);
+        assert_eq!(serde_json::to_value(&first).unwrap(), serde_json::json!({
+            "size": 4, "mtime": first.mtime, "digest": first.digest
+        }));
+
+        fs::write(&draft, b"bbbb").unwrap();
+        let second = file_version_of(&draft).unwrap();
+        assert_eq!(second.size, first.size);
+        assert_ne!(second.digest, first.digest);
+
+        fs::write(&draft, b"aaaa").unwrap();
+        let restored = file_version_of(&draft).unwrap();
+        assert_eq!(restored.digest, first.digest);
+    }
+
+    #[test]
+    fn 快照复制独立于草稿再次保存且清理只删快照() {
+        let dir = TempDir::new("snapshot");
+        let draft = dir.file("draft.txt");
+        fs::write(&draft, b"version-2").unwrap();
+
+        let snapshot = snapshot_create_inner(&draft).unwrap();
+        let snapshot_path = Path::new(&snapshot.path);
+        assert_ne!(snapshot_path, draft.as_path());
+        assert_eq!(snapshot_path.parent(), draft.parent());
+        assert_eq!(snapshot.size, 9);
+        assert_eq!(serde_json::to_value(&snapshot).unwrap(), serde_json::json!({
+            "size": 9, "path": snapshot.path, "digest": snapshot.digest
+        }));
+        assert_eq!(fs::read(snapshot_path).unwrap(), b"version-2");
+
+        // 成功回执前编辑器再次保存（同长度不同内容）：快照保持旧版，草稿为新版
+        fs::write(&draft, b"version-3").unwrap();
+        assert_eq!(fs::read(snapshot_path).unwrap(), b"version-2");
+        let current = file_version_of(&draft).unwrap();
+        assert_eq!(current.size, snapshot.size);
+        assert_ne!(current.digest, snapshot.digest);
+
+        snapshot_remove_inner(snapshot_path).unwrap();
+        assert!(!snapshot_path.exists());
+        assert!(draft.exists());
+        assert_eq!(fs::read(&draft).unwrap(), b"version-3");
+        // 重复清理幂等，且不会删除目录/草稿
+        snapshot_remove_inner(snapshot_path).unwrap();
+        assert!(snapshot_remove_inner(&dir.path).is_err());
+        assert!(snapshot_remove_inner(&draft).is_err());
+        assert!(draft.exists());
+    }
+
+    #[test]
+    fn 连续快照分配独立路径且缺失源返回错误() {
+        let dir = TempDir::new("unique");
+        let draft = dir.file("draft.txt");
+        fs::write(&draft, b"same").unwrap();
+        let a = snapshot_create_inner(&draft).unwrap();
+        let b = snapshot_create_inner(&draft).unwrap();
+        assert_ne!(a.path, b.path);
+        assert!(Path::new(&a.path).exists());
+        assert!(Path::new(&b.path).exists());
+        assert!(snapshot_create_inner(&dir.file("missing.txt")).is_err());
+        assert!(snapshot_create_inner(&dir.path).is_err());
+        snapshot_remove_inner(Path::new(&a.path)).unwrap();
+        snapshot_remove_inner(Path::new(&b.path)).unwrap();
+    }
 }
 

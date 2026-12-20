@@ -14,9 +14,11 @@ export type EditEntry = {
   /// 下载前 stat 的基线（回传冲突判定用，不得取列表值）
   baseSize: number;
   baseMtime: number;
-  /// 最近一次观测到的暂存文件尺寸/修改时间（变更检测用）
+  /// 最近一次观测到的暂存文件尺寸/修改时间/内容摘要（变更检测用）
   lastSize: number;
   lastMtime: number;
+  /// 内容摘要：同长度同 mtime 的改写也必须判定为已变更
+  lastDigest: string;
   dirty: boolean;
   uploading: boolean;
   /// 暂存下载在途（期间再次点「打开」只提示，不重复入队）
@@ -43,6 +45,8 @@ const conflicts = new Map<string, EditConflict>();
 const listeners = new Set<() => void>();
 let rootCache: string | null = null;
 
+/// 登记主键按会话和原始远端路径区分，不做大小写折叠
+/// （大小写不敏感卷上的路径冲突由 stagingPathFor 的精确路径桶隔离）
 export function editKey(sessionId: number, remotePath: string): string {
   return `${sessionId}:${remotePath}`;
 }
@@ -156,17 +160,46 @@ function encodeSegment(segment: string): string {
       .join(""),
   );
   if (RESERVED_NAMES.test(out)) out = `%7E${out}`;
-  if (out.length > SEGMENT_MAX) out = `${out.slice(0, SEGMENT_MAX - 9)}-${hash8(out)}`;
+  if (out.length > SEGMENT_MAX) {
+    // 截断长段时保留扩展名，并用完整原段哈希保唯一
+    const suffix = `-${hash8(out)}`;
+    const dot = out.lastIndexOf(".");
+    const tail = dot > 0 && out.length - dot <= 24 ? out.slice(dot) : "";
+    const head = out.slice(0, Math.max(1, SEGMENT_MAX - suffix.length - tail.length));
+    out = `${head}${suffix}${tail}`;
+  }
   return out || "%5F";
 }
 
-/// 远端绝对路径 → 暂存镜像路径：逐段编码（保单射），保留层级
+/// 64 位双散列路径指纹：仅大小写不同的原始远端路径必须得到不同桶名，
+/// 避免在 Windows 等不区分大小写的卷上共用同一暂存文件。
+function hashPath(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 = ((h2 << 5) + h2 + code) >>> 0;
+  }
+  h1 ^= text.length;
+  h1 = Math.imul(h1, 0x01000193) >>> 0;
+  h2 ^= text.length;
+  h2 = ((h2 << 5) + h2) >>> 0;
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
+/// 远端绝对路径 → 暂存镜像路径：会话目录内先按原始路径分配精确桶目录，
+/// 再逐段编码（保单射），保留层级、转义和扩展名。
 export function stagingPathFor(root: string, sessionId: number, remotePath: string): string {
   const segments = remotePath
     .split("/")
     .filter((segment) => segment.length > 0 && segment !== ".")
     .map(encodeSegment);
-  return [root, String(sessionId), ...segments].join("\\");
+  // 大小写不敏感卷上 `a.txt`/`A.txt`、`dir/x`/`DIR/x` 直接镜像会互相覆盖；
+  // 桶目录只依赖原始远端路径的精确字节，同路径重复打开仍复用同一位置。
+  const bucket = `p-${hashPath(remotePath)}`;
+  return [root, String(sessionId), bucket, ...segments].join("\\");
 }
 
 /// 会话结束删暂存目录：整目录删除（草稿不可恢复，与 Mac 一致）

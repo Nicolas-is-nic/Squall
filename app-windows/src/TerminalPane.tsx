@@ -1,4 +1,4 @@
-import { open } from "@tauri-apps/plugin-dialog";
+import { message, open } from "@tauri-apps/plugin-dialog";
 import { useT } from "./L10n";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -8,7 +8,6 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
 import type { AuthPrompt, Connection, Envelope, HostKeyPrompt, PanePhase } from "./types";
-import { clearEditSession, removeSessionStaging } from "./ExternalEdit";
 import "@xterm/xterm/css/xterm.css";
 
 /// 终端主题两套（取值对齐 macOS TerminalTheme：琥珀暗 / 纸白，勿手改数值）
@@ -80,6 +79,7 @@ type Props = {
   tabId: string;
   connection: Connection;
   active: boolean;
+  visible: boolean;
   fontSize: number;
   scrollback: number;
   cursorBlink: boolean;
@@ -102,6 +102,7 @@ type Props = {
   /// 连接相位上报（行为判定走枚举，显示文案走 detail）
   onPhase: (tabId: string, phase: PanePhase, detail?: string) => void;
   onSession: (tabId: string, sessionId: number | null) => void;
+  onSessionEnd: (sessionId: number) => void;
   /// 放弃窗格：重连失败/取消/正常退出时把窗格退回引导页
   onAbandon: (tabId: string) => void;
 };
@@ -110,6 +111,7 @@ export default function TerminalPane({
   tabId,
   connection,
   active,
+  visible,
   fontSize,
   scrollback,
   cursorBlink,
@@ -124,6 +126,7 @@ export default function TerminalPane({
   autoReconnect,
   onPhase,
   onSession,
+  onSessionEnd,
   onToast,
   onToggleQuickSidebar,
   onOpenBroadcast,
@@ -137,7 +140,10 @@ export default function TerminalPane({
   /// 最近一次建成的会话 id：关标签/关窗格时卸载清理用它删暂存目录
   const lastSessionRef = useRef<number | null>(null);
   const dataDisposableRef = useRef<{ dispose: () => void } | null>(null);
-  const activeRef = useRef(active);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const onSessionEndRef = useRef(onSessionEnd);
+  onSessionEndRef.current = onSessionEnd;
   const onPhaseRef = useRef(onPhase);
   const connectionRef = useRef(connection);
   const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyPrompt | null>(null);
@@ -152,7 +158,6 @@ export default function TerminalPane({
   const tRef = useRef(t);
   tRef.current = t;
 
-  activeRef.current = active;
   onPhaseRef.current = onPhase;
   const themeRef = useRef(theme);
   themeRef.current = theme;
@@ -191,6 +196,7 @@ export default function TerminalPane({
   const disposedRef = useRef(false);
   const retryNowRef = useRef<() => void>(() => {});
   const cancelRef = useRef<() => void>(() => {});
+  const cancelAuthRef = useRef<(id: number) => void>(() => {});
 
   /// 当前连接相位镜像：瞬态失败（写入失败/应答失败）只换 detail、相位不回退
   const phaseRef = useRef<PanePhase>("connecting");
@@ -208,6 +214,8 @@ export default function TerminalPane({
     const host = hostRef.current;
     if (!host) return;
     let disposed = false;
+    // 事件可能早于创建命令返回，已结束的编号不能重新挂回窗格。
+    let endedThrough = 0;
     disposedRef.current = false;
 
     const term = new Terminal({
@@ -285,7 +293,7 @@ export default function TerminalPane({
     });
 
     const observer = new ResizeObserver(() => {
-      if (!activeRef.current) return;
+      if (!visibleRef.current) return;
       try {
         fit.fit();
       } catch {
@@ -380,7 +388,8 @@ export default function TerminalPane({
       );
       void create
         .then((id) => {
-          if (disposed) {
+          if (disposed || id <= endedThrough) {
+            onSessionEndRef.current(id);
             void invoke("close_session", { sessionId: id }).catch(() => {});
             return;
           }
@@ -440,6 +449,7 @@ export default function TerminalPane({
       sessionRef.current = null;
       onSession(tabId, null);
       if (old !== null) {
+        onSessionEndRef.current(old);
         // close 幂等；不关会漏句柄（每次尝试一个）
         void invoke("close_session", { sessionId: old }).catch(() => {});
       }
@@ -458,6 +468,15 @@ export default function TerminalPane({
       abandon();
     };
 
+    cancelAuthRef.current = (id) => {
+      if (disposed || id <= endedThrough || (sessionRef.current !== null && sessionRef.current !== id)) return;
+      endedThrough = id;
+      setAuthPrompt(null);
+      setAuthAnswers([]);
+      onSessionEndRef.current(id);
+      void invoke("close_session", { sessionId: id }).catch(() => {});
+      abandon();
+    };
     void listen<{ session_id: number; client_key: string; event: string }>(
       "squall://event",
       (event) => {
@@ -466,6 +485,7 @@ export default function TerminalPane({
           const envelope = JSON.parse(event.payload.event) as Envelope;
           const payload = envelope.payload ?? {};
           const sessionId = event.payload.session_id;
+          if (disposed || sessionId <= endedThrough || (sessionRef.current !== null && sessionRef.current !== sessionId)) return;
           if (typeof envelope.ver === "number" && envelope.ver !== CONTRACT_VER && !warnedVer) {
             warnedVer = true;
             // 契约版本不匹配只记日志，不硬拒（未知事件仍走忽略分支）
@@ -486,6 +506,8 @@ export default function TerminalPane({
               }
             }
           } else if (envelope.type === "session_closed") {
+            endedThrough = sessionId;
+            setAuthAnswers([]);
             setHostKeyPrompt(null);
             setAuthPrompt(null);
             setUnstable(false);
@@ -504,8 +526,7 @@ export default function TerminalPane({
             sessionRef.current = null;
             onSession(tabId, null);
             void invoke("close_session", { sessionId }).catch(() => {});
-            // 旧会话的暂存副本随会话结束清理（App 级监听同样会做，双保险）
-            void removeSessionStaging(sessionId);
+            onSessionEndRef.current(sessionId);
 
             const retryable = ["error", "peer_closed", "buffer_overflow"].includes(reason);
             // normal 下 code 是远端退出码（exit 2001 不是认证失败）
@@ -614,10 +635,8 @@ export default function TerminalPane({
       onSession(tabId, null);
       if (id !== null) {
         void invoke("close_session", { sessionId: id }).catch(() => {});
-        // 关标签/关窗格不会收到 session_closed（先 unlisten 再 close，且核心 close 不发事件）
-        void removeSessionStaging(id);
-        // 主动关不发事件，App 级清理不可达：这里一并清登记表，挂起的冲突续体按「中止」收尾
-        clearEditSession(id);
+        // 主动关闭的核心回调静默，由 App 统一清理会话资源。
+        onSessionEndRef.current(id);
       }
       term.dispose();
       termRef.current = null;
@@ -666,16 +685,21 @@ export default function TerminalPane({
     if (termRef.current) termRef.current.options.theme = terminalThemeFor(theme);
   }, [theme]);
   useEffect(() => {
-    if (!active) return;
-    requestAnimationFrame(() => {
+    if (!visible) return;
+    const frame = requestAnimationFrame(() => {
       try {
         fitRef.current?.fit();
       } catch {
         // 忽略未布局。
       }
-      termRef.current?.focus();
     });
-  }, [active]);
+    return () => cancelAnimationFrame(frame);
+  }, [visible]);
+  useEffect(() => {
+    if (!active || !visible) return;
+    const frame = requestAnimationFrame(() => termRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [active, visible]);
 
   function respondHostKey(accept: boolean, writeKnownHosts: boolean) {
     const prompt = hostKeyPrompt;
@@ -692,6 +716,7 @@ export default function TerminalPane({
     const prompt = authPrompt;
     if (!prompt) return;
     setAuthPrompt(null);
+    setAuthAnswers([]);
     void invoke("answer_auth_prompt", {
       sessionId: prompt.session_id,
       answers: authAnswers,
@@ -706,7 +731,12 @@ export default function TerminalPane({
     if (!picked || picked.length === 0) return;
     const paths = Array.isArray(picked) ? picked : [picked];
     await invoke(zmodem ? "zmodem_send" : "trzsz_send", { sessionId: id, paths }).catch((error) => {
-      onToastRef.current("err", `${t("xfer.sendFailed")}: ${String(error)}`);
+      const title = t("xfer.sendFailed");
+      const detail = String(error);
+      const showToast = () => onToastRef.current("err", `${title}: ${detail}`);
+      // 多选失败清单可能较长，保留到用户读完并关闭。
+      if (paths.length > 1) return message(detail, { title, kind: "error" }).catch(showToast);
+      showToast();
     });
   }
 
@@ -843,8 +873,8 @@ export default function TerminalPane({
                 closeCtxMenu();
                 const id = sessionRef.current;
                 if (id === null) return;
+                // 核心按当前协议选择中止序列，重复请求可能取消刚重发的任务。
                 void invoke("xfer_cancel", { sessionId: id, zmodem: true }).catch(() => {});
-                void invoke("xfer_cancel", { sessionId: id, zmodem: false }).catch(() => {});
               }}
             >
               {t("ctx.cancelXfer")}
@@ -903,7 +933,7 @@ export default function TerminalPane({
               </label>
             ))}
             <div className="modal-actions">
-              <button onClick={() => setAuthPrompt(null)}>{t("common.cancel")}</button>
+              <button onClick={() => cancelAuthRef.current(authPrompt.session_id)}>{t("common.cancel")}</button>
               <button className="primary" onClick={respondAuth}>
                 {t("common.ok")}
               </button>

@@ -14,6 +14,7 @@ export function useTransferQueue(lang: string) {
   const [items, setItems] = useState<TransferItem[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const queueRef = useRef<TransferItem[]>([]);
+  const endedSessions = useRef<Set<number>>(new Set());
   /// 完成事件早于 taskId 回填时的缓存
   const doneCache = useRef<Map<string, { ok: boolean; code?: number; message?: string }>>(new Map());
   /// 会话完成回调（SftpPanel 注册）：上传完成后刷新远程目录、下载完成后刷新本地目录
@@ -77,13 +78,18 @@ export function useTransferQueue(lang: string) {
     total: number,
     offset: number,
     onFinish?: (ok: boolean) => void,
+    displayName?: string,
   ) {
+    if (endedSessions.current.has(sessionId)) {
+      onFinish?.(false);
+      return;
+    }
     const item: TransferItem = {
       id: crypto.randomUUID(),
       sessionId,
       taskId: undefined,
       kind,
-      name: kind === "upload" ? baseName(localPathValue) : baseName(remotePathValue),
+      name: displayName ?? (kind === "upload" ? baseName(localPathValue) : baseName(remotePathValue)),
       localPath: localPathValue,
       remotePath: remotePathValue,
       total,
@@ -133,6 +139,7 @@ export function useTransferQueue(lang: string) {
         finishTransfer(item.sessionId, taskId, cached.ok, cached.code, cached.message);
       }
     } catch (error) {
+      if (!queueRef.current.some((entry) => entry.id === item.id)) return;
       // 派发失败：不静默吞掉，进入 4 秒失败停留态让用户看见原因
       markFailed(item, String(error));
     }
@@ -230,16 +237,8 @@ export function useTransferQueue(lang: string) {
   }
 
   async function resumeTransfer(item: TransferItem) {
-    // 下载续传基数实测 .part 实际大小（>= 内存节流值，进度只前跳不回退）；
-    // 残片被外部手删时回退 pause 缓存的内存 offset
-    let offset = item.offset;
-    if (item.kind === "download") {
-      const part = `${item.localPath}.part`;
-      const exists = await invoke<boolean>("local_exists", { path: part }).catch(() => false);
-      if (exists) {
-        offset = await invoke<number>("local_size", { path: part }).catch(() => item.offset);
-      }
-    }
+    // 进度用上次已知值，核心核对实际残片后从正确位置续传。
+    const offset = item.offset;
     patchQueue((entries) =>
       entries.map((entry) =>
         entry.id === item.id
@@ -271,6 +270,11 @@ export function useTransferQueue(lang: string) {
 
   /// 会话关闭/断线：移除该会话全部条目（含停留态），并继续驱动其他会话
   function dropSession(sessionId: number) {
+    endedSessions.current.add(sessionId);
+    refreshHooks.current.delete(sessionId);
+    for (const key of doneCache.current.keys()) {
+      if (key.startsWith(`${sessionId}:`)) doneCache.current.delete(key);
+    }
     for (const entry of queueRef.current) {
       if (entry.sessionId === sessionId) settle(entry.id, false);
     }
@@ -309,6 +313,7 @@ export function useTransferQueue(lang: string) {
           };
           const payload = envelope.payload ?? {};
           const sessionId = event.payload.session_id;
+          if (endedSessions.current.has(sessionId)) return;
           if (envelope.type === "sftp_task_progress") {
             const taskId = payload.task_id as number | undefined;
             if (typeof taskId !== "number") return;

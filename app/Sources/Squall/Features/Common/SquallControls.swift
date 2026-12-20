@@ -177,7 +177,7 @@ struct CollapseSection<Content: View>: View {
             // （表现为「点了没反应，先展开别的区块才出现」）。这里改成立刻布局 + 内容淡入
             Button(action: { expanded.toggle() }) {
                 HStack(spacing: 6) {
-                    // ▸ 展开 90° 旋转（0.15s）
+                    // 箭头旋转与分组内容淡入使用相同的动画策略
                     Text("▸")
                         .font(.system(size: 10))
                         .foregroundStyle(p.fog)
@@ -206,8 +206,13 @@ struct CollapseSection<Content: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .opacity(contentOpacity)
                 .onAppear {
-                    contentOpacity = 0
-                    withAnimation(.easeOut(duration: 0.12)) { contentOpacity = 1 }
+                    // 减少动态效果时直接显示，不先置零，避免闪一下
+                    if p.reduceMotion {
+                        contentOpacity = 1
+                    } else {
+                        contentOpacity = 0
+                        withAnimation(p.menuAnimation) { contentOpacity = 1 }
+                    }
                 }
                 .onDisappear { contentOpacity = 1 }
             }

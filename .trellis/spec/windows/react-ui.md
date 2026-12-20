@@ -25,6 +25,7 @@
 | 窗口级单例用模块级状态实现，不靠组件树或 Context；唯一的 Context 是 `LanguageContext` | `app-windows/src/useTransferQueue.ts`、`app-windows/src/ExternalEdit.ts`、`app-windows/src/L10n.ts` |
 | 不引入状态管理库或请求库 | `app-windows/package.json` 的 `dependencies` |
 | 重连状态机放在 `TerminalPane` 组件内，键是窗格而非会话 | `app-windows/src/TerminalPane.tsx` 的 `ReconnectPhase`；AGENTS.md 契约 24e |
+| `SftpPanel` 目录刷新时，`dispatchDrop` 和 `onDragDropEvent` 仍校验面板归属和 `remoteReady()`。未就绪的松手只提示重试，不延后自动派发。外部 `leave`、`drop` 和订阅清理均须解除高亮 | 延迟手工刷新与上传完成后的刷新，核对无错投、提示、离开、隐藏和就绪后只入队一次 |
 
 ## 样式
 

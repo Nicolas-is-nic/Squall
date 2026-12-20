@@ -233,7 +233,8 @@ impl Sender {
         Ok(())
     }
 
-    /// 喂入线上数据，返回消费字节数
+    /// 喂入线上数据，返回已消费字节数。已进入内部缓冲的部分帧头字节也计入消费量，
+    /// 调用方不得再次喂入这些字节。
     pub fn feed_incoming(&mut self, input: &[u8]) -> ZmResult<usize> {
         let mut consumed = 0usize;
         loop {
@@ -241,10 +242,11 @@ impl Sender {
                 break;
             }
             let before = consumed;
-            let Some((header, at)) = self.header_reader.read(input, consumed)? else {
+            let (header, at) = self.header_reader.read(input, consumed)?;
+            consumed = at;
+            let Some(header) = header else {
                 break;
             };
-            consumed = at;
             self.handle_header(&header)?;
             if consumed == before || consumed == input.len() {
                 break;
@@ -479,6 +481,8 @@ impl Receiver {
         r
     }
 
+    /// 喂入线上数据，返回已消费字节数。已进入内部缓冲的部分帧头字节也计入消费量，
+    /// 调用方不得再次喂入这些字节。
     pub fn feed_incoming(&mut self, input: &[u8]) -> ZmResult<usize> {
         let mut consumed = 0usize;
         loop {
@@ -501,10 +505,11 @@ impl Receiver {
                     break;
                 }
             }
-            let Some((header, at)) = self.header_reader.read(input, consumed)? else {
+            let (header, at) = self.header_reader.read(input, consumed)?;
+            consumed = at;
+            let Some(header) = header else {
                 break;
             };
-            consumed = at;
             self.handle_header(&header);
             if self.pending_events.len() >= 4 || self.has_outgoing() {
                 break;
@@ -865,8 +870,10 @@ impl HeaderReader {
         }
     }
 
-    /// 读取一个帧头；返回 (帧头, 消费位置)，数据不足返回 None
-    fn read(&mut self, input: &[u8], start: usize) -> ZmResult<Option<(Header, usize)>> {
+    /// 读取一个帧头；返回 (帧头, 消费位置)。
+    /// 数据不足时帧头为 None，但消费位置仍包含已缓存的部分帧头字节，
+    /// 调用方不得把这些字节再次喂入。
+    fn read(&mut self, input: &[u8], start: usize) -> ZmResult<(Option<Header>, usize)> {
         let mut consumed = start;
         while consumed < input.len() {
             match self.state {
@@ -910,13 +917,13 @@ impl HeaderReader {
                         };
                         let header = decode_header(encoding, &self.buf)?;
                         self.reset();
-                        return Ok(Some((header, consumed)));
+                        return Ok((Some(header), consumed));
                     }
                 }
                 _ => unreachable!(),
             }
         }
-        Ok(None)
+        Ok((None, consumed))
     }
 
     fn reset(&mut self) {

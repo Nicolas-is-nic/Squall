@@ -57,11 +57,13 @@ struct ConnectionManagerView: View {
                         // （残留会让再点同行不触发 onChange；密码残留会被新建表单预填，review P1-2）
                         onCancel: { closeForm() },
                         onSave: { saved in
-                            bookmarks.save(saved.bookmark, password: saved.password)
-                            ToastManager.shared.show(.success, L10n.t("toast.bookmarkSaved"))
-                            draft = nil
-                            // 保存后取消选中：残留 .bookmark(id) 会让再点同行「编辑」不触发 onChange（表单打不开）
-                            selected = nil
+                            do {
+                                try bookmarks.save(saved.bookmark, password: saved.password)
+                                closeForm()
+                                ToastManager.shared.show(.success, L10n.t("toast.bookmarkSaved"))
+                            } catch {
+                                ToastManager.shared.show(.error, L10n.t("toast.bookmarkSaveFailed"))
+                            }
                         }
                     )
                     .frame(width: 300)
@@ -193,8 +195,7 @@ struct ConnectionManagerView: View {
 
     private var treeColumn: some View {
         Group {
-            if bookmarks.bookmarks.isEmpty {
-                // 真空态：无任何书签，给引导（空描边盒意义不明）
+            if bookmarks.bookmarks.isEmpty && bookmarks.emptyFolders.isEmpty {
                 emptyState(text: L10n.t("mgr.empty"))
             } else if topLevelNodes.isEmpty {
                 // 搜索无匹配：与真空态区分，别误导用户新建
@@ -364,13 +365,7 @@ struct ConnectionManagerView: View {
     // MARK: 动作
 
     private func connectBookmark(_ bookmark: Bookmark) {
-        var cfg = bookmarks.config(for: bookmark)
-        SettingsStore.shared.apply(to: &cfg)
-        // 书签级保活覆盖全局（秒 → 毫秒；0/nil 跟随全局）
-        if let secs = bookmark.keepaliveInterval, secs > 0 {
-            cfg.keepaliveIntervalMs = UInt64(secs) * 1000
-        }
-        onConnect(cfg, bookmark.id)
+        onConnect(bookmarks.config(for: bookmark), bookmark.id)
     }
 
 

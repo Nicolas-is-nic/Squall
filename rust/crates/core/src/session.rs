@@ -2,7 +2,7 @@
 //!
 //! 契约对齐设计文档 3/4 章：
 //! - 回调未注册期间数据进有界缓冲、事件进待发队列；注册后按「先事件后数据」补投
-//! - close 幂等：返回后保证该句柄回调静默（PTY join 读泵 / SSH abort 并等待泵任务）
+//! - close 幂等：回调门保证返回后静默；资源清理与自然终止分开记录
 //! - 回调内严格短平快，禁止重入 sc_*
 //! - SSH 的 host key 确认与键盘交互经 PendingConfirm 与 Swift 往返
 
@@ -23,6 +23,7 @@ use std::io::Read;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::Weak;
 
 /// 终端数据回调：热路径，参数为用户上下文、字节指针与长度
 pub type DataCallback = extern "C" fn(user: *mut c_void, data: *const u8, len: usize);
@@ -109,14 +110,23 @@ struct SessionState {
 
 /// SSH 传输持有物
 pub(crate) struct SshTransport {
-    write_half: russh::ChannelWriteHalf<russh::client::Msg>,
+    write_half: Arc<russh::ChannelWriteHalf<russh::client::Msg>>,
     pub(crate) handle: std::sync::Arc<russh::client::Handle<SquallHandler>>,
     pump: tokio::task::JoinHandle<()>,
+    watchdog: tokio::task::AbortHandle,
 }
 
 /// 会话对象；跨 FFI 句柄即 `*mut Session`
 pub struct Session {
     state: Mutex<SessionState>,
+    /// 仅用于 xfer 尾部疑似前缀延时回写等需要弱引用的后台任务。
+    pub(crate) self_weak: Mutex<Weak<Session>>,
+    /// 与关闭共享的回调门；回调在状态锁外执行，关闭等待已进入的回调退出。
+    callbacks: Mutex<()>,
+    callbacks_stopped: std::sync::atomic::AtomicBool,
+    cleanup: Mutex<bool>,
+    pub(crate) stopping: tokio::sync::watch::Sender<bool>,
+    pub(crate) prompting: tokio::sync::watch::Sender<bool>,
     // 本地 PTY 传输
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
@@ -125,7 +135,7 @@ pub struct Session {
     /// session_closed 是否已发过：读泵、保活看门狗、溢出路径可能同时发现断开，
     /// 只允许第一条生效（否则 UI 会收到两次断开，重连计数被打乱）
     close_emitted: std::sync::atomic::AtomicBool,
-    /// 本地 PTY 读泵线程句柄（close 时 join）
+    /// 本地 PTY 读泵线程句柄（关闭传输后退出，避免从读泵自身 join）
     pump: Mutex<Option<std::thread::JoinHandle<()>>>,
     // SSH 传输
     pub(crate) ssh: Mutex<Option<SshTransport>>,
@@ -135,8 +145,8 @@ pub struct Session {
     pub(crate) tunnels: crate::tunnel::TunnelRegistry,
     // 字节流嗅探改道（M4：zmodem/trzsz）
     pub(crate) xfer: Mutex<crate::xfer::XferState>,
-    // 发送驱动桥接（协议应答字节：pump 推入，发送线程取走）
-    pub(crate) xfer_bridge: Mutex<Vec<u8>>,
+    /// 发送驱动写入与中止序列串行，避免旧尾包越过取消边界。
+    pub(crate) xfer_writes: Mutex<()>,
     // 遥测采样状态（M-T2；close 时置停；本地 PTY 会话为 None）
     pub(crate) telemetry: Mutex<Option<Arc<crate::telemetry::TelemetryState>>>,
 }
@@ -151,7 +161,13 @@ impl Session {
     /// 构造仅含状态的会话骨架（SSH 用；PTY 路径由 new_local 填充传输）
     pub(crate) fn new_shell_state(cols: u16, rows: u16) -> Arc<Session> {
         let _ = (cols, rows); // PTY 尺寸由 SSH 通道自身持有，这里只留状态
-        Arc::new(Session {
+        let session = Arc::new(Session {
+            self_weak: Mutex::new(Weak::new()),
+            callbacks: Mutex::new(()),
+            callbacks_stopped: std::sync::atomic::AtomicBool::new(false),
+            cleanup: Mutex::new(false),
+            stopping: tokio::sync::watch::channel(false).0,
+            prompting: tokio::sync::watch::channel(false).0,
             state: Mutex::new(SessionState {
                 data_cb: None,
                 event_cb: None,
@@ -177,9 +193,11 @@ impl Session {
             sftp: Mutex::new(None),
             tunnels: crate::tunnel::TunnelRegistry::new(),
             xfer: Mutex::new(crate::xfer::XferState::new()),
-            xfer_bridge: Mutex::new(Vec::new()),
+            xfer_writes: Mutex::new(()),
             telemetry: Mutex::new(None),
-        })
+        });
+        *session.self_weak.lock().unwrap() = Arc::downgrade(&session);
+        session
     }
 
     /// 创建本地 PTY 会话：spawn 进程、启动读泵、发 session_opened 事件
@@ -238,11 +256,13 @@ impl Session {
 
         // 读泵：持有 Arc<Self> 与 reader，直到 EOF/关闭
         let pump_session = Arc::clone(&session);
+        let cleanup = session.cleanup.lock().unwrap();
         let handle = std::thread::Builder::new()
             .name("squall-pty-pump".into())
             .spawn(move || pump_session.run_pump(reader))
             .map_err(|e| ScError::new(codes::PTY_SPAWN_FAILED, format!("启动读泵线程失败: {e}")))?;
         *session.pump.lock().unwrap() = Some(handle);
+        drop(cleanup);
 
         Ok(session)
     }
@@ -256,6 +276,17 @@ impl Session {
         keepalive_interval: std::time::Duration,
         keepalive_max: u32,
     ) {
+        // 挂接和清理在同一临界区，关闭后晚成功不能重新挂入传输。
+        let cleaned = self.cleanup.lock().unwrap();
+        if *cleaned || self.is_closed() {
+            crate::ssh::runtime().spawn(async move {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    handle.disconnect(russh::Disconnect::ByApplication, "", "en"),
+                ).await;
+            });
+            return;
+        }
         let session = Arc::clone(self);
         // 保活探针：russh 自带的 keepalive 只负责最终断开，中间不给任何信号。
         // Wi-Fi 掉线时 TCP 不报错，终端看起来还活着、敲字没反应、网络回来自动补执行，
@@ -266,7 +297,7 @@ impl Session {
         let ping_handle_inner = Arc::clone(&ping_handle);
         let interval = keepalive_interval.max(std::time::Duration::from_secs(1));
         let max_miss = keepalive_max.max(1);
-        crate::ssh::runtime().spawn(async move {
+        let watchdog = crate::ssh::runtime().spawn(async move {
             let mut streak: u32 = 0;
             let mut warned = false;
             loop {
@@ -297,25 +328,24 @@ impl Session {
                     );
                 }
                 if streak >= max_miss {
+                    ping_session.mark_closed();
                     ping_session.emit_closed_once("peer_closed", codes::PEER_CLOSED as u32, None);
-                    ping_session.closed.store(true, std::sync::atomic::Ordering::SeqCst);
-                    if let Some(state) = ping_session.sftp.lock().unwrap().as_ref() {
-                        state.cancel_all();
-                    }
                     return;
                 }
             }
         });
+        // 读泵可能立即收到握手，首次回包须等写端登记完成。
+        let mut transport = self.ssh.lock().unwrap();
         let pump = crate::ssh::runtime().spawn(async move {
             // 远端退出码（收到即视为远端主动结束，reason=normal）
             let mut last_exit: Option<u32> = None;
             loop {
                 match read_half.wait().await {
                     Some(russh::ChannelMsg::Data { data }) => {
-                        session.dispatch_bytes(&data);
+                        session.dispatch_bytes_async(&data).await;
                     }
                     Some(russh::ChannelMsg::ExtendedData { data, .. }) => {
-                        session.dispatch_bytes(&data);
+                        session.dispatch_bytes_async(&data).await;
                     }
                     Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
                         // 退出码只在远端主动结束时出现；记下来用于区分「正常登出」与「网络断开」
@@ -327,21 +357,27 @@ impl Session {
                     }
                     Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => {
                         let reason = if last_exit.is_some() { "normal" } else { "peer_closed" };
+                        session.flush_pending_suffix();
+                        session.mark_closed();
                         session.emit_closed_once(reason, last_exit.unwrap_or(0), None);
-                        session.closed.store(true, std::sync::atomic::Ordering::SeqCst);
                         break;
                     }
                     _ => {}
                 }
             }
         });
-        *self.ssh.lock().unwrap() = Some(SshTransport { write_half, handle: ping_handle, pump });
+        *transport = Some(SshTransport {
+            write_half: Arc::new(write_half), handle: ping_handle, pump, watchdog: watchdog.abort_handle(),
+        });
     }
 
     /// 注册数据回调；注册后补投缓冲数据（先发待发事件保证 opened 先行）
     pub fn set_data_cb(&self, cb: DataCallback, user: *mut c_void) {
         let buffered = {
             let mut st = self.state.lock().unwrap();
+            if self.callbacks_stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
             st.data_cb = Some((cb, user));
             if st.overflowed {
                 None
@@ -349,9 +385,12 @@ impl Session {
                 Some(st.buffer.drain())
             }
         };
+        let _callback = self.callbacks.lock().unwrap();
+        if self.callbacks_stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         if let Some(data) = buffered
             && !data.is_empty()
-            && !self.is_closed()
         {
             cb(user, data.as_ptr(), data.len());
         }
@@ -359,15 +398,16 @@ impl Session {
 
     /// 注册事件回调；注册后补投待发事件
     pub fn set_event_cb(&self, cb: EventCallback, user: *mut c_void) {
+        let _callback = self.callbacks.lock().unwrap();
+        if self.callbacks_stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let pending: Vec<String> = {
             let mut st = self.state.lock().unwrap();
             st.event_cb = Some((cb, user));
             std::mem::take(&mut st.pending_events)
         };
         for json in pending {
-            if self.is_closed() {
-                break;
-            }
             if let Ok(cstr) = std::ffi::CString::new(json) {
                 let bytes = cstr.as_bytes_with_nul();
                 cb(user, bytes.as_ptr() as *const c_char, bytes.len() - 1);
@@ -402,6 +442,25 @@ impl Session {
         }
     }
 
+    /// 异步写回（SSH 读泵等已在 Tokio 运行时内的路径使用；不得嵌套 block_on）。
+    /// 先克隆写入端再释放锁，多个调用方共享同一通道写端时由 russh 内部保序。
+    pub(crate) async fn write_async(&self, bytes: &[u8]) -> Result<(), ScError> {
+        if self.is_closed() {
+            return Err(ScError::new(codes::PEER_CLOSED, "会话已关闭"));
+        }
+        let write_half = {
+            let ssh_guard = self.ssh.lock().unwrap();
+            ssh_guard.as_ref().map(|ssh| Arc::clone(&ssh.write_half))
+        };
+        if let Some(write_half) = write_half {
+            return write_half
+                .data_bytes(bytes.to_vec())
+                .await
+                .map_err(|e| ScError::new(codes::LOCAL_IO, format!("SSH 写入失败: {e}")));
+        }
+        Err(ScError::new(codes::PEER_CLOSED, "SSH 写端已回收"))
+    }
+
     /// 调整终端尺寸
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), ScError> {
         {
@@ -424,10 +483,35 @@ impl Session {
 
     /// 关闭会话：幂等；返回后保证回调静默
     pub fn close(&self) {
-        if self.closed.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return; // 已关闭，幂等返回
+        {
+            let _callback = self.callbacks.lock().unwrap();
+            self.callbacks_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut st = self.state.lock().unwrap();
+            st.data_cb = None;
+            st.event_cb = None;
+            st.pending_events.clear();
+            st.buffer.drain();
         }
-        // SSH 分支：断开连接并等待泵任务退出
+        self.mark_closed();
+    }
+
+    /// 不可用与清理完成分别记录；自然结束也走清理，且不等待当前读泵自身。
+    pub(crate) fn mark_closed(&self) {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        // 读泵结束后不会再有应答，释放发送通道，唤醒仍持有待发文件的驱动。
+        {
+            let mut state = self.xfer.lock().unwrap();
+            state.mode = crate::xfer::XferMode::Idle;
+            state.sniff.clear();
+        }
+        self.stopping.send_replace(true);
+        self.cancel_prompts();
+        let mut cleaned = self.cleanup.lock().unwrap();
+        if *cleaned {
+            return;
+        }
+        *cleaned = true;
+        // SSH 分支：断开连接并停止泵任务
         // 隧道：取消全部（与 SFTP 任务同一生命周期语义）
         self.tunnels.cancel_all();
         // 遥测采样：置停（在途轮经 running 检查自然退出，不留 4s 尾巴）
@@ -440,11 +524,13 @@ impl Session {
             state.cancel_all();
         }
         if let Some(ssh) = self.ssh.lock().unwrap().take() {
+            ssh.watchdog.abort();
             ssh.pump.abort();
-            crate::ssh::runtime().block_on(async {
-                use russh::Disconnect;
-                let _ = ssh.pump.await;
-                let _ = ssh.handle.disconnect(Disconnect::ByApplication, "", "en").await;
+            crate::ssh::runtime().spawn(async move {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    ssh.handle.disconnect(russh::Disconnect::ByApplication, "", "en"),
+                ).await;
             });
             return;
         }
@@ -454,9 +540,8 @@ impl Session {
         }
         *self.writer.lock().unwrap() = None;
         *self.master.lock().unwrap() = None;
-        if let Some(handle) = self.pump.lock().unwrap().take() {
-            let _ = handle.join();
-        }
+        // 不 join：自然结束可能从本线程进入；回调门已保证显式关闭的静默边界。
+        self.pump.lock().unwrap().take();
         if let Some(mut child) = self.child.lock().unwrap().take() {
             let _ = child.wait();
         }
@@ -471,16 +556,6 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn ssh_ready(&self) -> bool {
         self.ssh.lock().unwrap().is_some()
-    }
-
-    /// 发送驱动桥接：推入协议应答字节（pump 侧调用）
-    pub(crate) fn bridge_push(&self, bytes: &[u8]) {
-        self.xfer_bridge.lock().unwrap().extend_from_slice(bytes);
-    }
-
-    /// 发送驱动桥接：取走并清空（发送线程调用）
-    pub(crate) fn bridge_take(&self) -> Vec<u8> {
-        std::mem::take(&mut self.xfer_bridge.lock().unwrap())
     }
 
     /// 断开通知只发一次（读泵/看门狗/溢出路径竞争时以先到者为准）
@@ -506,6 +581,42 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn test_pending_events(&self) -> Vec<String> {
         self.state.lock().unwrap().pending_events.clone()
+    }
+    /// 提示登记与取消共用状态锁，russh 独立处理器晚到时也不会留下等待者。
+    pub(crate) fn register_host_prompt(
+        &self,
+        key: russh::keys::PublicKey,
+        tx: tokio::sync::oneshot::Sender<bool>,
+    ) -> bool {
+        let st = self.state.lock().unwrap();
+        if self.is_closed() { return false; }
+        let Some(pending) = st.pending_confirm.as_ref() else { return false; };
+        *pending.server_key.lock().unwrap() = Some(key);
+        *pending.host_key_tx.lock().unwrap() = Some(tx);
+        self.prompting.send_replace(true);
+        true
+    }
+
+    pub(crate) fn register_auth_prompt(
+        &self,
+        tx: tokio::sync::oneshot::Sender<Vec<String>>,
+    ) -> bool {
+        let st = self.state.lock().unwrap();
+        if self.is_closed() { return false; }
+        let Some(pending) = st.pending_confirm.as_ref() else { return false; };
+        *pending.answer_tx.lock().unwrap() = Some(tx);
+        self.prompting.send_replace(true);
+        true
+    }
+
+    fn cancel_prompts(&self) {
+        let st = self.state.lock().unwrap();
+        if let Some(pending) = st.pending_confirm.as_ref() {
+            pending.host_key_tx.lock().unwrap().take();
+            pending.answer_tx.lock().unwrap().take();
+            pending.server_key.lock().unwrap().take();
+        }
+        self.prompting.send_replace(false);
     }
     /// 交互挂起句柄（SSH 会话）
     pub(crate) fn pending_confirm(&self) -> Option<Arc<PendingConfirm>> {
@@ -575,26 +686,38 @@ impl Session {
         }
     }
 
-    /// 数据分发共用路径：先过 xfer 嗅探（协议字节被吞，回包直接写会话）
+    /// 数据分发共用路径：先过 xfer 嗅探，状态机锁外执行回包与通知。
     pub(crate) fn dispatch_bytes(&self, bytes: &[u8]) {
         if self.is_closed() {
             return;
         }
-        // M4c：嗅探窗口内检测 zmodem/trzsz 触发；激活后协议字节不再进终端
-        let passthrough = crate::xfer::on_incoming(self, bytes);
-        if passthrough.is_empty() && !self.xfer.lock().unwrap().sniff.is_empty() {
-            // 已被嗅探消费（可能未触发也可能已激活）：仅在完全吞掉时短路
-            // 未触发时 sniff 会积累并在后续透传（on_incoming Idle 分支处理）
-        }
-        let terminal_bytes: &[u8] = if passthrough.is_empty() {
-            &[]
-        } else {
-            &passthrough
-        };
-        if terminal_bytes.is_empty() {
+        let ops = crate::xfer::on_incoming(self, bytes);
+        crate::xfer::apply_ops_sync(self, ops);
+    }
+
+    /// SSH 读泵专用的异步分发：回包按序 await，避免在 Tokio 任务内 block_on。
+    pub(crate) async fn dispatch_bytes_async(&self, bytes: &[u8]) {
+        if self.is_closed() {
             return;
         }
-        let bytes = terminal_bytes;
+        let ops = crate::xfer::on_incoming(self, bytes);
+        crate::xfer::apply_ops_async(self, ops).await;
+    }
+
+    /// 把终端字节交给数据回调；未注册时进入有界缓冲（调用方不得持有 xfer 锁）。
+    pub(crate) fn deliver_terminal(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let _callback = self.callbacks.lock().unwrap();
+        self.deliver_terminal_locked(bytes);
+    }
+
+    /// 调用方已持有 callbacks 锁（用于关闭屏障与嗅探延时回写排序）。
+    fn deliver_terminal_locked(&self, bytes: &[u8]) {
+        if self.callbacks_stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let dispatch = {
             let mut st = self.state.lock().unwrap();
             match st.data_cb {
@@ -608,9 +731,41 @@ impl Session {
             }
         };
         if let Some((cb, user)) = dispatch {
-            // 回调约定：拷贝即返回，禁止重入、禁止解引用其它指针
+            // 安全：调用方保证 user_data 存活到回调返回，回调内只读本次字节。
             cb(user, bytes.as_ptr(), bytes.len());
         }
+    }
+
+    /// 自然结束时不再等待下一块，先把未匹配的末尾字节交还终端。
+    fn flush_pending_suffix(&self) {
+        let generation = self.xfer.lock().unwrap().sniff_gen;
+        self.flush_stale_suffix(generation);
+    }
+
+    /// 嗅探尾部疑似前缀在无后续输入时的延时透传；回调门保证关闭后静默与顺序。
+    pub(crate) fn flush_stale_suffix(&self, generation: u64) {
+        let _callback = self.callbacks.lock().unwrap();
+        if self.callbacks_stopped.load(std::sync::atomic::Ordering::SeqCst) || self.is_closed() {
+            return;
+        }
+        let data = {
+            let mut state = self.xfer.lock().unwrap();
+            if state.sniff_gen != generation
+                || state.sniff.is_empty()
+                || !matches!(state.mode, crate::xfer::XferMode::Idle)
+            {
+                return;
+            }
+            state.sniff_gen = state.sniff_gen.wrapping_add(1);
+            std::mem::take(&mut state.sniff)
+        };
+        self.deliver_terminal_locked(&data);
+    }
+
+    /// 测试专用：把本地写端替换为可控替身（不接触真实 PTY/个人目录）。
+    #[cfg(test)]
+    pub(crate) fn install_test_writer(&self, writer: Box<dyn Write + Send>) {
+        *self.writer.lock().unwrap() = Some(writer);
     }
 
     /// 本地 PTY 读泵主体
@@ -634,13 +789,15 @@ impl Session {
             }
         }
         // 正常 EOF 或 close 触发退出（与看门狗竞争时只发一次）
+        self.flush_pending_suffix();
         let reason = if self.state.lock().unwrap().overflowed { "buffer_overflow" } else { "peer_closed" };
+        self.mark_closed();
         self.emit_closed_once(reason, 0, None);
     }
 
     /// 溢出路径：发 session_closed(buffer_overflow) 后结束
     fn finish_with_overflow(&self) {
-        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.mark_closed();
         self.emit_closed_once("buffer_overflow", codes::BUFFER_OVERFLOW as u32, None);
     }
 
@@ -654,24 +811,27 @@ impl Session {
             "payload": payload,
         });
         let json = envelope.to_string();
-        let direct: Option<(EventCallback, *mut c_void)> = {
-            let st = self.state.lock().unwrap();
+        let _callback = self.callbacks.lock().unwrap();
+        if self.callbacks_stopped.load(std::sync::atomic::Ordering::SeqCst)
+            || (self.is_closed() && type_name != "session_closed")
+        {
+            return;
+        }
+        let direct = {
+            let mut st = self.state.lock().unwrap();
             match st.event_cb {
-                // session_closed 豁免抑制：断开通知必须在关闭后仍可送达
-                Some(cb) if !self.is_closed() || type_name == "session_closed" => Some(cb),
-                _ => None,
-            }
-        };
-        match direct {
-            Some((cb, user)) => {
-                if let Ok(cstr) = std::ffi::CString::new(json) {
-                    let bytes = cstr.as_bytes_with_nul();
-                    cb(user, bytes.as_ptr() as *const c_char, bytes.len() - 1);
+                Some(cb) => Some(cb),
+                None => {
+                    st.pending_events.push(json.clone());
+                    None
                 }
             }
-            None => {
-                self.state.lock().unwrap().pending_events.push(json);
-            }
+        };
+        if let Some((cb, user)) = direct
+            && let Ok(cstr) = std::ffi::CString::new(json)
+        {
+            let bytes = cstr.as_bytes_with_nul();
+            cb(user, bytes.as_ptr() as *const c_char, bytes.len() - 1);
         }
     }
 }
@@ -679,5 +839,178 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    extern "C" fn capture(user: *mut c_void, json: *const c_char, len: usize) {
+        // 安全：测试持有捕获器直到关闭返回，JSON 仅在本回调内读取。
+        let events = unsafe { &*(user as *const Mutex<Vec<serde_json::Value>>) };
+        let bytes = unsafe { std::slice::from_raw_parts(json.cast::<u8>(), len) };
+        if let Ok(value) = serde_json::from_slice(bytes) {
+            events.lock().unwrap().push(value);
+        }
+    }
+
+    #[test]
+    fn 自然失败注册前后及并发注册均只投递一次() {
+        for mode in 0..3 {
+            for _ in 0..100 {
+                let session = Session::new_shell_state(80, 24);
+                let events = Mutex::new(Vec::<serde_json::Value>::new());
+                let user = &events as *const _ as *mut c_void;
+                let fail = || {
+                    session.mark_closed();
+                    session.emit_closed_once("error", codes::CONNECT_FAILED as u32, Some("测试失败"));
+                    session.emit_closed_once("peer_closed", 0, None);
+                };
+                match mode {
+                    0 => { fail(); session.set_event_cb(capture, user); }
+                    1 => { session.set_event_cb(capture, user); fail(); }
+                    _ => std::thread::scope(|scope| {
+                        let thread = scope.spawn(fail);
+                        session.set_event_cb(capture, user);
+                        thread.join().unwrap();
+                    }),
+                }
+                let captured = events.lock().unwrap();
+                assert_eq!(captured.len(), 1);
+                assert_eq!(captured[0]["payload"]["code"], codes::CONNECT_FAILED);
+                drop(captured);
+                session.close();
+                assert!(*session.cleanup.lock().unwrap());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 本地自然退出清理资源且晚注册仍能收到积压() {
+        let cfg: SessionConfig = serde_json::from_value(serde_json::json!({
+            "kind": "local", "command": "/bin/sh",
+            "args": ["-c", "printf isolated-local-output"],
+            "cwd": std::env::temp_dir(),
+            "env": [["HOME", std::env::temp_dir().to_str().unwrap()], ["ENV", "/dev/null"], ["BASH_ENV", "/dev/null"]],
+        })).unwrap();
+        let session = Session::new_local(&cfg).unwrap();
+        let start = std::time::Instant::now();
+        while !session.test_pending_events().iter().any(|e| e.contains("session_closed")) {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(*session.cleanup.lock().unwrap());
+        assert!(session.child.lock().unwrap().is_none());
+        assert!(session.master.lock().unwrap().is_none());
+        assert!(session.writer.lock().unwrap().is_none());
+        assert!(session.pump.lock().unwrap().is_none());
+        extern "C" fn data(user: *mut c_void, bytes: *const u8, len: usize) {
+            // 安全：捕获器活到关闭返回，数据仅在回调期间复制。
+            let output = unsafe { &*(user as *const Mutex<Vec<u8>>) };
+            let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+            output.lock().unwrap().extend_from_slice(bytes);
+        }
+        let output = Mutex::new(Vec::<u8>::new());
+        let events = Mutex::new(Vec::<serde_json::Value>::new());
+        session.set_event_cb(capture, &events as *const _ as *mut c_void);
+        session.set_data_cb(data, &output as *const _ as *mut c_void);
+        assert_eq!(*output.lock().unwrap(), b"isolated-local-output");
+        assert_eq!(events.lock().unwrap().iter().filter(|e| e["type"] == "session_closed").count(), 1);
+        session.close();
+        session.close();
+    }
+
+    #[test]
+    fn 自然结束后显式关闭不补投且拒绝迟到注册() {
+        let session = Session::new_shell_state(80, 24);
+        session.emit_closed_once("normal", 0, None);
+        session.mark_closed();
+        session.close();
+        session.close();
+        // 故意传无效上下文：关闭后任何回调都不能解引用它。
+        session.set_event_cb(capture, std::ptr::null_mut());
+        session.emit_event("session_closed", &serde_json::json!({}));
+        assert!(session.test_pending_events().is_empty());
+        assert!(session.state.lock().unwrap().event_cb.is_none());
+    }
+
+    #[tokio::test]
+    async fn 关闭取消两类提示且独立处理器不能晚注册() {
+        let session = Session::new_shell_state(80, 24);
+        let (auth_tx, auth_rx) = tokio::sync::oneshot::channel();
+        assert!(session.register_auth_prompt(auth_tx));
+        // 主机提示通过同一状态锁登记；无需实际密钥即可核对关闭发送端。
+        let (host_tx, host_rx) = tokio::sync::oneshot::channel();
+        *session.pending_confirm().unwrap().host_key_tx.lock().unwrap() = Some(host_tx);
+        session.close();
+        assert!(auth_rx.await.is_err());
+        assert!(host_rx.await.is_err());
+        let (late_tx, late_rx) = tokio::sync::oneshot::channel();
+        assert!(!session.register_auth_prompt(late_tx));
+        assert!(late_rx.await.is_err());
+        assert_eq!(session.answer_interactive(vec!["迟到回答".into()]).unwrap_err().code, codes::ANSWER_WITHOUT_PROMPT);
+        assert_eq!(session.confirm_host_key(true, false).unwrap_err().code, codes::ANSWER_WITHOUT_PROMPT);
+    }
+
+    struct InFlight {
+        entered: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        calls: AtomicUsize,
+    }
+
+    extern "C" fn blocked_event(user: *mut c_void, _: *const c_char, _: usize) {
+        // 安全：测试拥有上下文，关闭返回前不释放；阻塞仅用于验证关闭屏障。
+        let state = unsafe { &*(user as *const InFlight) };
+        state.calls.fetch_add(1, Ordering::SeqCst);
+        let _ = state.entered.send(());
+        let _ = state.release.lock().unwrap().recv_timeout(Duration::from_secs(3));
+    }
+
+    fn check_callback_barrier(data: bool) {
+        let session = Session::new_shell_state(80, 24);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let state = Box::new(InFlight {
+            entered: entered_tx, release: Mutex::new(release_rx), calls: AtomicUsize::new(0),
+        });
+        extern "C" fn blocked_data(user: *mut c_void, _: *const u8, len: usize) {
+            blocked_event(user, std::ptr::null(), len);
+        }
+        let user = &*state as *const _ as *mut c_void;
+        if data { session.set_data_cb(blocked_data, user); }
+        else { session.set_event_cb(blocked_event, user); }
+        let emitter = Arc::clone(&session);
+        let emit = std::thread::spawn(move || {
+            if data { emitter.dispatch_bytes(b"test"); }
+            else { emitter.emit_event("session_opened", &serde_json::json!({})); }
+        });
+        entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let closer = Arc::clone(&session);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let close = std::thread::spawn(move || { closer.close(); done_tx.send(()).unwrap(); });
+        assert!(done_rx.recv_timeout(Duration::from_millis(30)).is_err());
+        release_tx.send(()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        close.join().unwrap();
+        emit.join().unwrap();
+        assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+        drop(state);
+        session.emit_closed_once("error", 3002, None);
+        session.dispatch_bytes(b"late");
+        session.close();
+    }
+
+    #[test]
+    fn 关闭等待在途事件回调并允许立即释放上下文() {
+        check_callback_barrier(false);
+    }
+
+    #[test]
+    fn 关闭等待在途数据回调并允许立即释放上下文() {
+        check_callback_barrier(true);
     }
 }

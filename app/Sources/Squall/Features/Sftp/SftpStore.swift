@@ -6,7 +6,7 @@ import Observation
 /// 远端面板状态与操作：经 SftpBridge 调 Rust，经 SFTP 事件流收结果
 @MainActor
 final class SftpStore: ObservableObject {
-    let session: TerminalSession
+    let session: any SftpSessionBridging
 
     @Published var path = "/"
     @Published var entries: [FileEntry] = []
@@ -18,6 +18,10 @@ final class SftpStore: ObservableObject {
     /// 列表任务完成回调登记（task_id -> 续体）；先到结果后注册走 earlyDone
     private var listWaiters: [Int64: CheckedContinuation<[FileEntry], Error>] = [:]
     private var earlyDone: [Int64: Result<[FileEntry], Error>] = [:]
+    /// 正在受理中的列表任务数：仅该窗口接收早到结果，窗口关闭后清理残留
+    private var pendingListCreations = 0
+    /// 事件流已结束：迟到的任务号不得重新挂起等待者
+    private var sessionEnded = false
 
     /// 传输队列（窗口级共享）
     let transfers: TransferQueue
@@ -35,7 +39,11 @@ final class SftpStore: ObservableObject {
         var continuation: CheckedContinuation<EditDecision, Never>?
     }
 
-    init(session: TerminalSession, transfers: TransferQueue) {
+    private let wipeStaging: @MainActor (UUID) -> Void
+
+    init(session: any SftpSessionBridging, transfers: TransferQueue,
+         wipeStaging: @escaping @MainActor (UUID) -> Void = { ExternalEditStore.wipeSession($0) }) {
+        self.wipeStaging = wipeStaging
         self.session = session
         self.transfers = transfers
         Task { await pumpEvents() }
@@ -55,40 +63,48 @@ final class SftpStore: ObservableObject {
                 break
             }
         }
-        // 会话结束：清掉该会话的队列条目与外部编辑暂存
+        // 会话结束：先结束未完成的列表等待并清掉早到结果，迟到任务号不得再挂起
+        sessionEnded = true
+        failListWaiters()
+        earlyDone.removeAll()
+        // 清掉该会话的队列条目与外部编辑暂存
         transfers.dropSession(session.id)
         // 冲突对话框还挂着：必须先恢复续体，否则 Task 永久悬挂
         resolveEditConflict(.discard)
         editor.discardAll()
-        ExternalEditStore.wipeSession(session.id)
+        wipeStaging(session.id)
+    }
+
+    private func sessionUnavailableError() -> ScErrorFfi {
+        ScErrorFfi(code: 4001, message: L10n.t("sftp.sessionUnavailable"))
+    }
+
+    /// 结束所有挂起的列表等待者并清空登记
+    private func failListWaiters() {
+        let waiters = listWaiters
+        listWaiters.removeAll()
+        let error = sessionUnavailableError()
+        for (_, waiter) in waiters {
+            waiter.resume(throwing: error)
+        }
     }
 
     private func handleDone(_ event: ScEvent) {
+        guard !sessionEnded else { return }
         guard let taskId = (event.payload["task_id"] as? NSNumber)?.int64Value else { return }
         let ok = event.payload["ok"] as? Bool ?? false
         if let waiter = listWaiters.removeValue(forKey: taskId) {
-            finishList(waiter: waiter, event: event, ok: ok)
+            waiter.resume(with: listResult(from: event, ok: ok))
             return
         }
-        if earlyDone[taskId] == nil, event.payload["data"] != nil {
-            // list 结果早于等待者注册：缓存（注意 path 在 data 内层，顶层无此字段）
+        if pendingListCreations > 0, earlyDone[taskId] == nil {
+            // list 结果早于等待者注册：成功和失败都在受理窗口内缓存，任务号返回后消费
             earlyDone[taskId] = listResult(from: event, ok: ok)
         }
         // 传输任务完成 → 队列收尾
         transfers.finish(taskId: taskId, sessionId: session.id, ok: ok,
                          code: (event.payload["code"] as? NSNumber)?.int32Value ?? 0,
                          message: event.payload["message"] as? String ?? "")
-    }
-
-    private func finishList(waiter: CheckedContinuation<[FileEntry], Error>, event: ScEvent, ok: Bool) {
-        if ok, let entries = listEntries(from: event) {
-            waiter.resume(returning: entries)
-        } else {
-            waiter.resume(throwing: ScErrorFfi(
-                code: (event.payload["code"] as? NSNumber)?.int32Value ?? 4003,
-                message: event.payload["message"] as? String ?? L10n.t("sftp.listFailed")
-            ))
-        }
     }
 
     private func listResult(from event: ScEvent, ok: Bool) -> Result<[FileEntry], Error> {
@@ -129,25 +145,39 @@ final class SftpStore: ObservableObject {
 
     /// 列目录（异步任务经事件往返）
     func list(path: String) async throws -> [FileEntry] {
+        if sessionEnded { throw sessionUnavailableError() }
         let session = self.session
-        let taskId = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Int64, Error>) in
-            Task.detached {
-                do {
-                    let id = try session.sftpTaskNewBridge(["kind": "list", "path": path])
-                    cont.resume(returning: id)
-                } catch {
-                    cont.resume(throwing: error)
-                }
-            }
+        pendingListCreations += 1
+        let taskId: Int64
+        do {
+            taskId = try await Task.detached {
+                try session.sftpTaskNewBridge(["kind": "list", "path": path])
+            }.value
+        } catch {
+            finishListCreation()
+            throw error
         }
+        let early = earlyDone.removeValue(forKey: taskId)
+        finishListCreation()
+        // 受理期间已断线：迟到任务号直接失败，不再登记等待者
+        guard !sessionEnded else { throw sessionUnavailableError() }
         // 任务已受理：注册等待者（done 可能先到 → earlyDone 命中）
-        if let early = earlyDone.removeValue(forKey: taskId) {
+        if let early {
             return try early.get()
         }
         loading = true
         defer { loading = false }
         return try await withCheckedThrowingContinuation { cont in
+            // 同一 MainActor 回合内检查 sessionEnded 后立即登记，不会插入断线清理
             listWaiters[taskId] = cont
+        }
+    }
+
+    /// 关闭一次列表受理窗口：全部返回后丢弃未被消费的早到结果
+    private func finishListCreation() {
+        pendingListCreations = max(0, pendingListCreations - 1)
+        if pendingListCreations == 0 {
+            earlyDone.removeAll()
         }
     }
 
@@ -290,6 +320,9 @@ final class SftpStore: ObservableObject {
     }
     // MARK: - 外部编辑器（暂存下载 → 打开 → 回传）
 
+    /// 暂存下载在途的远端路径：重复点「打开」复用同一次下载，不重复入队覆盖同一暂存
+    private var downloadingEdits: Set<String> = []
+
     /// 远端文件用外部编辑器打开：暂存下载走队列（有进度/可取消），下载完成回调里打开
     func editRemote(entry: FileEntry) async {
         let remotePath = entry.fullPath(under: path)
@@ -302,15 +335,31 @@ final class SftpStore: ObservableObject {
             editor.openStaged(existing)
             return
         }
+        // 同一路径的下载已在途：不再重复入队（第二次下载会覆盖同一暂存与残片）
+        guard downloadingEdits.insert(remotePath).inserted else {
+            ToastManager.shared.show(.info, L10n.t("sftp.edit.downloading"))
+            return
+        }
         let staged = ExternalEditStore.stagedURL(sessionId: session.id, remotePath: remotePath)
         // 基线取「打开前那一刻」的远端状态：列表可能是几分钟前的，
         // 用列表值会让「列表→下载」之间被改过的文件在回传时必然误报冲突
-        let baseline = await stat(path: remotePath)
-        let baseSize = baseline?.size ?? entry.size
-        let baseMtime = baseline?.mtime ?? entry.mtime
+        guard let baseline = await stat(path: remotePath), !sessionEnded else {
+            downloadingEdits.remove(remotePath)
+            if !sessionEnded { ToastManager.shared.show(.error, L10n.t("sftp.edit.remoteMissing")) }
+            return
+        }
+        guard baseline.size <= ExternalEditStore.maxBytes else {
+            downloadingEdits.remove(remotePath)
+            ToastManager.shared.show(.error, L10n.t("sftp.edit.tooLarge", FileFormat.size(baseline.size)))
+            return
+        }
+        let baseSize = baseline.size
+        let baseMtime = baseline.mtime
         await transfers.enqueue(.download, localPath: staged.path, remotePath: remotePath,
                                 total: baseSize, offset: 0, session: session) { [weak self] ok in
-            guard ok, let self else { return }
+            guard let self else { return }
+            self.downloadingEdits.remove(remotePath)
+            guard ok else { return }
             self.editor.register(remotePath: remotePath, staged: staged,
                                  size: baseSize, mtime: baseMtime)
             if let item = self.editor.items.first(where: { $0.id == staged.path }) {
@@ -320,23 +369,34 @@ final class SftpStore: ObservableObject {
     }
 
     /// 回传中的暂存 id：连点/「全部回传」并发时避免同一文件起两条上传
-    private var uploadingEdits: Set<String> = []
+    @Published private(set) var uploadingEdits: Set<String> = []
+
+    func discardEdited(_ item: ExternalEditStore.Item) {
+        guard !sessionEnded, !uploadingEdits.contains(item.id),
+              let current = editor.item(forID: item.id), current.dirty else { return }
+        editor.discard(current)
+    }
 
     /// 回传：先 stat 比对基线，远端被动过则交给用户三选（覆盖/放弃/另存）
     func uploadEdited(_ item: ExternalEditStore.Item) async {
         guard !uploadingEdits.contains(item.id) else { return }
         uploadingEdits.insert(item.id)
-        defer { uploadingEdits.remove(item.id) }
+        // 占位由上传终态回调释放；提前返回的分支在这里释放
+        var handedOff = false
+        defer { if !handedOff { uploadingEdits.remove(item.id) } }
         editor.refreshDirty()
         guard let current = editor.item(forID: item.id) else { return }
         guard let remote = await stat(path: current.remotePath) else {
             ToastManager.shared.show(.error, L10n.t("sftp.edit.remoteMissing"))
             return
         }
+        guard !sessionEnded, editor.item(forID: item.id) != nil else { return }
         if remote.size != current.baselineSize || remote.mtime != current.baselineMtime {
+            guard editConflict == nil else { return }
             let decision = await withCheckedContinuation { cont in
                 editConflict = EditConflict(item: current, continuation: cont)
             }
+            guard !sessionEnded else { return }
             switch decision {
             case .discard:
                 editor.discard(current)
@@ -344,11 +404,11 @@ final class SftpStore: ObservableObject {
             case .overwrite:
                 break
             case .saveAsCopy:
-                await uploadEditedAsCopy(current)
+                handedOff = await uploadEditedAsCopy(current)
                 return
             }
         }
-        await uploadStaged(current, remotePath: current.remotePath)
+        handedOff = await uploadStaged(current, remotePath: current.remotePath)
     }
 
     /// UI 提交冲突决策
@@ -360,7 +420,7 @@ final class SftpStore: ObservableObject {
     }
 
     /// 另存为远端副本：`<原名>-edited[.ext]`，被占则递增
-    private func uploadEditedAsCopy(_ item: ExternalEditStore.Item) async {
+    private func uploadEditedAsCopy(_ item: ExternalEditStore.Item) async -> Bool {
         let dir = (item.remotePath as NSString).deletingLastPathComponent
         let ns = item.remotePath as NSString
         let stem = ns.deletingPathExtension
@@ -368,18 +428,48 @@ final class SftpStore: ObservableObject {
         let preferred = ext.isEmpty ? "\(ns.lastPathComponent)-edited"
             : "\(stem.components(separatedBy: "/").last ?? stem)-edited.\(ext)"
         let unique = await uniqueRemoteName(preferred: preferred, dir: dir)
-        await uploadStaged(item, remotePath: SftpPath.join(dir, unique))
+        return await uploadStaged(item, remotePath: SftpPath.join(dir, unique))
     }
 
-    private func uploadStaged(_ item: ExternalEditStore.Item, remotePath: String) async {
-        let size = LocalFileStore.size(item.id)
-        await transfers.enqueue(.upload, localPath: item.id, remotePath: remotePath,
-                                total: size, offset: 0, session: session) { [weak self] ok in
-            guard ok, let self else { return }
-            self.editor.finish(item)
-            ToastManager.shared.show(.success, L10n.t("sftp.edit.uploaded", item.displayName))
-            Task { await self.reloadSilently() }
+    /// 回传独立稳定快照：编辑器的「工作文件」始终保留，上传只读快照。
+    /// 成功后按远端当前状态更新基线，仅在本地仍等于已上传版本时清脏；失败/取消只清快照。
+    /// 返回是否已把本次上传交给队列（占位由终态回调释放）。
+    @discardableResult
+    private func uploadStaged(_ item: ExternalEditStore.Item, remotePath: String) async -> Bool {
+        guard let snapshot = editor.makeUploadSnapshot(forID: item.id) else {
+            // 工作文件此刻读不到或快照写不进去：保持登记与草稿待回传，不发起上传，
+            // 明确提示原因并释放占位，允许用户立即重试
+            ToastManager.shared.show(.error, L10n.t("sftp.edit.snapshotFailed"))
+            return false
         }
+        let itemID = item.id
+        let displayName = item.displayName
+        await transfers.enqueue(.upload, localPath: snapshot.url.path, remotePath: remotePath,
+                                total: snapshot.size, offset: 0, session: session,
+                                displayName: displayName) { [weak self] ok in
+            guard let self else {
+                ExternalEditStore.removeSnapshot(snapshot)
+                return
+            }
+            guard ok else {
+                // 失败/取消终态：快照可清，草稿（工作文件）与登记保持待回传
+                self.editor.cleanupSnapshot(snapshot)
+                self.uploadingEdits.remove(itemID)
+                return
+            }
+            Task { @MainActor in
+                // 回传期间编辑器可能又保存过：按工作文件与快照是否一致决定清脏或留待回传
+                let remote = await self.stat(path: remotePath)
+                self.editor.completeUpload(itemID: itemID, snapshot: snapshot,
+                                           remotePath: remotePath,
+                                           remoteStat: remote.map { (size: $0.size, mtime: $0.mtime) })
+                self.uploadingEdits.remove(itemID)
+                guard !self.sessionEnded else { return }
+                ToastManager.shared.show(.success, L10n.t("sftp.edit.uploaded", displayName))
+                await self.reloadSilently()
+            }
+        }
+        return true
     }
 
     // MARK: - 传输派发
@@ -473,13 +563,49 @@ final class SftpStore: ObservableObject {
                                 total: size, offset: 0, session: session)
     }
 
+    /// 已有目录可以复用，同名文件和创建失败只阻断当前分支。
+    private func ensureRemoteDirectory(_ path: String) async -> Bool {
+        if let existing = await stat(path: path) {
+            if existing.isDir { return true }
+            ToastManager.shared.show(.error, L10n.t("sftp.upload.dirConflict", path))
+            return false
+        }
+        do {
+            _ = try await call(["op": "mkdir", "path": path])
+            return true
+        } catch {
+            // 另一个请求可能刚刚创建目录，失败后再确认一次。
+            if let after = await stat(path: path), after.isDir { return true }
+            ToastManager.shared.show(.error, L10n.t("sftp.upload.dirCreateFailed", path, "\(error)"))
+            return false
+        }
+    }
+
     private func uploadDir(localPath: String, remotePath: String) async {
         guard let tree = try? LocalFileStore.walkTree(root: localPath) else { return }
-        for rel in tree.dirs {
+        // 先创建或确认目标根目录；根失败时整支都不能继续
+        guard await ensureRemoteDirectory(remotePath) else { return }
+        // 按层建立子目录：父目录先于子目录，父目录失败的整条分支不再尝试
+        let orderedDirs = tree.dirs.sorted { lhs, rhs in
+            let lhsDepth = lhs.split(separator: "/").count
+            let rhsDepth = rhs.split(separator: "/").count
+            return lhsDepth == rhsDepth ? lhs < rhs : lhsDepth < rhsDepth
+        }
+        var blocked: Set<String> = []
+        for rel in orderedDirs {
+            let parent = (rel as NSString).deletingLastPathComponent
+            if !parent.isEmpty, blocked.contains(parent) {
+                blocked.insert(rel)
+                continue
+            }
             let remote = SftpPath.join(remotePath, rel)
-            let _ = try? await call(["op": "mkdir", "path": remote])
+            if !(await ensureRemoteDirectory(remote)) {
+                blocked.insert(rel)
+            }
         }
         for file in tree.files {
+            let parent = (file.relPath as NSString).deletingLastPathComponent
+            if !parent.isEmpty, blocked.contains(parent) { continue }
             let remote = SftpPath.join(remotePath, file.relPath)
             await uploadFile(localPath: file.localPath, remotePath: remote)
         }
@@ -499,23 +625,10 @@ final class SftpStore: ObservableObject {
 
     /// 单文件下载：大小用列表里的 knownSize（0 表示未知），弹窗之前不再发远端 stat
     /// （下载进行中那次 stat 会迟迟不回，用户点第二条时既没弹窗也不入队）。
-    /// 写入目标为 `<local>.part`（Rust 侧），派发按残片三分支定 offset：
-    /// 仅 .part 纯续传不弹窗；仅最终名走冲突窗（merge 先种子改名）；并存以 .part 为基数
+    /// 冲突判断只看最终名。残片身份与续传位置由核心在打开远端后核对。
     private func downloadFile(remotePath: String, localPath: String, knownSize: UInt64) async {
         let size = knownSize
-        let part = localPath + ".part"
-        let hasPart = LocalFileStore.exists(part) && !LocalFileStore.isDir(part)
         let hasFinal = LocalFileStore.exists(localPath)
-
-        // 仅 .part：目标名尚不存在，无冲突，静默续传
-        if hasPart && !hasFinal {
-            let partSize = LocalFileStore.size(part)
-            // 远端已知且比残片小：远端已变化，残片失效按覆盖重传
-            let offset: UInt64 = (size > 0 && partSize > size) ? 0 : partSize
-            await transfers.enqueue(.download, localPath: localPath, remotePath: remotePath,
-                                    total: size, offset: offset, session: session)
-            return
-        }
 
         if hasFinal {
             let localSize = LocalFileStore.size(localPath)
@@ -533,21 +646,6 @@ final class SftpStore: ObservableObject {
                     transfers.recordSkipped(kind: .download, localPath: localPath, remotePath: remotePath)
                     return
                 }
-                // 以 .part 为基数（并存时最终名在收尾改名时被原子覆盖，全程不删文件）；
-                // 无 .part 时把旧文件改名成 .part 做种子（1.0.0 残留半文件升级路径）
-                let offset: UInt64
-                if hasPart {
-                    let partSize = LocalFileStore.size(part)
-                    offset = (size > 0 && partSize > size) ? 0 : partSize
-                } else if localSize > 0 {
-                    try? FileManager.default.moveItem(atPath: localPath, toPath: part)
-                    offset = localSize
-                } else {
-                    offset = 0
-                }
-                await transfers.enqueue(.download, localPath: localPath, remotePath: remotePath,
-                                        total: size, offset: offset, session: session)
-                return
             case .overwrite:
                 break
             case .renameTo(let alt):
@@ -573,36 +671,15 @@ final class SftpStore: ObservableObject {
                 if entry.isDir {
                     await downloadDir(remotePath: childRemote, localPath: childLocal)
                 } else {
-                    // 目录内文件直传（不重复冲突弹窗按设置默认处理；残片 .part 优先续传）
-                    if transfers.dragDropBehavior == "skip" { continue }
-                    var offset: UInt64 = 0
-                    var skip = false
-                    let childPart = childLocal + ".part"
-                    let hasPart = LocalFileStore.exists(childPart) && !LocalFileStore.isDir(childPart)
-                    if transfers.dragDropBehavior == "overwrite" {
-                        offset = 0
-                    } else if hasPart {
-                        // 残片优先：远端已知且比残片小，说明远端已变化，按覆盖重传
-                        let partSize = LocalFileStore.size(childPart)
-                        offset = (entry.size > 0 && partSize > entry.size) ? 0 : partSize
-                    } else if LocalFileStore.exists(childLocal) {
-                        if LocalFileStore.isDir(childLocal) {
-                            offset = 0 // 目录无法做种子，按覆盖；收尾 rename 失败会报错并保留残片
-                        } else {
-                            let localSize = LocalFileStore.size(childLocal)
-                            if entry.size > 0, localSize >= entry.size {
-                                skip = true // 本地已是完整文件，视同跳过
-                            } else {
-                                // 1.0.0 残留半文件：改名成 .part 做种子后续传
-                                try? FileManager.default.moveItem(atPath: childLocal, toPath: childPart)
-                                offset = localSize
-                            }
-                        }
+                    // 只对最终文件应用冲突策略，残片由核心核对后续传。
+                    if LocalFileStore.exists(childLocal) {
+                        if transfers.dragDropBehavior == "skip" { continue }
+                        if transfers.dragDropBehavior != "overwrite", entry.size > 0,
+                           !LocalFileStore.isDir(childLocal),
+                           LocalFileStore.size(childLocal) >= entry.size { continue }
                     }
-                    if !skip {
-                        await transfers.enqueue(.download, localPath: childLocal, remotePath: childRemote,
-                                                total: entry.size, offset: offset, session: session)
-                    }
+                    await transfers.enqueue(.download, localPath: childLocal, remotePath: childRemote,
+                                            total: entry.size, offset: 0, session: session)
                 }
             }
         } catch {

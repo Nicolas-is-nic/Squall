@@ -35,21 +35,9 @@ pub struct SessionHub {
 struct SessionEntry {
     session: Arc<Session>,
     writer: Sender<WriterCmd>,
-    data_ctx: *mut c_void,
-    event_ctx: *mut c_void,
-}
-
-// 上下文指针只在会话存活期使用；回调静默后由 Drop 统一释放。
-unsafe impl Send for SessionEntry {}
-unsafe impl Sync for SessionEntry {}
-
-impl Drop for SessionEntry {
-    fn drop(&mut self) {
-        unsafe {
-            drop(Box::from_raw(self.data_ctx as *mut DataCtx));
-            drop(Box::from_raw(self.event_ctx as *mut EventCtx));
-        }
-    }
+    // 两个回调借用堆内地址。写线程持有条目，直到核心关闭并等待在途回调退出。
+    data_ctx: Box<DataCtx>,
+    event_ctx: Box<EventCtx>,
 }
 
 enum WriterCmd {
@@ -75,6 +63,25 @@ struct EventPayload {
     event: String,
 }
 
+#[cfg(any(windows, test))]
+fn windows_shell_args(shell: &str) -> Vec<String> {
+    let name = shell.rsplit(['\\', '/']).next().unwrap_or_default();
+    if name.eq_ignore_ascii_case("cmd") || name.eq_ignore_ascii_case("cmd.exe") {
+        vec!["/K".into(), "chcp 65001>nul".into()]
+    } else {
+        Vec::new()
+    }
+}
+
+#[test]
+fn 仅命令提示符使用代码页启动参数() {
+    for shell in ["cmd", "cmd.exe", r"C:\Windows\System32\CMD.EXE", "C:/Windows/cmd.exe"] {
+        assert_eq!(windows_shell_args(shell), ["/K", "chcp 65001>nul"]);
+    }
+    for shell in ["powershell.exe", "pwsh", "mycmd.exe", r"D:\应用\终端.exe"] {
+        assert!(windows_shell_args(shell).is_empty());
+    }
+}
 impl SessionHub {
     pub fn new() -> Self {
         Self {
@@ -100,7 +107,7 @@ impl SessionHub {
             command.trim().to_string()
         };
         #[cfg(windows)]
-        let args = vec!["/K".to_string(), "chcp 65001>nul".to_string()];
+        let args = windows_shell_args(&shell);
         #[cfg(not(windows))]
         let args: Vec<String> = Vec::new();
 
@@ -157,8 +164,8 @@ impl SessionHub {
 
         let (data_tx, data_rx) = mpsc::channel::<Vec<u8>>();
         spawn_data_pump(channel, data_rx);
-        let data_ctx = Box::into_raw(Box::new(DataCtx { tx: data_tx })) as *mut c_void;
-        let event_ctx = Box::into_raw(Box::new(EventCtx { app, session_id: id, client_key })) as *mut c_void;
+        let data_ctx = Box::new(DataCtx { tx: data_tx });
+        let event_ctx = Box::new(EventCtx { app, session_id: id, client_key });
 
         let (writer_tx, writer_rx) = mpsc::channel::<WriterCmd>();
         let entry = Arc::new(SessionEntry {
@@ -171,10 +178,13 @@ impl SessionHub {
         thread::Builder::new()
             .name(format!("squall-writer-{id}"))
             .spawn(move || writer_loop(writer_entry, writer_rx))
-            .map_err(|e| ScError::new(codes::LOCAL_IO, format!("写线程启动失败: {e}")))?;
+            .map_err(|e| {
+                session.close();
+                ScError::new(codes::LOCAL_IO, format!("写线程启动失败: {e}"))
+            })?;
 
-        session.set_data_cb(data_trampoline, data_ctx);
-        session.set_event_cb(event_trampoline, event_ctx);
+        session.set_data_cb(data_trampoline, std::ptr::from_ref(entry.data_ctx.as_ref()).cast_mut().cast());
+        session.set_event_cb(event_trampoline, std::ptr::from_ref(entry.event_ctx.as_ref()).cast_mut().cast());
         self.inner.lock().unwrap().insert(id, entry);
         Ok(id)
     }

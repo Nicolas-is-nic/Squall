@@ -2,11 +2,17 @@
 
 use crate::crc::crc16_xmodem;
 use crate::crc::crc32_iso_hdlc;
+use crate::crc::Crc32;
 use crate::header::create_zrinit;
 use crate::header::decode_header;
+use crate::header::write_slice_escaped;
+use crate::header::zdata_header;
+use crate::header::zeof_header;
+use crate::header::zfin_header;
 use crate::header::Encoding;
 use crate::header::Frame;
 use crate::header::Header;
+use crate::header::ZDLE;
 use crate::transmission::Receiver;
 use crate::transmission::ReceiverEvent;
 use crate::transmission::Sender;
@@ -285,4 +291,119 @@ fn zrinit构造() {
     let wire = h.encode();
     // ZHEX 帧以 "**\x18B" 起头
     assert_eq!(&wire[..4], &[42, 42, 24, 66]);
+}
+
+fn remote_zfile_frame(name: &str, size: usize) -> Vec<u8> {
+    let mut wire = Header::new(Encoding::Zbin32, Frame::Zfile).encode();
+    let info = format!("{name}\0{size}\0");
+    wire.extend(remote_subpacket(info.as_bytes(), 107)); // ZCRCW
+    wire
+}
+
+/// 远端 sz 侧构造的 ZBIN32 数据子包：转义数据 + ZDLE + 结束类型 + CRC32。
+fn remote_subpacket(data: &[u8], kind: u8) -> Vec<u8> {
+    let mut wire = write_slice_escaped(data);
+    wire.push(ZDLE);
+    wire.push(kind);
+    let mut crc = Crc32::new();
+    crc.update(data);
+    crc.update_byte(kind);
+    wire.extend_from_slice(&write_slice_escaped(&crc.finalize().to_le_bytes()));
+    wire
+}
+
+/// 合法远端字节流：ZFILE 握手，ZDATA 帧含一个 ZCRCG 子包和一个 ZCRCE 子包
+/// （`tail` 为空即空 ZCRCE 结束子包），随后 ZEOF 与 ZFIN。
+fn remote_stream(name: &str, head: &[u8], tail: &[u8]) -> Vec<u8> {
+    let total = (head.len() + tail.len()) as u32;
+    let mut wire = remote_zfile_frame(name, total as usize);
+    wire.extend(zdata_header().with_count(0).encode());
+    wire.extend(remote_subpacket(head, 105)); // ZCRCG
+    wire.extend(remote_subpacket(tail, 104)); // ZCRCE
+    wire.extend(zeof_header().with_count(total).encode());
+    wire.extend(zfin_header().encode());
+    wire
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct XferOutcome {
+    file: Vec<u8>,
+    replies: Vec<u8>,
+    consumed: usize,
+    starts: usize,
+    completes: usize,
+    sessions: usize,
+}
+
+/// 复刻 Core/xfer.rs `feed_zmodem_receiver` 的消费循环：按返回的消费量推进同块剩余字节，
+/// 每次取走文件数据、事件与应答；返回会话完成、消费量为零或吃完整块时退出。
+/// 返回是否已收到会话完成（此后 xfer 退出协议模式，后续块不再交给接收器）。
+fn feed_chunk_like_xfer(
+    zm: &mut Receiver,
+    chunk: &[u8],
+    out: &mut XferOutcome,
+) -> Result<bool, crate::ZmodemError> {
+    let mut bytes = chunk;
+    loop {
+        let consumed = zm.feed_incoming(bytes)?;
+        assert!(consumed <= bytes.len(), "消费位置越界: {consumed} > {}", bytes.len());
+        out.consumed += consumed;
+        let data = zm.drain_file();
+        out.file.extend_from_slice(&data);
+        let mut complete = false;
+        while let Some(event) = zm.poll_event() {
+            match event {
+                ReceiverEvent::FileStart => out.starts += 1,
+                ReceiverEvent::FileComplete => out.completes += 1,
+                ReceiverEvent::SessionComplete => {
+                    out.sessions += 1;
+                    complete = true;
+                }
+            }
+        }
+        let reply = zm.drain_outgoing();
+        out.replies.extend_from_slice(&reply);
+        if complete || consumed == 0 || consumed == bytes.len() {
+            return Ok(complete);
+        }
+        bytes = &bytes[consumed..];
+    }
+}
+
+fn receive_chunks<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> Result<XferOutcome, crate::ZmodemError> {
+    let mut zm = Receiver::new();
+    let mut out = XferOutcome { replies: zm.drain_outgoing(), ..Default::default() };
+    for chunk in chunks {
+        if feed_chunk_like_xfer(&mut zm, chunk, &mut out)? {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn check_splits(name: &str, tail: &[u8]) {
+    let head = b"hello";
+    let stream = remote_stream(name, head, tail);
+    let baseline = receive_chunks([stream.as_slice()]).expect("完整帧应成功");
+    assert_eq!(baseline.file, [head.as_slice(), tail].concat());
+    assert_eq!((baseline.starts, baseline.completes, baseline.sessions), (1, 1, 1));
+    assert!(!baseline.replies.is_empty());
+    // 会话终态在 ZFIN 帧体结束处，余下两个换行字节不再交给协议解析器。
+    assert_eq!(baseline.consumed, stream.len() - 2);
+    for cut in 0..=stream.len() {
+        let actual = receive_chunks([&stream[..cut], &stream[cut..]])
+            .unwrap_or_else(|error| panic!("切分位置 {cut} 解码失败，{error}"));
+        assert_eq!(actual, baseline, "切分位置 {cut}");
+    }
+    assert_eq!(receive_chunks(stream.chunks(1)).unwrap(), baseline);
+}
+
+#[test]
+fn 接收空zcrce紧接zeof逐位置切分() {
+    check_splits("empty-zcrce.bin", b"");
+}
+
+#[test]
+fn 接收非空zcrce逐位置切分对照() {
+    check_splits("nonempty-zcrce.bin", b"-world");
 }

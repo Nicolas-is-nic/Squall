@@ -42,14 +42,18 @@ final class TunnelStore: ObservableObject {
     @Published private(set) var configs: [TunnelConfig] = []
     @Published private(set) var runs: [TunnelRun] = []
 
-    private static let fileURL: URL = {
+    @Published private(set) var startingSessions: [UUID: UUID] = [:]
+    private let fileURL: URL
+
+    private static let defaultFileURL: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("Squall", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("tunnels.json")
     }()
 
-    init() {
+    init(fileURL: URL? = nil) {
+        self.fileURL = fileURL ?? Self.defaultFileURL
         load()
     }
 
@@ -79,7 +83,12 @@ final class TunnelStore: ObservableObject {
 
     /// 启动一条隧道（需要已连接的 SSH 会话）
     func start(_ config: TunnelConfig, session: TerminalSession) async {
-        guard !runs.contains(where: { $0.configId == config.id && $0.state == "active" }) else { return }
+        guard startingSessions[config.id] == nil,
+              !runs.contains(where: { $0.configId == config.id }) else { return }
+        startingSessions[config.id] = session.id
+        defer {
+            if startingSessions[config.id] == session.id { startingSessions[config.id] = nil }
+        }
         let task: [String: Any] = [
             "kind": config.kind,
             "bind_host": config.bindHost,
@@ -91,11 +100,12 @@ final class TunnelStore: ObservableObject {
             let id = try await Task.detached {
                 try session.tunnelNewBridge(task)
             }.value
+            guard startingSessions[config.id] == session.id else { return }
             runs.append(TunnelRun(configId: config.id, session: session, tunnelId: id,
                                   state: "starting", message: ""))
         } catch {
-            runs.append(TunnelRun(configId: config.id, session: session, tunnelId: 0,
-                                  state: "failed", message: "\(error)"))
+            guard startingSessions[config.id] == session.id else { return }
+            ToastManager.shared.show(.error, "\(L10n.t("tunnel.state.failed"))  \(error)")
         }
     }
 
@@ -104,7 +114,7 @@ final class TunnelStore: ObservableObject {
         guard run.tunnelId > 0 else { return }
         let session = run.session
         let tid = run.tunnelId
-        _ = try? await Task.detached {
+        await Task.detached {
             session.tunnelCancelBridge(tid)
         }.value
         runs.removeAll { $0.id == run.id }
@@ -112,6 +122,7 @@ final class TunnelStore: ObservableObject {
 
     /// 会话关闭时清运行表
     func clearRuns(of session: TerminalSession) {
+        startingSessions = startingSessions.filter { $0.value != session.id }
         runs.removeAll { $0.session.id == session.id }
     }
 
@@ -132,14 +143,14 @@ final class TunnelStore: ObservableObject {
     // MARK: - 持久化
 
     private func load() {
-        guard let data = try? Data(contentsOf: Self.fileURL),
+        guard let data = try? Data(contentsOf: fileURL),
               let list = try? JSONDecoder().decode([TunnelConfig].self, from: data) else { return }
         configs = list
     }
 
     private func save() {
         if let data = try? JSONEncoder().encode(configs) {
-            try? data.write(to: Self.fileURL, options: .atomic)
+            try? data.write(to: fileURL, options: .atomic)
         }
     }
 }
@@ -221,6 +232,7 @@ struct TunnelPanelView: View {
     @ViewBuilder
     private func tunnelRow(_ config: TunnelConfig) -> some View {
         let run = store.runs.first { $0.configId == config.id }
+        let creating = store.startingSessions[config.id] != nil
         HStack(spacing: 10) {
             Text(config.kind)
                 .font(.system(size: 12, design: .monospaced))
@@ -242,7 +254,7 @@ struct TunnelPanelView: View {
                     .foregroundStyle(run.state == "active" ? p.signal : (run.state == "failed" ? p.alert : p.fog))
             }
             PaneIconButton(title: run == nil ? L10n.t("tunnel.start") : L10n.t("tunnel.stop"),
-                           disabled: false) {
+                           disabled: creating) {
                 Task {
                     if let run {
                         await store.stop(run)
@@ -251,10 +263,10 @@ struct TunnelPanelView: View {
                     }
                 }
             }
-            PaneIconButton(title: L10n.t("common.edit"), disabled: false) {
+            PaneIconButton(title: L10n.t("common.edit"), disabled: creating) {
                 editing = config
             }
-            PaneIconButton(title: L10n.t("sftp.delete"), disabled: false) {
+            PaneIconButton(title: L10n.t("sftp.delete"), disabled: creating) {
                 store.remove(config)
             }
         }

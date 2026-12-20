@@ -101,6 +101,7 @@ const zh: Dict = {
   "sftp.edit.uploadAll": ["全部回传", "Upload all"],
   "sftp.edit.tooLarge": ["文件过大，不支持外部编辑（{0}）", "File too large for external editing ({0})"],
   "sftp.edit.remoteMissing": ["远端文件已不存在，无法回传", "Remote file no longer exists"],
+  "sftp.edit.readFailed": ["无法读取编辑暂存文件", "Could not read the staged file"],
   "sftp.edit.uploaded": ["已回传 {0}", "Uploaded {0}"],
   "sftp.edit.conflict.title": ["远端文件已被修改", "Remote file changed"],
   "sftp.edit.conflict.body": [
@@ -338,6 +339,7 @@ const zh: Dict = {
   "sftp.listTimeout": ["列目录超时", "Directory listing timed out"],
   "sftp.skipSameSize": ["目标已为最新，跳过", "Skipped; destination is up to date"],
   "sftp.dragToRemote": ["拖到右侧远程栏即可上传", "Drop onto the remote pane to upload"],
+  "sftp.remoteNotReady": ["目录尚未就绪，请稍后重试", "The directory is not ready. Try again shortly."],
   "sftp.uploadFailedName": ["上传失败：{0} · {1}", "Upload failed: {0} · {1}"],
   "sftp.pane.local": ["本地", "Local"],
   "sftp.pane.remote": ["远程", "Remote"],

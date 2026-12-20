@@ -11,6 +11,16 @@ final class SftpSwiftTests: XCTestCase {
         super.tearDown()
     }
 
+    /// 历史文件指向临时目录，用例结束后清理：
+    /// TransferQueue 默认写真实数据目录，单测不注入会清空真实传输历史
+    private func makeTempHistoryURL() -> URL {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("squall-history-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return root.appendingPathComponent("transfer-history.json")
+    }
+
     // MARK: - 路径工具
 
     func test远端路径拼接() {
@@ -103,7 +113,7 @@ final class SftpSwiftTests: XCTestCase {
     @MainActor
     func test冲突设置跳过决策() async {
         UserDefaults.standard.set("skip", forKey: "dragDropBehavior")
-        let queue = TransferQueue()
+        let queue = TransferQueue(historyURL: makeTempHistoryURL())
         let decision = await queue.resolveConflict(name: "a", kind: .upload, size: 10, destSize: 5)
         XCTAssertTrue(decision == .skip, "设置为 skip 时应直接跳过")
     }
@@ -111,18 +121,22 @@ final class SftpSwiftTests: XCTestCase {
     @MainActor
     func test冲突设置覆盖决策() async {
         UserDefaults.standard.set("overwrite", forKey: "dragDropBehavior")
-        let queue = TransferQueue()
+        let queue = TransferQueue(historyURL: makeTempHistoryURL())
         let decision = await queue.resolveConflict(name: "a", kind: .download, size: 10, destSize: 5)
         XCTAssertTrue(decision == .overwrite, "设置为 overwrite 时应直接覆盖")
     }
 
     @MainActor
     func test进度与历史持久化() async {
-        let queue = TransferQueue()
+        let historyURL = makeTempHistoryURL()
+        let queue = TransferQueue(historyURL: historyURL)
         queue.recordSkipped(kind: .download, localPath: "/tmp/a", remotePath: "/remote/a")
         XCTAssertEqual(queue.history.count, 1)
         XCTAssertEqual(queue.history.first?.localPath, "/tmp/a")
         XCTAssertEqual(queue.history.first?.kind, "↓", "下载方向应记为 ↓（曾一律记成上传）")
+        // 落盘必须落在注入的临时文件上，而不是真实数据目录
+        let persisted = (try? Data(contentsOf: historyURL)).flatMap { try? JSONDecoder().decode([TransferHistoryEntry].self, from: $0) } ?? []
+        XCTAssertEqual(persisted.first?.localPath, "/tmp/a", "历史应写入注入的临时文件")
         queue.clearHistory()
         XCTAssertEqual(queue.history.count, 0)
     }

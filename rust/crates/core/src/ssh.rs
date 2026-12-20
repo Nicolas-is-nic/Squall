@@ -99,6 +99,9 @@ impl Handler for SquallHandler {
         server_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         use russh::keys::PublicKeyOrCertificate;
+        if self.session.is_closed() {
+            return Ok(false);
+        }
         let key = match server_key {
             PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
             PublicKeyOrCertificate::Certificate(c) => {
@@ -115,14 +118,10 @@ impl Handler for SquallHandler {
             return Ok(true);
         }
 
-        let pending = self.session.pending_confirm();
-        let Some(pending) = pending else {
-            return Ok(false);
-        };
-        *pending.server_key.lock().unwrap() = Some(key);
-
         let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-        *pending.host_key_tx.lock().unwrap() = Some(tx);
+        if !self.session.register_host_prompt(key, tx) {
+            return Ok(false);
+        }
 
         self.session.emit_event(
             "host_key_prompt",
@@ -134,10 +133,9 @@ impl Handler for SquallHandler {
                 "known_kind": known_kind,
             }),
         );
-        match rx.await {
-            Ok(accept) => Ok(accept),
-            Err(_) => Ok(false), // 会话关闭等场景：拒绝
-        }
+        let answer = rx.await.unwrap_or(false);
+        self.session.prompting.send_replace(false);
+        Ok(answer)
     }
 
     /// R 转发回连：服务端发起的 forwarded-tcpip 通道路由到本地目标（M3）
@@ -179,12 +177,25 @@ impl Session {
         let worker = Arc::clone(&session);
         let cfg = cfg.clone();
         runtime().spawn(async move {
-            match run_ssh_connect(&cfg, &ssh_cfg, &worker).await {
+            let mut stopping = worker.stopping.subscribe();
+            let result = if *stopping.borrow() {
+                Err(ScError::new(codes::PEER_CLOSED, "建连已取消"))
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = stopping.changed() => Err(ScError::new(codes::PEER_CLOSED, "建连已取消")),
+                    result = run_ssh_connect(&cfg, &ssh_cfg, &worker) => result,
+                }
+            };
+            match result {
                 Ok((handle, write_half, read_half)) => {
                     if worker.is_closed() {
                         // 连接期间会话已被关闭：立即断开并丢弃
                         use russh::Disconnect;
-                        let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(1),
+                            handle.disconnect(Disconnect::ByApplication, "", "en"),
+                        ).await;
                         return;
                     }
                     worker.attach_ssh(
@@ -200,17 +211,47 @@ impl Session {
                     );
                 }
                 Err(e) => {
+                    // 自然失败可在不可用后补投；显式关闭的回调门抑制迟到结果。
                     worker.mark_closed();
-                    // 建连失败也要走 once：watchdog 不会启动，但 close() 可能并发
                     worker.emit_closed_once("error", e.code as u32, Some(&e.message));
                 }
             }
         });
         session
     }
-    /// 标记会话关闭（SSH 连接失败路径在后台任务中调用）
-    pub(crate) fn mark_closed(&self) {
-        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// 每个网络阶段分别使用连接预算；拨号、代理、跳板和通道请求都受限。
+/// 主机确认期间暂停计时，交互回答在此网络预算外等待。
+/// russh 的处理器可能独立于本 future 存活，结束后由 mark_closed 关闭提示发送端。
+async fn network_ready<T>(
+    session: &Session,
+    budget: Duration,
+    future: impl std::future::Future<Output = Result<T, ScError>>,
+) -> Result<T, ScError> {
+    let mut stopping = session.stopping.subscribe();
+    let mut prompting = session.prompting.subscribe();
+    let mut remaining = budget;
+    tokio::pin!(future);
+    loop {
+        if *stopping.borrow() {
+            return Err(ScError::new(codes::PEER_CLOSED, "建连已取消"));
+        }
+        let paused = *prompting.borrow_and_update();
+        let started = tokio::time::Instant::now();
+        tokio::select! {
+            biased;
+            _ = stopping.changed() => {
+                return Err(ScError::new(codes::PEER_CLOSED, "建连已取消"));
+            }
+            result = &mut future => return result,
+            _ = prompting.changed() => {
+                if !paused { remaining = remaining.saturating_sub(started.elapsed()); }
+            }
+            _ = tokio::time::sleep(remaining), if !paused => {
+                return Err(ScError::new(codes::TIMEOUT, "SSH 网络连接超时"));
+            }
+        }
     }
 }
 
@@ -242,26 +283,29 @@ async fn run_ssh_connect(
 
     // 首段：直连目标，或先连第一跳（M5b：配置代理时先拨代理流）
     let mut handle: Handle<SquallHandler> = if ssh_cfg.hops.is_empty() {
-        let h = if let Some(proxy) = ssh_cfg.proxy.as_deref() {
-            connect_via_proxy(Arc::clone(&config), proxy, &host, port, mk_handler(host.clone(), port, known_path.clone())).await?
-        } else {
-            russh::client::connect(Arc::clone(&config), (host.as_str(), port), mk_handler(host.clone(), port, known_path.clone()))
-                .await
-                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("SSH 连接失败: {e}")))?
-        };
+        let h = network_ready(session, ready_timeout, async {
+            if let Some(proxy) = ssh_cfg.proxy.as_deref() {
+                connect_via_proxy(Arc::clone(&config), proxy, &host, port, mk_handler(host.clone(), port, known_path.clone())).await
+            } else {
+                russh::client::connect(Arc::clone(&config), (host.as_str(), port), mk_handler(host.clone(), port, known_path.clone()))
+                    .await
+                    .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("SSH 连接失败: {e}")))
+            }
+        }).await?;
         let mut h = h;
         authenticate(&mut h, &ssh_cfg.auth, &username, session, ready_timeout, host.clone(), port).await?;
         h
     } else {
         let hop0 = &ssh_cfg.hops[0];
         let hop0_port = hop0.port.unwrap_or(22);
-        let mut h = russh::client::connect(
+        let mut h = network_ready(session, ready_timeout, async { russh::client::connect(
             Arc::clone(&config),
             (hop0.host.as_str(), hop0_port),
             mk_handler(hop0.host.clone(), hop0_port, hop0.known_hosts_path.clone().or_else(|| known_path.clone())),
         )
         .await
-        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("跳板连接失败 {}: {e}", hop0.host)))?;
+        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("跳板连接失败 {}: {e}", hop0.host)))
+        }).await?;
         authenticate(
             &mut h,
             &hop0.auth,
@@ -278,33 +322,37 @@ async fn run_ssh_connect(
     // 中间跳板与最终目标：direct-tcpip 嵌套 + connect_stream
     for (idx, hop) in ssh_cfg.hops.iter().enumerate().skip(1) {
         let hop_port = hop.port.unwrap_or(22);
-        let channel = handle
+        let channel = network_ready(session, ready_timeout, async { handle
             .channel_open_direct_tcpip(&hop.host, hop_port as u32, "127.0.0.1", 0)
             .await
-            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("跳板通道失败 {}: {e}", hop.host)))?;
-        let mut h: Handle<SquallHandler> = russh::client::connect_stream(
+            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("跳板通道失败 {}: {e}", hop.host)))
+        }).await?;
+        let mut h: Handle<SquallHandler> = network_ready(session, ready_timeout, async { russh::client::connect_stream(
             Arc::clone(&config),
             channel.into_stream(),
             mk_handler(hop.host.clone(), hop_port, hop.known_hosts_path.clone().or_else(|| known_path.clone())),
         )
         .await
-        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("跳板握手失败 {}: {e}", hop.host)))?;
+        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("跳板握手失败 {}: {e}", hop.host)))
+        }).await?;
         let _ = idx;
         authenticate(&mut h, &hop.auth, &hop.username, session, ready_timeout, hop.host.clone(), hop_port).await?;
         handle = h;
     }
     if !ssh_cfg.hops.is_empty() {
-        let channel = handle
+        let channel = network_ready(session, ready_timeout, async { handle
             .channel_open_direct_tcpip(&host, port as u32, "127.0.0.1", 0)
             .await
-            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("目标通道失败 {host}: {e}")))?;
-        let mut h: Handle<SquallHandler> = russh::client::connect_stream(
+            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("目标通道失败 {host}: {e}")))
+        }).await?;
+        let mut h: Handle<SquallHandler> = network_ready(session, ready_timeout, async { russh::client::connect_stream(
             Arc::clone(&config),
             channel.into_stream(),
             mk_handler(host.clone(), port, known_path.clone()),
         )
         .await
-        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("目标握手失败 {host}: {e}")))?;
+        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("目标握手失败 {host}: {e}")))
+        }).await?;
         authenticate(&mut h, &ssh_cfg.auth, &username, session, ready_timeout, host.clone(), port).await?;
         handle = h;
     }
@@ -314,14 +362,16 @@ async fn run_ssh_connect(
                 .await
                 .map_err(|_| ScError::new(codes::TIMEOUT, "打开通道超时"))?
                 .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("打开通道失败: {e}")))?;
-            channel
+            network_ready(session, ready_timeout, async { channel
                 .request_pty(false, &term, cfg.cols as u32, cfg.rows as u32, 0, 0, &[])
                 .await
-                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("请求 PTY 失败: {e}")))?;
-            channel
+                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("请求 PTY 失败: {e}")))
+            }).await?;
+            network_ready(session, ready_timeout, async { channel
                 .request_shell(true)
                 .await
-                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("请求 shell 失败: {e}")))?;
+                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("请求 shell 失败: {e}")))
+            }).await?;
 
     let (read_half, write_half) = channel.split();
     Ok((handle, write_half, read_half))
@@ -389,7 +439,7 @@ async fn authenticate(
             match step {
                 AuthResult::Success => {}
                 AuthResult::Failure { .. } => {
-                    interactive_auth(handle, session, username, Some(&pw)).await?;
+                    interactive_auth(handle, session, username, Some(&pw), ready_timeout).await?;
                 }
             }
             crate::zeroize::zeroize_string(&mut pw);
@@ -557,12 +607,13 @@ async fn interactive_auth(
     session: &Arc<Session>,
     username: &str,
     initial_password: Option<&str>,
+    ready_timeout: Duration,
 ) -> Result<(), ScError> {
     let mut first = true;
-    let mut resp = match handle.authenticate_keyboard_interactive_start(username, None).await {
-        Ok(r) => r,
-        Err(e) => return Err(ScError::new(codes::CONNECT_FAILED, format!("键盘交互启动失败: {e}"))),
-    };
+    let mut resp = network_ready(session, ready_timeout, async {
+        handle.authenticate_keyboard_interactive_start(username, None).await
+            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("键盘交互启动失败: {e}")))
+    }).await?;
     loop {
         match resp {
             KeyboardInteractiveAuthResponse::Success => return Ok(()),
@@ -570,12 +621,10 @@ async fn interactive_auth(
                 return Err(ScError::new(codes::AUTH_FAILED, "认证被拒绝"));
             }
             KeyboardInteractiveAuthResponse::InfoRequest { name, instructions, prompts } => {
-                let pending = session.pending_confirm();
-                let Some(pending) = pending else {
-                    return Err(ScError::new(codes::CONNECT_FAILED, "会话状态异常"));
-                };
                 let (tx, rx) = tokio::sync::oneshot::channel::<Vec<String>>();
-                *pending.answer_tx.lock().unwrap() = Some(tx);
+                if !session.register_auth_prompt(tx) {
+                    return Err(ScError::new(codes::PEER_CLOSED, "会话已关闭"));
+                }
 
                 session.emit_event(
                     "auth_prompt",
@@ -595,10 +644,15 @@ async fn interactive_auth(
                     Ok(a) => a,
                     Err(_) => return Err(ScError::new(codes::CONNECT_FAILED, "等待认证应答被中断")),
                 };
-                resp = handle
+                session.prompting.send_replace(false);
+                if answers.is_empty() && !prompts.is_empty() {
+                    return Err(ScError::new(codes::AUTH_FAILED, "认证已取消"));
+                }
+                resp = network_ready(session, ready_timeout, async { handle
                     .authenticate_keyboard_interactive_respond(answers)
                     .await
-                    .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("认证应答失败: {e}")))?;
+                    .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("认证应答失败: {e}")))
+                }).await?;
             }
         }
     }
@@ -670,4 +724,274 @@ fn known_hosts_path(_host: &str, _port: u16, path: Option<&str>) -> PathBuf {
     path.map(PathBuf::from).unwrap_or_else(|| {
         crate::platform::home_dir().unwrap_or_default().join(".ssh/known_hosts")
     })
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use russh::server::Server as _;
+
+    fn config(port: u16) -> crate::session::SessionConfig {
+        serde_json::from_value(serde_json::json!({
+            "kind": "ssh", "ssh_ready_timeout": 150,
+            "ssh": {
+                "host": "127.0.0.1", "port": port, "username": "test",
+                "auth": { "Password": { "password": "test" } },
+                "known_hosts_path": std::env::temp_dir().join(format!("squall-unused-known-hosts-{}-{port}", std::process::id())),
+            }
+        })).unwrap()
+    }
+
+    async fn wait_for(session: &Session, condition: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while !condition() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap_or_else(|_| panic!("等待超时，事件：{:?}", session.test_pending_events()));
+    }
+
+    fn has_event(session: &Session, name: &str) -> bool {
+        session.test_pending_events().iter().any(|e| {
+            serde_json::from_str::<serde_json::Value>(e).unwrap()["type"] == name
+        })
+    }
+
+    #[tokio::test]
+    async fn 直连首跳和两类代理网络停滞返回3002() {
+        for mode in 0..8 {
+            let close_early = mode >= 4;
+            let network_mode = mode % 4;
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+            let server = runtime().spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = accepted_tx.send(());
+                let mut bytes = Vec::new();
+                // 仅接受连接而不响应，客户端超时后必须关闭流。
+                tokio::time::timeout(Duration::from_secs(3), tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut bytes)).await.unwrap().unwrap();
+            });
+            let mut cfg = config(port);
+            let known_hosts_path = cfg.ssh.as_ref().unwrap().known_hosts_path.clone();
+            match network_mode {
+                1 => cfg.ssh.as_mut().unwrap().hops.push(SshHop {
+                    host: "127.0.0.1".into(), port: Some(port), username: "test".into(),
+                    auth: SshAuth::Password { password: "test".into() },
+                    known_hosts_path,
+                }),
+                2 | 3 => cfg.ssh.as_mut().unwrap().proxy = Some(format!("{}://127.0.0.1:{port}", if network_mode == 2 { "socks5" } else { "http" })),
+                _ => {}
+            }
+            let session = Session::new_ssh(&cfg, cfg.ssh.clone().unwrap());
+            accepted_rx.await.unwrap();
+            if close_early { session.close(); }
+            wait_for(&session, || {
+                if close_early { Arc::strong_count(&session) == 1 }
+                else { has_event(&session, "session_closed") }
+            }).await;
+            let events = session.test_pending_events();
+            let closed: Vec<serde_json::Value> = events.iter().map(|e| serde_json::from_str(e).unwrap()).filter(|e: &serde_json::Value| e["type"] == "session_closed").collect();
+            if close_early {
+                assert!(closed.is_empty(), "显式关闭不发迟到终态，模式 {mode}");
+            } else {
+                assert_eq!(closed.len(), 1, "模式 {mode}");
+                assert_eq!(closed[0]["payload"]["code"], codes::TIMEOUT, "模式 {mode}");
+            }
+            assert!(!session.ssh_ready());
+            session.close();
+            server.await.unwrap();
+            wait_for(&session, || Arc::strong_count(&session) == 1).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn 网络预算暂停于用户等待并在回答后恢复() {
+        let session = Session::new_shell_state(80, 24);
+        let result = network_ready(&session, Duration::from_millis(40), async {
+            session.prompting.send_replace(true);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            session.prompting.send_replace(false);
+            Ok::<_, ScError>(())
+        }).await;
+        assert!(result.is_ok());
+        let error = network_ready(&session, Duration::from_millis(40), async {
+            session.prompting.send_replace(true);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            session.prompting.send_replace(false);
+            std::future::pending::<Result<(), ScError>>().await
+        }).await.unwrap_err();
+        assert_eq!(error.code, codes::TIMEOUT);
+        session.close();
+    }
+
+    // 与现有隧道测试相同的一次性测试密钥，无真实主机或用户凭据。
+    const TEST_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACAaa6OP4UTLxDuh3wO+roQU2fkqADgYF7isaKs/u5fdoAAAAJAHAVD+BwFQ\n/gAAAAtzc2gtZWQyNTUxOQAAACAaa6OP4UTLxDuh3wO+roQU2fkqADgYF7isaKs/u5fdoA\nAAAECqMbEvX2M26CUN+7i1gso0hlLWtsFpmjCISuIeGm7vjBpro4/hRMvEO6HfA76uhBTZ\n+SoAOBgXuKxoqz+7l92gAAAAC3NxdWFsbC10ZXN0AQI=\n-----END OPENSSH PRIVATE KEY-----";
+
+    #[derive(Clone)]
+    struct PromptServer { finish_shell: bool }
+
+    impl russh::server::Server for PromptServer {
+        type Handler = Self;
+        fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self { self.clone() }
+    }
+
+    impl russh::server::Handler for PromptServer {
+        type Error = russh::Error;
+
+        async fn auth_password(&mut self, _: &str, _: &str) -> Result<russh::server::Auth, Self::Error> {
+            Ok(russh::server::Auth::reject())
+        }
+
+        async fn auth_keyboard_interactive<'a>(&'a mut self, _: &str, _: &str, response: Option<russh::server::Response<'a>>) -> Result<russh::server::Auth, Self::Error> {
+            if response.is_some() { return Ok(russh::server::Auth::Accept); }
+            Ok(russh::server::Auth::Partial {
+                name: "test".into(), instructions: "test".into(),
+                prompts: vec![("code".into(), false)].into(),
+            })
+        }
+
+        async fn channel_open_session(&mut self, _: russh::Channel<russh::server::Msg>, reply: russh::server::ChannelOpenHandle, _: &mut russh::server::Session) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn pty_request(&mut self, channel: russh::ChannelId, _: &str, _: u32, _: u32, _: u32, _: u32, _: &[(russh::Pty, u32)], session: &mut russh::server::Session) -> Result<(), Self::Error> {
+            let _ = session.channel_success(channel);
+            Ok(())
+        }
+
+        async fn shell_request(&mut self, channel: russh::ChannelId, session: &mut russh::server::Session) -> Result<(), Self::Error> {
+            let _ = session.channel_success(channel);
+            if self.finish_shell {
+                session.exit_status_request(channel, 7)?;
+                session.eof(channel)?;
+                session.close(channel)?;
+            }
+            Ok(())
+        }
+    }
+
+    async fn prompt_server(finish_shell: bool) -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_cfg = Arc::new(russh::server::Config {
+            keys: vec![PrivateKey::from_openssh(TEST_KEY).unwrap()],
+            auth_rejection_time: Duration::ZERO,
+            ..Default::default()
+        });
+        let server = runtime().spawn(async move {
+            let _ = PromptServer { finish_shell }.run_on_socket(server_cfg, &listener).await;
+        });
+        (port, server)
+    }
+
+    #[tokio::test]
+    async fn 关闭早于最终挂接时晚成功不重新装入传输() {
+        let (port, server) = prompt_server(false).await;
+        let mut cfg = config(port);
+        cfg.ssh_ready_timeout = 500;
+        let session = Session::new_shell_state(80, 24);
+        let worker = Arc::clone(&session);
+        let connect = runtime().spawn(async move {
+            run_ssh_connect(&cfg, cfg.ssh.as_ref().unwrap(), &worker).await
+        });
+        wait_for(&session, || has_event(&session, "host_key_prompt")).await;
+        session.confirm_host_key(true, false).unwrap();
+        wait_for(&session, || has_event(&session, "auth_prompt")).await;
+        session.answer_interactive(vec!["123456".into()]).unwrap();
+        let (handle, write, read) = connect.await.unwrap().unwrap();
+        // 确定性重现：网络已成功，传输挂接前关闭。
+        session.close();
+        session.attach_ssh(handle, write, read, Duration::from_secs(1), 3);
+        assert!(!session.ssh_ready());
+        session.emit_event("session_opened", &serde_json::json!({}));
+        assert!(session.test_pending_events().is_empty());
+        wait_for(&session, || Arc::strong_count(&session) == 1).await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn 远端正常退出只发一次退出码并回收传输() {
+        let (port, server) = prompt_server(true).await;
+        let mut cfg = config(port);
+        cfg.ssh_ready_timeout = 500;
+        let session = Session::new_ssh(&cfg, cfg.ssh.clone().unwrap());
+        wait_for(&session, || has_event(&session, "host_key_prompt")).await;
+        session.confirm_host_key(true, false).unwrap();
+        wait_for(&session, || has_event(&session, "auth_prompt")).await;
+        session.answer_interactive(vec!["123456".into()]).unwrap();
+        wait_for(&session, || has_event(&session, "session_closed")).await;
+        assert!(session.is_closed());
+        assert!(!session.ssh_ready());
+        let events: Vec<serde_json::Value> = session.test_pending_events().iter().map(|e| serde_json::from_str(e).unwrap()).filter(|e: &serde_json::Value| e["type"] == "session_closed").collect();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["payload"]["reason"], "normal");
+        assert_eq!(events[0]["payload"]["code"], 7);
+        session.close();
+        session.close();
+        wait_for(&session, || Arc::strong_count(&session) == 1).await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn 独立主机校验处理器关闭后不能晚登记等待() {
+        let session = Session::new_shell_state(80, 24);
+        let key = PrivateKey::from_openssh(TEST_KEY).unwrap().public_key().clone();
+        let mut handler = SquallHandler {
+            session: Arc::clone(&session), host: "127.0.0.1".into(), port: 1,
+            known_hosts_path: Some(std::env::temp_dir().join("unused-known-hosts").to_string_lossy().into_owned()),
+        };
+        session.close();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(!session.register_host_prompt(key.clone(), tx));
+        assert!(rx.await.is_err());
+        let key = russh::keys::PublicKeyOrCertificate::PublicKey { key, hash_alg: None };
+        let accepted = tokio::time::timeout(Duration::from_millis(100), handler.check_server_key(&key)).await.unwrap().unwrap();
+        assert!(!accepted);
+        assert!(!*session.prompting.borrow());
+    }
+
+    #[tokio::test]
+    async fn 主机提示和交互提示可等待拒绝取消关闭并重建连接() {
+        let (port, server) = prompt_server(false).await;
+        for mode in 0..5 {
+            let mut cfg = config(port);
+            cfg.ssh_ready_timeout = 500;
+            let session = Session::new_ssh(&cfg, cfg.ssh.clone().unwrap());
+            wait_for(&session, || has_event(&session, "host_key_prompt")).await;
+            if mode == 0 {
+                session.close();
+            } else if mode == 1 {
+                session.confirm_host_key(false, false).unwrap();
+                wait_for(&session, || has_event(&session, "session_closed")).await;
+            } else {
+                // 超过网络预算仍应等用户确认，不得返回 3002。
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                assert!(!session.is_closed());
+                session.confirm_host_key(true, false).unwrap();
+                wait_for(&session, || has_event(&session, "auth_prompt")).await;
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                assert!(!session.is_closed());
+                match mode {
+                    2 => session.close(),
+                    3 => {
+                        session.answer_interactive(Vec::new()).unwrap();
+                        wait_for(&session, || has_event(&session, "session_closed")).await;
+                        assert!(session.test_pending_events().iter().any(|e| e.contains("认证已取消")));
+                    }
+                    _ => {
+                        session.answer_interactive(vec!["123456".into()]).unwrap();
+                        wait_for(&session, || session.ssh_ready()).await;
+                    }
+                }
+            }
+            session.close();
+            assert!(!session.ssh_ready());
+            let pending = session.pending_confirm().unwrap();
+            assert!(pending.host_key_tx.lock().unwrap().is_none());
+            assert!(pending.answer_tx.lock().unwrap().is_none());
+            wait_for(&session, || Arc::strong_count(&session) == 1).await;
+        }
+        server.abort();
+    }
 }

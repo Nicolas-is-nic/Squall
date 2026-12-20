@@ -12,12 +12,23 @@ struct ManagerFormView: View {
     @Binding var draftPassword: String
     let categories: [String]
     let onCancel: () -> Void
-    /// 保存回调：组装好的书签 + 密码（Keychain 写入由仓库处理）
+    /// 保存回调携带书签和凭据变更。
     let onSave: (SavedBookmark) -> Void
 
     struct SavedBookmark {
         let bookmark: Bookmark
-        let password: String
+        let password: String?
+
+        init(bookmark: Bookmark, originalKind: String, originalSecret: String,
+             password: String, passphrase: String) {
+            self.bookmark = bookmark
+            let value = bookmark.authKind == "key" ? passphrase : password
+            if bookmark.authKind == "agent" {
+                self.password = ""
+            } else {
+                self.password = originalKind == bookmark.authKind && value == originalSecret ? nil : value
+            }
+        }
     }
 
     // 本地编辑态（draft 切换时加载）
@@ -301,9 +312,9 @@ struct ManagerFormView: View {
         port = d.port.map { "\($0)" } ?? "22"
         username = d.username
         authKind = d.authKind
-        password = draftPassword
+        password = d.authKind == "password" ? draftPassword : ""
         keyPath = d.keyPath ?? ""
-        passphrase = ""
+        passphrase = d.authKind == "key" ? draftPassword : ""
         category = d.category ?? ""
         // 分类弹窗态复位（草稿切换时不残留）
         showNewCategory = false
@@ -316,7 +327,8 @@ struct ManagerFormView: View {
     }
 
     private func save() {
-        guard var d = draft else { return }
+        guard var d = draft, loadedDraftID == d.id else { return }
+        let originalKind = d.authKind
         let trimmedPort = Int(port.trimmingCharacters(in: .whitespaces)) ?? 22
         d.title = title.trimmingCharacters(in: .whitespaces)
         d.host = host.trimmingCharacters(in: .whitespaces)
@@ -337,13 +349,7 @@ struct ManagerFormView: View {
         // 保活：非正数归 nil（跟随全局）
         let secs = Int(keepaliveText.trimmingCharacters(in: .whitespaces)) ?? 0
         d.keepaliveInterval = secs > 0 ? secs : nil
-        // 密码认证保存密码；key 认证保存口令到 Keychain（同一槽位，连接时按 authKind 取用）
-        let secret: String
-        switch authKind {
-        case "key": secret = passphrase
-        case "agent": secret = ""
-        default: secret = password
-        }
-        onSave(SavedBookmark(bookmark: d, password: secret))
+        onSave(SavedBookmark(bookmark: d, originalKind: originalKind, originalSecret: draftPassword,
+                             password: password, passphrase: passphrase))
     }
 }

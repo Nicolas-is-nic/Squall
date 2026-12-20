@@ -16,6 +16,8 @@
 |---|---|
 | 视图用 `@Environment(\.palette)` 取语义色（`ink0`、`line`、`amber` 等），不写十六进制色值 | `app/Sources/Squall/Features/Common/SquallControls.swift` |
 | `Color(hex:)` 只出现在 `DesignTokens.swift`（UI 令牌）与 `TerminalTheme.swift`（终端 16 色），别处不写 | `app/Sources/Squall/Features/Common/DesignTokens.swift`、`app/Sources/Squall/Features/Common/TerminalTheme.swift` |
+| `Color(hex:alpha:)` 的 `alpha` 直接用作不透明度。字节值在调用处除以 `255.0`，已有 `0...1` 的小数保持原值 | `DesignTokens.swift` 的 `searchHitBg` 与 `rowSeparator`，`ThemePresentationTests.swift` 核对两套主题 |
+| 折叠分组和提示条分别使用 `menuAnimation`、`contentAnimation`。减少动态效果时分组内容直接显示。提示增删由视图统一控制动画，管理器只处理消息和计时 | `SquallControls.swift` 的 `CollapseSection`、`Toast.swift` 的 `ToastOverlay` |
 | 尺寸取 `LayoutMetrics`，圆角取 `Radii`，阴影取 `ThemePalette` 的阴影规格 | `app/Sources/Squall/Features/Common/DesignTokens.swift` |
 | 令牌数值与 `app-windows/src/styles.css` 的 `:root` 一致，终端主题与 `app-windows/src/TerminalPane.tsx` 的 `TERMINAL_THEMES` 一致；改任一侧先对另一侧 | `app-windows/src/styles.css` 文件头注释、`app-windows/src/TerminalPane.tsx` 文件头注释 |
 

@@ -101,6 +101,12 @@ function dotClass(phase: PanePhase): string {
   return "";
 }
 
+function sftpSessionReady(tab: Tab): boolean {
+  const pane = tab.panes[tab.focusedPane];
+  return pane?.connection?.kind === "ssh" && pane.sessionId !== null && pane.phase === "connected"
+    && (tab.view !== "sftp" || tab.sftpSessionId === pane.sessionId);
+}
+
 export default function App() {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -123,6 +129,7 @@ export default function App() {
   /// 隧道：配置持久化在 tunnels.json，运行表按 (sessionId, tunnelId) 匹配事件
   const [tunnelConfigs, setTunnelConfigs] = useState<TunnelConfig[]>([]);
   const [tunnelRuns, setTunnelRuns] = useState<TunnelRun[]>([]);
+  const startingTunnels = useRef(new Map<string, number>());
   const [showTunnel, setShowTunnel] = useState(false);
   /// 快速命令侧栏（1.3.0：窗口级作用域，切 tab 保持，不跨启动记忆）
   const [quickSidebarOpen, setQuickSidebarOpen] = useState(false);
@@ -294,7 +301,9 @@ export default function App() {
         isLocal: activeConnection.kind === "local",
         phase: activePane?.phase ?? "closed",
         detail: activePane?.detail,
-        hopCount: activeTab?.hopCount ?? 0,
+        hopCount: activeConnection.kind === "ssh" && activeConnection.bookmarkId
+          ? hopCountOf(bookmarks, activeConnection.bookmarkId, new Set())
+          : 0,
       }
     : null;
   const telemetry =
@@ -305,6 +314,25 @@ export default function App() {
       ? { sessionId: activePane.sessionId, clientKey: activePane.clientKey }
       : null;
 
+  // 面板只跟随焦点 SSH；失效后保留终端和槽位的重连入口。
+  useEffect(() => {
+    if (!tabs.some((tab) => tab.view === "sftp" && !sftpSessionReady(tab))) return;
+    setTabs((prev) => prev.map((tab) =>
+      tab.view === "sftp" && !sftpSessionReady(tab) ? { ...tab, view: "terminal" } : tab,
+    ));
+  }, [tabs]);
+
+  function onSessionEnd(sessionId: number) {
+    for (const [configId, owner] of startingTunnels.current) {
+      if (owner === sessionId) startingTunnels.current.delete(configId);
+    }
+    setTunnelRuns((prev) => prev.filter((run) => run.sessionId !== sessionId));
+    transfers.dropSession(sessionId);
+    clearEditSession(sessionId);
+    void removeSessionStaging(sessionId);
+  }
+  const onSessionEndRef = useRef(onSessionEnd);
+  onSessionEndRef.current = onSessionEnd;
   useEffect(() => {
     void invoke<Bookmark[]>("list_bookmarks").then(setBookmarks).catch(() => {});
     void invoke<AppSettings>("load_settings").then(setSettings).catch(() => {});
@@ -378,11 +406,7 @@ export default function App() {
             return next;
           });
         } else if (envelope.type === "session_closed") {
-          const closedId = event.payload.session_id;
-          setTunnelRuns((prev) => prev.filter((run) => run.sessionId !== closedId));
-          // 会话结束：清外部编辑登记表并删该会话暂存目录（关标签路径由 TerminalPane 卸载补做）
-          clearEditSession(closedId);
-          void removeSessionStaging(closedId);
+          onSessionEndRef.current(event.payload.session_id);
         }
       } catch {
         // 事件格式异常时忽略
@@ -605,11 +629,12 @@ export default function App() {
   function toggleSftp(tabId: string) {
     setTabs((prev) =>
       prev.map((tab) =>
-        tab.id === tabId
+        tab.id === tabId && (tab.view === "sftp" || sftpSessionReady(tab))
           ? {
               ...tab,
               view: tab.view === "sftp" ? "terminal" : "sftp",
               sftpOpened: true,
+              sftpSessionId: tab.panes[tab.focusedPane]?.sessionId ?? undefined,
             }
           : tab,
       ),
@@ -704,9 +729,12 @@ export default function App() {
     const hopCount = hopCountOf(bookmarks, bookmark.id, new Set());
     // 空窗格引导页发起的连接：填入目标窗格而非新开 tab
     const pending = pendingPaneRef.current;
-    if (pending) {
-      pendingPaneRef.current = null;
-      fillPane(pending.tabId, pending.paneIndex, connection, bookmark.title || bookmark.host);
+    pendingPaneRef.current = null;
+    const target = pending && tabs.find((tab) => tab.id === pending.tabId)?.panes.find(
+      (pane) => pane.id === pending.paneId && pane.connection === null,
+    );
+    if (pending && target) {
+      fillPane(pending.tabId, pending.paneId, connection, bookmark.title || bookmark.host);
     } else {
       addTab(connection, bookmark.title || bookmark.host, hopCount);
     }
@@ -723,7 +751,9 @@ export default function App() {
     const pane = tab.panes[tab.focusedPane];
     if (!pane || pane.connection?.kind !== "ssh" || pane.sessionId === null) return;
     const sessionId = pane.sessionId;
-    if (tunnelRuns.some((run) => run.configId === config.id && run.state === "active")) return;
+    const pending = startingTunnels.current;
+    if (pending.has(config.id) || tunnelRuns.some((run) => run.configId === config.id)) return;
+    pending.set(config.id, sessionId);
     try {
       const tunnelId = await invoke<number>("tunnel_new", {
         sessionId,
@@ -735,12 +765,15 @@ export default function App() {
           dest_port: config.dest_port,
         }),
       });
+      if (pending.get(config.id) !== sessionId) return;
       setTunnelRuns((prev) => [
         ...prev,
         { configId: config.id, sessionId, tunnelId, state: "starting", message: "" },
       ]);
     } catch (error) {
-      showToast("err", t("tunnel.startFailed", String(error)));
+      if (pending.get(config.id) === sessionId) showToast("err", t("tunnel.startFailed", String(error)));
+    } finally {
+      if (pending.get(config.id) === sessionId) pending.delete(config.id);
     }
   }
 
@@ -749,7 +782,9 @@ export default function App() {
     await invoke("tunnel_close", { sessionId: run.sessionId, tunnelId: run.tunnelId }).catch((error) =>
       showToast("err", t("tunnel.stopFailed", String(error))),
     );
-    setTunnelRuns((prev) => prev.filter((item) => item.configId !== run.configId));
+    setTunnelRuns((prev) => prev.filter((item) =>
+      item.sessionId !== run.sessionId || item.tunnelId !== run.tunnelId,
+    ));
   }
 
   async function removeTunnel(config: TunnelConfig) {
@@ -762,8 +797,13 @@ export default function App() {
 
   // MARK: 分屏窗格操作（预设布局 + 空窗格引导 + 焦格切换）
 
+  function closeManager() {
+    pendingPaneRef.current = null;
+    setShowManager(false);
+  }
+
   /// 管理器「连接主机」的目标窗格（空窗格引导页打开管理器时记录）
-  const pendingPaneRef = useRef<{ tabId: string; paneIndex: number } | null>(null);
+  const pendingPaneRef = useRef<{ tabId: string; paneId: string } | null>(null);
 
 
 
@@ -811,10 +851,12 @@ export default function App() {
   }
 
   /// 空窗格填入连接（本地终端或书签/快速连接）
-  function fillPane(tabId: string, paneIndex: number, connection: Connection, title?: string) {
+  function fillPane(tabId: string, paneId: string, connection: Connection, title?: string) {
     setTabs((prev) =>
       prev.map((tab) => {
         if (tab.id !== tabId) return tab;
+        const paneIndex = tab.panes.findIndex((pane) => pane.id === paneId && pane.connection === null);
+        if (paneIndex < 0) return tab;
         const panes = tab.panes.map((pane, index) =>
           index === paneIndex
             ? {
@@ -842,6 +884,7 @@ export default function App() {
     setTabs((prev) =>
       prev.map((tab) => {
         if (tab.id !== tabId || tab.panes.length <= 1) return tab;
+        const focusedId = tab.panes[tab.focusedPane]?.id;
         const panes = tab.panes
           .filter((_, index) => index !== paneIndex)
           .map((pane) => ({ ...pane }));
@@ -852,7 +895,9 @@ export default function App() {
           ...tab,
           panes,
           split: presetNode(preset),
-          focusedPane: Math.min(tab.focusedPane, count - 1),
+          focusedPane: panes.some((pane) => pane.id === focusedId)
+            ? panes.findIndex((pane) => pane.id === focusedId)
+            : Math.min(paneIndex, count - 1),
         };
       }),
     );
@@ -860,7 +905,9 @@ export default function App() {
 
   /// 空窗格引导页打开管理器：记录目标窗格，连接时填入
   function openManagerForPane(tabId: string, paneIndex: number) {
-    pendingPaneRef.current = { tabId, paneIndex };
+    const pane = tabs.find((tab) => tab.id === tabId)?.panes[paneIndex];
+    if (!pane || pane.connection !== null) return;
+    pendingPaneRef.current = { tabId, paneId: pane.id };
     setManagerDraft(emptyBookmark());
     setManagerPassword("");
     setManagerError("");
@@ -988,6 +1035,7 @@ export default function App() {
           setManagerPassword("");
           setManagerError("");
           setManagerStartNew(false);
+          pendingPaneRef.current = null;
           setShowManager(true);
           return;
         }
@@ -1066,6 +1114,7 @@ export default function App() {
                 setManagerPassword("");
                 setManagerError("");
                 setManagerStartNew(false);
+                pendingPaneRef.current = null;
                 setShowManager(true);
               }}
             >
@@ -1212,7 +1261,7 @@ export default function App() {
                                 className="primary"
                                 onClick={() => {
                                   localSeq.current += 1;
-                                  fillPane(tab.id, index, { kind: "local" }, t("ssh.form.localTab", localSeq.current));
+                                  fillPane(tab.id, pane.id, { kind: "local" }, t("ssh.form.localTab", localSeq.current));
                                 }}
                               >
                                 {t("guide.local")}
@@ -1221,6 +1270,7 @@ export default function App() {
                               {tab.panes.length > 1 && (
                                 <button
                                   className="danger-text"
+                                  onMouseDown={(event) => event.preventDefault()}
                                   onClick={() => closePane(tab.id, index)}
                                 >
                                   {t("guide.closePane")}
@@ -1251,6 +1301,7 @@ export default function App() {
                                 tab.view === "terminal" &&
                                 tab.focusedPane === index
                               }
+                              visible={tab.id === activeId && tab.view === "terminal"}
                               fontSize={settings.fontSize}
                               scrollback={settings.scrollback}
                               cursorBlink={settings.cursorBlink}
@@ -1264,6 +1315,7 @@ export default function App() {
                               clientKey={pane.clientKey}
                               onPhase={setPhase}
                               onSession={setSession}
+                              onSessionEnd={onSessionEnd}
                               onAbandon={abandonPane}
                               onToast={showToast}
                               onToggleQuickSidebar={() => setQuickSidebarOpen((value) => !value)}
@@ -1275,6 +1327,7 @@ export default function App() {
                               <button
                                 className="pane-close"
                                 aria-label={t("app.closePane")}
+                                onMouseDown={(event) => event.preventDefault()}
                                 onClick={(event) => {
                                   event.stopPropagation();
                                   closePane(tab.id, index);
@@ -1349,6 +1402,7 @@ export default function App() {
                   setManagerPassword("");
                   setManagerError("");
                   setManagerStartNew(false);
+                  pendingPaneRef.current = null;
                   setShowManager(true);
                 }}
                 onNewHost={() => {
@@ -1356,6 +1410,7 @@ export default function App() {
                   setManagerPassword("");
                   setManagerError("");
                   setManagerStartNew(true);
+                  pendingPaneRef.current = null;
                   setShowManager(true);
                 }}
               />
@@ -1365,11 +1420,8 @@ export default function App() {
               /// SFTP 挂聚焦窗格的 SSH 会话（分屏后每窗格独立会话）
               const sftpPane = tab.panes[tab.focusedPane];
               const sftpSessionId = sftpPane?.sessionId ?? null;
-              const sftpReady =
-                tab.sftpOpened &&
-                sftpPane?.connection?.kind === "ssh" &&
-                sftpSessionId !== null;
-              return sftpReady && sftpPane ? (
+              const sftpReady = tab.sftpOpened && sftpSessionReady(tab);
+              return sftpReady && sftpPane && sftpSessionId !== null ? (
                 <div
                   key={`sftp-${tab.id}`}
                   className={`sftp-layer ${
@@ -1377,6 +1429,7 @@ export default function App() {
                   }`}
                 >
                   <SftpPanel
+                    key={sftpSessionId}
                     sessionId={sftpSessionId}
                     clientKey={sftpPane.clientKey}
                     visible={tab.id === activeId && tab.view === "sftp"}
@@ -1417,7 +1470,7 @@ export default function App() {
                 onExport={() => setShowExport(true)}
                 escSuspended={showExport || showImport}
                 onImport={() => setShowImport(true)}
-                onClose={() => setShowManager(false)}
+                onClose={closeManager}
                 startInNewMode={managerStartNew}
               />
             )}

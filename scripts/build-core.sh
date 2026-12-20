@@ -10,18 +10,16 @@ if [[ "${1:-}" == "--debug" ]]; then
 fi
 
 cd "$ROOT/rust"
-cargo build --profile "$PROFILE" 2>/dev/null || cargo build
+cargo build --locked --profile "$PROFILE"
 
-if [[ "$PROFILE" == "release" ]]; then
-  ARTIFACT="target/release/libsquall_core.a"
-else
-  ARTIFACT="target/debug/libsquall_core.a"
+OUTPUT=release
+if [[ "$PROFILE" == dev ]]; then
+  OUTPUT=debug
 fi
-
+ARTIFACT="${CARGO_TARGET_DIR:-target}/$OUTPUT/libsquall_core.a"
 DIST="$ROOT/app/Libs/SquallCoreLib.xcframework"
-rm -rf "$DIST" 2>/dev/null || true
-
-STAGE="$ROOT/agent_scripts/tmp/xcfw-stage"
+mkdir -p "$ROOT/agent_scripts/tmp" "$ROOT/app/Libs"
+STAGE="$(mktemp -d "$ROOT/agent_scripts/tmp/xcfw-stage.XXXXXX")"
 mkdir -p "$STAGE/include"
 cp "$ARTIFACT" "$STAGE/libsquall_core.a"
 cp "$ROOT/rust/crates/core/include/squall_core.h" "$STAGE/include/squall_core.h"
@@ -37,6 +35,21 @@ EOF
 xcodebuild -create-xcframework \
   -library "$STAGE/libsquall_core.a" \
   -headers "$STAGE/include" \
-  -output "$DIST" >/dev/null
+  -output "$STAGE/SquallCoreLib.xcframework"
 
-echo "已产出: $DIST"
+# 新框架组装成功后才替换旧框架。
+if [[ -e "$DIST" ]]; then
+  mv "$DIST" "$STAGE/previous.xcframework"
+fi
+if ! mv "$STAGE/SquallCoreLib.xcframework" "$DIST"; then
+  if [[ -e "$STAGE/previous.xcframework" ]]; then
+    mv "$STAGE/previous.xcframework" "$DIST"
+  fi
+  exit 1
+fi
+if command -v trash >/dev/null; then
+  trash "$STAGE" || echo "暂存目录保留在 $STAGE" >&2
+else
+  echo "暂存目录保留在 $STAGE"
+fi
+echo "已产出 $DIST"
