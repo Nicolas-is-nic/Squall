@@ -15,35 +15,36 @@
 - [x] 第 5 轮跨端追踪连接与重连、关闭、并发传输与取消、外部编辑、分屏输入与广播、书签与设置持久化、导入导出、隧道和遥测。
 - [x] 第 6 轮核对测试有效性和隔离、资源、依赖与锁文件、构建脚本、CI、打包和版本显示。第 8 组由 `opencode-go/deepseek-v4.1-flash` 以 `high` 串行补评完成。
 - [x] 已复核八组覆盖清单、跨端触发条件和反证。165 个自有文件按用途登记，SwiftTerm 集成另列。两处 Swift 原有修改的差异指纹仍为 `2c90d532708b2810bc72b9dbf9c91717a50e1fbb`。
-- [x] 已完成 `agent_docs/2.0.0-全项目代码评审报告.md`，工作区 59 项静态发现，另列仅 HEAD 的 Q01 和待构建核实的 M09。未执行构建或产品测试。
-- [x] 经用户同意，10 组 `review-agent` 使用 `opencode-go/deepseek-v4.1-flash`、`high` 并行寻找首轮误判、已有保护和不成立的触发条件。逐条复查关键代码后交付 `agent_docs/2.0.0-全项目代码评审反向复核清单.md`。59 项中必修建议 39 项、建议另排 15 项、先验证 4 项、沿用历史暂缓 1 项。F07 仅保留 macOS。Q01 和 M09 仍单列。
+- [x] 已完成 `agent_docs/archive/2.0.0-全项目代码评审报告.md`，工作区 59 项静态发现，另列仅 HEAD 的 Q01 和待构建核实的 M09。未执行构建或产品测试。
+- [x] 经用户同意，10 组 `review-agent` 使用 `opencode-go/deepseek-v4.1-flash`、`high` 并行寻找首轮误判、已有保护和不成立的触发条件。逐条复查关键代码后交付 `agent_docs/archive/2.0.0-全项目代码评审反向复核清单.md`。59 项中必修建议 39 项、建议另排 15 项、先验证 4 项、沿用历史暂缓 1 项。F07 仅保留 macOS。Q01 和 M09 仍单列。
 - [x] 用户已确认纳入全部 54 项，评审、修复、验证和升版统一使用本任务管理。
 
 ## 当前进度
 
-任务仍为 `in_progress`。第 1 至 9 批完成原 54 项，第 10 批按第 13 节追加复核 8 项，均成立，已修复补测并完成本机可执行的跨端自动化回归。最终结果和未测范围见第 14 节。产品仍为 1.3.2。实机验收、旧待验项裁决和统一升版尚未完成。原范围及级别以反向复核清单为准，以下源码行号对应各阶段工作区基线。
+本任务共处理 69 项。第 1 至 9 批完成原 54 项，第 10 批追加 8 项，第 11 批处理安装验收发现的 7 项。第 18 节汇总双端定向验收、Windows 补测及限制，第 19 节记录统一升版与归档。下文保留各阶段的版本、授权、源码行号及验证结果，状态以最终结论为准。
 
 - [x] 第 0 批本地隔离验证获批，已激活原任务并核实 Q01、M09。
-- [x] 已记录 D04、C03、T09、F04 的本地验证结果和实测缺口。四项仍待验，详见第 8 节。
+- [x] 第 0 批记录 D04、C03、T09、F04 的验证缺口。后续 T09 在 Windows 实机复现并按 R04 修复，其余三项暂缓。
 - [x] 第 1 至 4 批共 32 项已实施，验证结果和未测范围见第 9 节。
 - [x] 第 5、6 批共 13 项已实施，累计 45 项。可执行验证及实机缺口见第 10 节。
 - [x] 第 7、8 批共 7 项已实施，累计 52 项。逐项证据、总数核对和未测范围见第 11 节。
 - [x] 第 9 批 M06、M07 已实施，累计 54 项。前八批 13 项建议修复核对及本轮证据见第 12 节。
 - [x] 第 10 批静态检查、追加八项反向复核、修复补测和本地跨端回归已完成。
-- [ ] 完成第 10 批跨端验收，符合升版条件后统一更新产品版本。
+- [x] 完成双端安装验收、第 11 批修复和定向复验，随后将产品版本统一为 2.0.0。
 
-### 跨会话待办
+### 跨会话记录
 
-接续时先读第 18 节。首轮安装验收记录在第 15 至 17 节，基线 `bb10e61`。第 11 批已开发并完成自动化回归；2026-12-21 Mac 解锁后完成 R03、R05、R06、R07 安装版定向复验并通过（见 18.4）。沿用本任务和工作区，保留 Q01、各批修复、临时脚本及全部成败证据，无需重新评审全仓。
+首轮安装验收见第 15 至 17 节，第 11 批基线为 `bb10e61`。Mac 解锁后完成第 18.4 节定向复验。Windows 首次尝试遇到单实例限制，用户授权正常退出原实例后完成第 18.6 节复验及第 18.7 节补测。虚拟机桥接网卡无链路，测试经隔离共享目录接入本机测试服务。保留 Q01 原修改和各批脚本、日志及截图。
 
 - [x] 第 9 批已完成开发，13 项建议修复已核对。深浅主题和减少动态效果开关的离屏结果见第 12 节，实际界面待验。
 - [x] 已核对九批累计差异、未跟踪测试和两端同步点。第 13 节记录检查发现及验证缺口，未改产品代码。
 - [x] 已按 13.1 七项及 13.2 首条记录裁决，完成 Mac 输出顺序、Windows 粘贴去重及菜单和广播回焦自动化回归。后续运行 SFTP 旧测试须使用独立偏好域，原测试的清理副作用见 14.2。
 - [x] 首轮 Mac 安装版和 Windows 11 ARM64 虚拟机验收结束。未测项按原记录保留，不全面补测。
 - [x] T09 在 Windows 实机复现，归入 R04。R08、D04、C03、F04、M02 暂缓。M09 已排除当前编译阻塞。
-- [x] 依第 18 节完成 Mac 定向复验：R03、R05、R06、R07 安装版定向实测通过（见 18.4）。
-- [ ] 列实际文件与提交消息供确认，确认后提交推送并生成 Windows ARM64 验收包，完成 Windows 第 11 批定向复验。
-- [ ] 双端复验通过后依第 7 节单独升版至 2.0.0，核对产物并回填记录。验收通过后再归档，不打标签、不发布。
+- [x] 依第 18 节完成 Mac 定向复验：R03、R05、R06、R07 安装版定向实测通过（见 18.4）；Windows 定向复验 R01、R02、R04、R05 实测通过（见 18.6，替代 18.5 阻塞）。
+- [x] 第 11 批修复已按用户确认提交并推送至 `origin/main`（`ef1e3fd`）。用户另行安装 Windows ARM64 验收包，定向复验结果和网络限制见 18.6。
+- [x] 依 18.7 完成 Windows 补测：同标签双 SSH 分屏且隐藏期间延迟输出、R 远程转发与 D 动态转发两轮往返/释放/复用、A→B 主机密钥变更警告及拒绝不改记录/接受保留旧记录且下次仍告警实测通过（`b11-extra/`）。
+- [x] 已按第 7 节独立升版并核对元数据、页脚和本机构建产物。归档范围及验证限制见第 19 节。
 
 ## 1. 执行顺序
 
@@ -290,7 +291,7 @@
 
 ## 12. 第 9 批实施和验证记录
 
-原计划第 5 节的最后两个 Mac P2 问题已实施。分端方案为 `agent_docs/2.0.0-Mac端-第9批主题与动画改造方案.md`。Windows 使用独立 CSS，本批无需修改对端。未改 Rust、版本、依赖或系统偏好。下列日志相对 `agent_scripts/tmp/squall-2.0.0-dev/logs/`。
+原计划第 5 节的最后两个 Mac P2 问题已实施。分端方案为 `agent_docs/archive/2.0.0-Mac端-第9批主题与动画改造方案.md`。Windows 使用独立 CSS，本批无需修改对端。未改 Rust、版本、依赖或系统偏好。下列日志相对 `agent_scripts/tmp/squall-2.0.0-dev/logs/`。
 
 | 编号 | 本次实现 | 验证范围 |
 | --- | --- | --- |
@@ -348,7 +349,7 @@ Windows、Rust 和打包项沿用既有证据，本轮未重跑。离屏渲染�
 
 ## 14. 第 10 批针对性反向复核和回归
 
-用户已授权按上节顺序处理 1 至 8，成立才改。沿用 `eec4f81` 和前九批工作区，原 54 项单独统计。日志相对 `agent_scripts/tmp/squall-2.0.0-dev/logs/`。分端方案见 `agent_docs/2.0.0-Mac端-第10批复核改造方案.md` 与 `agent_docs/2.0.0-Windows端-第10批复核改造方案.md`。
+用户已授权按上节顺序处理 1 至 8，成立才改。沿用 `eec4f81` 和前九批工作区，原 54 项单独统计。日志相对 `agent_scripts/tmp/squall-2.0.0-dev/logs/`。分端方案见 `agent_docs/archive/2.0.0-Mac端-第10批复核改造方案.md` 与 `agent_docs/archive/2.0.0-Windows端-第10批复核改造方案.md`。
 
 | 编号 | 反证、验证及裁决 | 实施和回归 |
 | --- | --- | --- |
@@ -383,7 +384,7 @@ Windows、Rust 和打包项沿用既有证据，本轮未重跑。离屏渲染�
 
 ## 15. Mac 安装验收暂停与交接
 
-用户因额度暂停，交其他模型继续测试。接手先读 `agent_docs/2.0.0-Mac端安装版测试交接.md` 和 `agent_docs/2.0.0-双端实机验收清单.md`。本轮测试进程和本机服务已退出，脚本、旧版备份、日志和窗口截图保留于 `agent_scripts/tmp/squall-2.0.0-mac-acceptance/`。
+用户因额度暂停，交其他模型继续测试。接手先读 `agent_docs/archive/2.0.0-Mac端安装版测试交接.md` 和 `agent_docs/archive/2.0.0-双端实机验收清单.md`。本轮测试进程和本机服务已退出，脚本、旧版备份、日志和窗口截图保留于 `agent_scripts/tmp/squall-2.0.0-mac-acceptance/`。
 
 - macOS 14.5 arm64 已安装工作区 Release 1.3.2。真实签名发现 B02 证书前缀参数错误，已改 `scripts/build-app.sh` 为 `--extract-certificates="$STAGE/cert"`，修正替身后 42/42 通过。安装用脚本副本执行可恢复替换，签名身份和严格验签通过，未公证。Release 三项回环及主题离屏通过。
 - 已测启动、单实例、本地输出、多标签、分屏焦点和关窗、侧栏列数 76、41、76。回环 SSH 主机拒绝和交互遮罩均关闭连接。主机确认弹窗两次模拟 Esc 后仍显示，真实按键与事件归属待复核。未完成整体验收。
@@ -454,9 +455,9 @@ Windows、Rust 和打包项沿用既有证据，本轮未重跑。离屏渲染�
 基线 `bb10e61`，第 16、17 节保存修复前证据。用户确认在原任务处理 R01 至 R07。前期两次提交已推送，验收版本仍为 1.3.2。
 
 - [x] 按两端第 11 批方案复核实际触发条件，先定位 R01，再修复 Windows R01、R02、R04（T09）及 Mac R03、R05、R06、R07。每组保留修复前后证据。
-- [x] 自动化回归、针对性复核及 Mac 安装版定向验证完成：R03、R05、R06、R07 安装版实测通过（见 18.4）；Windows 安装版尚未复验。
-- [ ] 列出提交文件与消息，确认后提交、推送，生成 Windows 验收包，复验切换标签、拒绝主机和隧道启停。
-- [ ] 两端通过后单独统一产品版本至 2.0.0，核对产物、同步记录和验收结论。分端回退只撤销本批差异，保留基线与证据。
+- [x] 自动化回归、针对性复核及 Mac 安装版定向验证完成：R03、R05、R06、R07 安装版实测通过（见 18.4）；Windows 安装版原受单实例占用阻塞（18.5 保留记录），随后已按 18.6 完成定向复验。
+- [x] 修复提交 `ef1e3fd` 已推送。用户提供的 Windows 安装版已完成切换标签、拒绝主机、隧道启停及主机密钥保存复验。未独立核实二进制与提交的对应关系。
+- [x] 双端定向复验通过后已统一升版至 2.0.0。修复版验收结果与升版检查分别记录，回退版本时仅撤销版本差异。
 
 R08、D04、C03、F04、M02 暂缓。其余未测项目沿用第 16、17 节边界。
 
@@ -481,7 +482,7 @@ R08、D04、C03、F04、M02 暂缓。其余未测项目沿用第 16、17 节边�
 
 ### 18.3 接续点
 
-Mac 锁屏阶段启动时确认实例锁和书签库均在 `b11/home`，但 `CGSSessionScreenIsLocked=Yes`，前台为 `loginwindow`，无法取得测试窗口；当时已退出测试实例和回环服务。2026-12-21 解锁后已按 `b11/launch.sh`、`b11/loop-b02.py 0` 和上级目录的 `gui2`、`input`、`driver` 完成 R03、R05、R06、R07 安装版定向复验并通过（见 18.4），本轮测试实例和回环服务均已退出。当前接续点：待用户确认后列出实际提交文件与提交消息，提交推送并生成 Windows ARM64 验收包，完成 Windows 第 11 批定向复验（切换标签、拒绝主机、隧道启停及 R04 早到状态）；双端通过后再单独统一升版至 2.0.0，核对产物并回填记录。R08、D04、C03、F04、M02 暂缓及第 16、17 节其余未测项保持原边界，不因本轮定向复验扩大；归档需在验收通过并确认后执行，不打标签、不发布。
+Mac 锁屏阶段启动时确认实例锁和书签库均在 `b11/home`，但 `CGSSessionScreenIsLocked=Yes`，前台为 `loginwindow`，无法取得测试窗口；当时已退出测试实例和回环服务。2026-12-21 解锁后已按 `b11/launch.sh`、`b11/loop-b02.py 0` 和上级目录的 `gui2`、`input`、`driver` 完成 R03、R05、R06、R07 安装版定向复验并通过（见 18.4），本轮测试实例和回环服务均已退出。修复已在 `ef1e3fd` 提交并推送。用户安装的 Windows ARM64 版本已通过本轮定向复验，详见 18.6。本节的验收版本为 1.3.2，升版记录见第 19 节。R08、D04、C03、F04、M02 暂缓及第 16、17 节其余未测项保持原边界，不因本轮定向复验扩大；归档需在验收通过并确认后执行，不打标签、不发布。
 
 ### 18.4 Mac 第 11 批定向 GUI 实测（2026-12-21）
 
@@ -493,3 +494,57 @@ Mac 锁屏阶段启动时确认实例锁和书签库均在 `b11/home`，但 `CGS
 - **R07 通过**：中文界面广播弹窗显示“输入将发送到当前标签的全部 1 个窗格”（单窗格 `b11t-r07-zh-broadcast-1pane.png`）；2 槽位 1 会话显示 1（空槽不计，`b11t-r07-zh-broadcast-2slots-1session.png`）；2 窗格显示 2（`b11t-r07-zh-broadcast-2panes.png`）；3 槽位 2 会话显示 2（`b11t-r07-zh-broadcast-3slots-2session.png`）；补齐 3 窗格显示 3（`b11t-r07-zh-broadcast-3panes.png`）。实际发送在标签 A（2 窗格）广播 `echo BCAST_TAB_A` 后两个窗格均输出 `BCAST_TAB_A`（`b11t-r07-zh-broadcast-sent2.png`），标签 B 未出现该文本且广播 `echo ONLY_TAB_B` 后仅标签 B 输出 `ONLY_TAB_B`，切回标签 A 仍未出现 `ONLY_TAB_B`（`b11t-r07-zh-tabB-fresh.png`、`b11t-r07-zh-tabB-sent.png`、`b11t-r07-zh-tabA-after-tabB-send.png`）。英文界面 1/2/3 窗格分别显示 `... all 1/2/3 panes ...`（`b11t-r07-en-broadcast-1pane.png`、`b11t-r07-en-broadcast-2panes.png`、`b11t-r07-en-broadcast-3panes.png`），2 槽位 1 会话显示 1（`b11t-r07-en-broadcast-2slots-1pane.png`），3 槽位 2 会话显示 2（`b11t-r07-en-broadcast-3slots-2panes.png`）；英文实际发送 `echo EN_BCAST` 至 2 窗格均输出 `EN_BCAST`（`b11t-r07-en-broadcast-sent.png`）。
 - **未测/限制**：按用户指示未测 Windows，Windows 第 11 批安装版复验仍未执行；R08、D04、C03、F04、M02 暂缓未测；第 16、17 节其余未测项保持原边界。安装版 GUI 分屏预设最多 3 窗格，未能通过界面构造 6 窗格（6 窗格为自动化单测覆盖）；未测真实远端、SFTP、隧道数据流、回收站、系统剪贴板及真实凭据。
 - **清理**：已退出全部测试实例（PID 3527、9011、11425）及回环进程，`pgrep` 确认无残留；隔离测试目录、截图、日志、`known_hosts` 夹具保留；未修改产品代码、配置、依赖、版本，未提交推送。当前接续点见 18.3。
+
+### 18.5 Windows 第 11 批安装版定向实测（2026-12-21，阻塞未测）
+
+> 后续 18.6 已替代本节阻塞结论；以下保留当时的历史证据。
+
+- **安装版身份**：Windows 11 Pro ARM64 `10.0.22621.4317`；`C:\Users\yangming\AppData\Local\Squall\squall-windows.exe`，15,090,688 字节，修改时间 2026-12-21 10:39:58（+08:00），文件/产品版本均为 1.3.2，SHA-256 `C5C1B88C23D0DB93ECFBCAE5C594FC1753C6B0A68EFB9D04317025D3D05C3FCE`；同目录 `uninstall.exe` 时间 11:03:26。可执行文件时间晚于提交 `ef1e3fd`（10:32:31），但本地无 CI 产物哈希可独立绑定提交与二进制，不能仅凭版本号认定提交（`agent_scripts/tmp/squall-2.0.0-windows-acceptance/b11/logs/vm/final-state.json`）。
+- **隔离启动阻塞**：用户会话 59 中已有安装版进程 PID 5280（11:03:33 启动，使用 `C:\Users\yangming\AppData\Local\Squall` 及 `C:\Users\yangming\AppData\Local\com.yangming.squall\EBWebView`）。只读探测 `OpenMutexW('com.yangming.squall-sim')` 得到有效句柄、`FindWindowW('com.yangming.squall-sic','com.yangming.squall-siw')` 得到既有事件窗口，`final-state.json` 同时记录用户数据文件时间未变。按用户要求未关闭、未操作该进程及其连接/数据，无法在交互会话启动新的隔离安装版实例；此后改用只读检查与进程级尝试。
+- **进程级尝试（仅作阻塞诊断，不计作验收）**：以 SYSTEM 及同一用户令牌（在 session 0、隔离 `LOCALAPPDATA`、`APPDATA`、`USERPROFILE`、`TEMP`、`TMP`、`WEBVIEW2_USER_DATA_FOLDER` 指向 `C:\Users\yangming\SquallAcceptance\b11\`）启动安装版，确认应用数据文件落在隔离目录、WebView2 进程命令行使用隔离 `--user-data-dir`（`logs/vm/launch-system.json`、`logs/vm/launch-app-s0.json`、`logs/vm/wv.log`）。但 session 0 无交互桌面/DWM：`wv.log` 记录 `DCompositionCreateDevice* failed 0x80070005`；`127.0.0.1:9333` 未监听且 `/json/version` 连接失败；UIA 遍历元素数 0；`PrintWindow` 截图为黑（`logs/vm/ui-self-summary.txt`、`logs/vm/ui-self.json`、`logs/vm/capture-s0.json`、`logs/vm/style-s0.txt`、`shots/s0-tauri.png`、`shots/s0-wry.png`）。该环境不能作为 WebView2/xterm 实机验收依据。
+- **逐项结果**：R01（真实 xterm/WebView2 本地 PTY 两标签切回完整历史、后台输出、继续输入与焦点、分屏历史、尽可能覆盖 SSH）未测（阻塞）；R02（首次拒绝主机密钥与普通断线重连途中拒绝均结束且无自动重试、连接日志计数/观察窗口、仅本次接受与正常网络重连）未测（阻塞）；R04（多轮真实 SSH 隧道启停、TCP 回显、停止后端口释放、无卡 starting、端口占用失败反馈及早晚到状态）未测（阻塞）；R05 Windows（接受并保存、同一主机下次不提示、隔离目录 known_hosts 同名目录导致保存失败时独立错误提示且本次认证继续）未测（阻塞）。不以源码替身或旧套件结果充当本轮实机证据，未观测到的时序不推测。
+- **清理与边界**：仅退出本轮启动的 session 0 安装版/WebView2 及辅助进程；最终仅余用户 PID 5280 与 6 个 session 59 WebView2 子进程，`9333/22222/28081/28080/58668` 无监听（`logs/vm/final-state.json`）；未启动 SSH/TCP 测试服务，未使用宿主输入、Mac 键盘/鼠标/剪贴板/桌面截图、前台激活或桌面显示设置，未修改产品代码、配置、版本、依赖、系统设置，未构建/安装/升级/提交/推送/CI，虚拟机保持运行。脚本、VM 日志拷贝、诊断截图保留在 `agent_scripts/tmp/squall-2.0.0-windows-acceptance/b11/`（`scripts/`、`logs/vm/`、`shots/`），Win 端隔离工作目录 `C:\Users\yangming\SquallAcceptance\b11\` 保留。后续需在用户会话无既有 Squall 进程或另行提供独立测试会话时再实测 R01/R02/R04/R05。
+
+### 18.6 Windows 第 11 批安装版定向复验（2026-12-21，替代 18.5 阻塞）
+
+依据用户补充授权，先在 Windows 11 Pro ARM64 `10.0.22621.4317`（Parallels Desktop 19）后台核对原安装版 PID 5280 的会话 59、启动时间 11:03:33、路径 `C:\Users\yangming\AppData\Local\Squall\squall-windows.exe` 一致后，仅向主窗口发送一次 `CloseMainWindow`；未出现确认对话框，进程正常退出（`b11-retest/logs/vm/state-0.json`、`close-5280.json`）。随后确认无残留 Squall/msedgewebview2。
+
+隔离与偏差：以 `LOCALAPPDATA`、`APPDATA`、`USERPROFILE`、`TEMP`、`TMP`、`WEBVIEW2_USER_DATA_FOLDER` 指向 `C:\Users\yangming\SquallAcceptance\b11-retest\` 启动同版本安装版（PID 6108，session 59，11:52:07；`logs/vm/launch.json`）。WebView2 命令行 `--user-data-dir` 指向隔离目录，应用数据落在隔离 `LocalAppData\Squall`；WebView2 未监听 9333/9444，未取得环回 CDP，交互改用 UIA、Unicode 窗口输入和测试窗口 `PrintWindow`（仅截测试窗口）。虚拟机 `net0` 桥接到宿主未连线的 `USB 10/100 LAN`（en7 link down），无法直连 `10.211.55.2`；未修改网络或系统设置，改用隔离共享目录字节转发将虚拟机 `127.0.0.1:22222` 环回桥接到同一主机的同一 `asyncssh` 测试服务（`ssh_loop.py`，demo 交互认证）和 `tcp_echo.py` 28081（`scripts/file_relay_host.py`、`scripts/guest_relay.ps1`、`logs/host/relay-host.log`）；书签使用临时 `LoopRelay`（127.0.0.1）。安装版文件哈希沿用前次核对 `C5C1B88C23D0DB93ECFBCAE5C594FC1753C6B0A68EFB9D04317025D3D05C3FCE`，版本仍为 1.3.2，无独立提交绑定。以下所有结论均为该隔离与转发偏差下的安装版实测，未使用旧套件替代。
+
+- **R01 通过（本地 PTY + SSH 覆盖）**：`本地终端 6/7`（分屏填入后第二标签标题更新为 8）两标签真实 xterm 本地 PTY。标签 6 执行 `R01_TAB1_A/B` 及 `echo R01_BG_START & ping -n 5 127.0.0.1 >nul & echo R01_BG_END` 后切到标签 7 执行 `R01_TAB2_MARK`，再切回标签 6，原历史与后台输出完整、全宽显示（`r01-tabA-return.png`）；无额外点击直接输入 `R01_FOCUS_TAB1` 输出正确（`r01-tabA-focus-typed.png`）。标签 7 切回后历史保留并直接输入 `R01_FOCUS_TAB2` 成功（`r01-tabB-focus-typed.png`）。分屏后左右窗格分别保留 `R01_SPLIT_LEFT`/`R01_SPLIT_RIGHT`；切到另一标签再切回分屏标签，双窗格历史保留且焦点回到右窗格，未点击直接输入 `R01_SPLIT_FOCUS_BACK` 落入右窗格（`r01-split-both.png`、`r01-split-return-typed.png`）。SSH 覆盖：两个 SSH 标签分别输出 `SSH_TAB_A_MARK`/`SSH_TAB_B_MARK`；切回第一个 SSH 标签后历史保留（`r01-ssh-tabA-return.png`），不点击终端直接输入 `SSH_FOCUS_BACK` 返回 `OK`（`r01-ssh-tabA-focus-typed.png`）；未另测 SSH 分屏与 SSH 后台延迟输出。
+- **R02 通过**：首次连接点击“拒绝”后回到未连接引导页，无重连卡片或新主机提示；服务端“连接建立”计数拒绝前 2 次、等待 6.5 秒后仍 2 次，关闭计数从 1 增至 2，known_hosts 保持 absent（`r02-first-rejected-7s.png`、`logs/r02-first-reject-result.json`）。正常连接选择“仅本次接受”并提交 demo 交互认证进入终端，known_hosts 仍 absent。断开服务端后重启，重连期间弹出主机密钥确认（`r02-reconnect-hostkey-prompt.png`），点击“拒绝”后同样回到未连接引导页，连接计数 4→4（等待 6.5 秒）、关闭计数 +1（`logs/r02-reconnect-result.json`）。再次连接走正常网络重连：接受本次、交互认证后捕获“已重连（新会话）”提示，恢复 `LOCAL SQUALL TEST READY`；点击终端后 `R02_AFTER_RECONNECT` 返回 `OK` 且断线前历史保留（`r02-reconnect-card-B.png`、`r02-reconnect-hostkey-B.png`、`r02-reconnected-typed-click.png`）。
+- **R04 通过（UI 行为与时序观测）**：L 隧道 `LWinRetest`（127.0.0.1:28080 → 127.0.0.1:28081）完成 4 轮启动/回显/停止/释放/复用，并在占用失败释放后补 1 轮。各轮启动后显示绿色绑定地址 `127.0.0.1:28080` 和“停止”按钮，未卡在 `starting`；TCP 实际回显均匹配（`logs/r04-tunnels-result.json`、`r04-round{1..4}-active-state.png`）；28080 监听属 PID 6108；停止后按钮变回“启动”，28080 立即及延迟检查均无监听、连接失败，持续 1.1 秒观察无 active/starting 复活，下一轮可复用 28080。端口占用：隔离监听进程占用 28080 时点击启动，491ms 出现红色提示“隧道启动失败：隧道监听失败: 通常每个套接字地址(协议/网络地址/端口)只允许使用一次。 (os error 10048)”，行保持“启动”，释放后恢复正常（`r04-occupied-400ms.png`、`logs/vm/r04-occupied-capture.json`）；随后第 6 轮启动/回显/停止成功。稳态复核另见 `logs/r04-active-verify.json`。本轮仅从界面时序验证早到 active/失败与停止后不复活的可见结果，未直接读取核心事件到达先后；R/D 转发未测。
+- **R05 通过**：首次连接点击“接受并写入”后进入 demo 交互认证并登录，隔离 `Home\.ssh\known_hosts` 写入 1 行 `127.0.0.1:22222 ssh-ed25519 ...`（`logs/r05-hostkey-result.json`）；关闭标签后重连同一主机直接进入交互认证，未出现主机密钥确认（`r05-reconnect-skip-confirm.png`）。将 `known_hosts` 备份后放置同名目录再连接并点击“接受并写入”，165ms 同时出现红色独立提示“未能保存主机密钥，本次接受不会保留到下次连接”和交互认证弹窗（`r05-09-savefail-180ms.png`、`logs/vm/r05-09-savefail-capture.json`）；提交 demo 仍成功进入终端（`r05-savefail-auth-connected.png`），`known_hosts` 保持目录未被替换；随后移开目录并恢复文件（1 行）。未测主机密钥变更警告。
+- **清理与边界**：仅正常关闭本轮隔离安装版实例（`CloseMainWindow`，PID 6108 退出），停止本轮 guest relay、host relay、SSH/TCP 服务及占用夹具；最终虚拟机与宿主在 22222/28081/28080/9333 均无监听，无 Squall/msedgewebview2 及本轮 relay/holder 进程，known_hosts 已恢复，虚拟机保持 running（`logs/vm/final-state.json`、`close-6108.json`、`relay-guest-stop.json`）。证据保留在 `agent_scripts/tmp/squall-2.0.0-windows-acceptance/b11-retest/`（原 `b11/` 与首轮记录未改），转发分块临时目录已移入废纸篓。R08、D04、C03、F04、M02 继续暂缓；本轮未改产品、版本、配置或提交，未升版/打包。
+
+### 18.7 Windows 第 11 批安装版追加补测（2026-12-21，b11-extra）
+
+**上轮限制**：18.6 仅实测本地/SSH 切标签、主机拒绝与重连、L 隧道及主机保存/保存失败；未实测同一标签双 SSH 分屏及隐藏期间延迟输出、R 远程转发与 D 动态 SOCKS 的真实流量/释放复用、主机密钥由 A 切到 B 的变更警告与旧记录保留。
+
+**本次前提与隔离**：先只读探测用户重新打开的安装版：PID 5452，会话 60，2026-12-21 13:31:09 启动，路径 `C:\Users\yangming\AppData\Local\Squall\squall-windows.exe`，无 TCP 连接、无终端输入、无活动状态文字或确认框；核对安装版 SHA-256 仍为 `C5C1B88C23D0DB93ECFBCAE5C594FC1753C6B0A68EFB9D04317025D3D05C3FCE`（版本 1.3.2，15,090,688 字节，修改时间 10:39:58）。确认空闲原实例后仅发送一次 `CloseMainWindow`，进程正常退出且无残留（`b11-extra/logs/vm/probe-existing.json`、`preflight-close.json`）。随后以 `LOCALAPPDATA`、`APPDATA`、`USERPROFILE`、`TEMP`、`TMP`、`WEBVIEW2_USER_DATA_FOLDER` 指向 `C:\Users\yangming\SquallAcceptance\b11-extra\` 启动同一安装版（PID 9624，会话 60，13:44:23，`b11-extra/logs/vm/launch.json`）；WebView2 `--user-data-dir` 与数据文件均落在隔离目录。WebView2 环回 CDP（9333/9444）仍未监听，交互使用 UIA、Unicode 窗口输入和仅测试窗口的 `PrintWindow`。沿用 18.6 的虚拟机无桥接链路限制，以共享目录字节转发将虚拟机 `127.0.0.1:22222` 接到宿主仅回环监听 `127.0.0.1:22222` 的自建 asyncssh 服务；R/D 测试端、Windows 回显和 HTTP 回显均仅回环监听，未访问外网或真实主机。测试夹具为隔离书签 `LoopExtra`（`127.0.0.1:22222`，demo 交互认证）与隧道 `RRemoteExtra`/`DDynamicExtra`；未使用真实凭据或个人数据。
+
+- **R01 补测通过（同标签双 SSH 分屏 + 隐藏延迟输出）**：同一 `LoopExtra` 标签内左右各建立独立 SSH 会话（服务端 `cid=1`/`cid=2`），分别注入 `R01_L_MARK_32412`/`R01_R_MARK_32412`。向两端安排延迟标志 `R01_L_HIDDEN_32412`（26000ms）/`R01_R_HIDDEN_32412`（18000ms）后切到本地终端标签（`本地终端 2`）；隐藏建立 `hidden_at=1797832438093`，服务端实际在隐藏后 15.197s/12.225s 发送左/右标志（实际延迟 26.001s/18.002s），均早于切回 `returned_at=1797832458942`。切回后左右各自完整显示原标记和延迟标志，无串窗，右侧保持焦点；未点击直接输入 `R01_NO_CLICK_32412` 只到达右窗格 `cid=2`，截图 `r01h-15-hidden-local-tab.png`、`r01h-19-returned-panes.png`、`r01h-21-focus-typed.png`，完整时序见 `b11-extra/logs/phase-a2b-r01-hidden.json` 与 `b11-extra/logs/host/ssh-server.log`。夹具纠偏：首轮自建 SSH 夹具未处理分屏触发的 `TerminalSizeChanged`，使左窗格测试 shell 提前结束；修复夹具副本后重连重测。首轮脚本延迟过短，指示标志在切换标签前已发出；改为 26s/18s 后重测满足“隐藏期间发送”。两次失败记录保留，不作为产品缺陷。
+- **R04 R 远程转发补测通过**：`RRemoteExtra` 绑定 `127.0.0.1:29090`，目标为 Windows 环回回显 `127.0.0.1:28081`。宿主自建 SSH 服务仅在 `127.0.0.1:29090` 监听（`lsof` 核实），Windows 回显服务仅绑定 `127.0.0.1:28081`。完成 2 轮启动→界面 active→宿主回显→停止→释放→复用同一端口：每轮界面显示绿色 `127.0.0.1:29090` 和“停止”按钮，未停留 `starting`；宿主客户端发送 `R_REMOTE_1_32591`/`R_REMOTE_2_32591` 均收到一致回显，Windows 回显日志分别记录到同 token（`b11-extra/logs/vm/echo-28081.log`）。停止后按钮恢复“启动”，`29090` 立即及 1.2 秒复查无监听且连接被拒，随后第二轮成功复用同一 `29090`。证据 `b11-extra/logs/phase-b-r04-rd.json`、`shots/r04-b-r1-active.png`、`r04-b-r1-stopped.png`、`r04-b-r2-active.png`、`r04-b-r2-stopped.png` 及 `logs/host/ssh-server.log`。界面 active 观测耗时含 UIA 轮询开销（约 3.9–4.2s），不据此推断产品精确事件到达时延。
+- **R04 D 动态转发补测通过**：`DDynamicExtra` 在 Windows 仅监听 `127.0.0.1:28082`（监听属安装版 PID 9624），使用既有 Windows `curl.exe` 8.9.1 SOCKS5 客户端（`--socks5 127.0.0.1:28082`）访问宿主仅回环的 HTTP 回显 `127.0.0.1:28083`。2 轮分别返回 `HTTP_ECHO /D_TOKEN_1_32591`、`HTTP_ECHO /D_TOKEN_2_32591`（退出码 0、耗时 69/72ms），宿主 HTTP 日志记录请求，SSH 服务日志记录 `direct-tcpip dest=127.0.0.1:28083 ... allowed=True`。每轮界面显示绿色 `127.0.0.1:28082` 和“停止”；停止后按钮恢复“启动”，Windows 端口 `28082` 立即及 1.1 秒复查无监听、连接失败，第二轮成功复用。证据 `b11-extra/logs/phase-b-r04-rd.json`、`logs/vm/r04b-d{1,2}-curl.json`、`logs/host/http-echo.log`、`shots/r04-b-d1-active.png`、`r04-b-d1-stopped.png`、`r04-b-d2-active.png`、`r04-b-d2-stopped.png`。未访问任何外网地址。
+- **R05 主机密钥变更警告补测通过**：初始连接以“接受并写入”保存 A（`ssh-ed25519`，`SHA256:Ibrwe2h0XubI0a9fjHr7CQqHOVs5OHZ4XsHoNKUiH7s`）到隔离 `Home\.ssh\known_hosts`（1 行，`known-hosts-after-init.json`）。停止服务 A、同地址端口同算法启动 B（`SHA256:fMGiP46IOn4yOB++60xXsb0epweaLY2bfEBb8dueuFY`）。再次连接显示明确的变更警告“主机密钥与已知记录不一致。保存会保留旧记录，下次连接仍会提示变更。请先核实新指纹。”、B 指纹与“拒绝/仅本次接受/接受并写入”三按钮（`r05c-08-changed-AtoB.png`）；点击拒绝回未连接引导页，无重试、无认证弹窗，服务端仅 1 次连接/1 次关闭，`known_hosts` 仍为 1 行 A（`r05c-13-known-hosts-after-reject.json`）。再次连接同样告警，点击“接受并写入”后无保存失败提示，进入 demo 交互认证并成功登录；`known_hosts` 变为 2 行，第 1 行 A 原样保留，第 2 行为 B（`r05c2-13-known-hosts-after-accept.json`、`r05c2-09-accepted-auth-prompt.png`、`r05c2-12-connected-B.png`）。关闭标签后再次连接仍按原策略提示相同变更警告与 B 指纹，`known_hosts` 仍为 2 行（`r05c2-19-next-connect-still-warns.png`、`r05c2-20-known-hosts-after-next-warning.json`）；点击拒绝后无重试。完整 JSON 见 `b11-extra/logs/phase-c-r05-changed.json`。
+- **清理与限制**：仅对测试实例 PID 9624 使用一次 `CloseMainWindow`（`b11-extra/logs/vm/close-9624.json`），停止 Windows 回显（PID 6060）、guest relay（PID 8380）、宿主 relay/HTTP 回显/SSH 服务 B（PID 30904/30905/48601；A 37454 切换前已停）；最终 `b11-extra/logs/vm/final-state.json` 与 `logs/host-service-stop.json` 显示无 Squall/msedgewebview2、无 relay/echo 残留、宿主和虚拟机在 22222/28080/28081/28082/28083/29090/9333/9444 均无监听，虚拟机保持 running。隔离 `known_hosts` 保留 A/B 两行作为夹具，未改用户原始数据。仍未独立绑定安装包与提交、未验证真实远端/公网链、未重跑旧套件，R08、D04、C03、F04、M02 继续暂缓；未修改产品、版本、依赖或提交。
+
+## 19. 统一升版与归档（2026-12-21）
+
+基于 `main` 的 `ef1e3fd` 单独升版。原定 54 项、第 10 批 8 项和第 11 批 7 项共 69 项已完成。第 11 批自动化回归 246 项通过、0 项失败、2 项忽略。第 18 节的安装验收使用 1.3.2 修复版，Windows 安装包与提交的对应关系未独立核实。R08、D04、C03、F04、M02 暂缓，T09 仅在 Windows 按 R04 处理。
+
+### 19.1 版本与构建核对
+
+产品差异仅涉及 8 个文件中的 10 处版本值。依赖、共享 Rust 工作区版本 0.1.0、事件版本 4、C ABI 和 SwiftTerm 快照均保持不变。
+
+| 范围 | 变更与验证结果 |
+| --- | --- |
+| macOS | `scripts/build-app.sh` 语法检查通过，解析脚本中的 Info.plist 模板确认产品版本 2.0.0、构建号 1。`app/Sources/Squall/Core/L10n.swift` 中英文 `rail.foot` 均为 `Squall v2.0.0`。隔离 `swift build` 成功，Debug 可执行文件含新版页脚，`BrandL10nTests` 4 项通过 |
+| Windows 前端 | `app-windows/package.json`、`package-lock.json` 的根版本及根包版本、`src/RailView.tsx` 页脚已同步。`npm run build` 通过，构建产物包含 `Squall v2.0.0` |
+| Windows 宿主 | `app-windows/src-tauri/` 下 `Cargo.toml`、`Cargo.lock` 的 `squall-windows` 包及 `tauri.conf.json` 均为 2.0.0。在 macOS 上离线锁定依赖执行 `cargo check` 和 `cargo test`，检查通过，12 项测试通过 |
+
+升版后定向测试合计 16 项通过、0 项失败，日志见 `agent_scripts/tmp/squall-2.0.0-dev/logs/v200-*.log`。未重跑全量回归，未制作、签名或安装 2.0.0 安装包，未执行新版 GUI 验收、Windows CI、打标签或发布。
+
+### 19.2 归档范围
+
+本地 `AGENTS.md` 已更新，13 份评审、方案和验收文档已移入 `agent_docs/archive/`，保留历史结论、未测边界和各批验证证据。按仓库忽略规则，个人知识库、本地文档、脚本和构建产物不入库。仓库内保留本任务的需求、设计、执行记录、两份上下文清单和任务元数据，以及 `.trellis/workspace/yangming/` 中的会话记录。

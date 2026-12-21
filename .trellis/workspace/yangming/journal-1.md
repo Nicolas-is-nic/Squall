@@ -121,3 +121,42 @@ Windows 端修复右键菜单关闭后终端失焦、Ctrl+Shift+V 重复粘贴�
 ### Next Steps
 
 - 无进行中任务；待处理既有问题 4 项见 AGENTS.md，是否立项待定
+
+
+## Session 4: Squall 2.0.0 全项目评审、修复与升版
+<!-- trellis-session: v=2 fp=b133d71bfe0f67e8 -->
+
+**Date**: 2026-12-21
+**Task**: Squall 2.0.0 全项目评审、修复与升版
+**Branch**: `main`
+
+### Summary
+
+原定 54 项、第 10 批追加 8 项和第 11 批安装验收发现的 7 项共 69 项已完成。双端修复版定向复验通过后，产品版本统一为 2.0.0。
+
+### Main Changes
+
+- 归档任务见 .trellis/tasks/archive/2026-12/12-19-squall-2-0-0-project-review/implement.md 第 18、19 节。已更新本地 AGENTS.md，13 份本地文档移至 agent_docs/archive/。
+- 双端产品元数据及页脚同步。共享 Rust 工作区版本保持 0.1.0，事件版本保持 4。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `4aa94a3` | [FEAT]:完成全项目代码评审修复与回归验证 |
+| `bb10e61` | [FIX]:修复Windows下SFTP测试时间设置 |
+| `ef1e3fd` | [FIX]:修复双端实机验收发现的终端及连接交互问题 |
+| `f5d5405` | [FEAT]:统一双端产品版本至2.0.0 |
+
+### Testing
+
+- [OK] 1.3.2 修复版自动化回归 246 项通过、2 项忽略。Mac 与 Windows 11 ARM64 定向安装验收及 Windows 追加补测通过。
+- [OK] 2.0.0 在 macOS 上完成隔离 Swift 构建、Windows 前端构建和 Tauri 宿主检查，定向测试 4 加 12 项全部通过。未制作或安装新版安装包。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- R08、D04、C03、F04、M02 暂缓。未测边界保留在归档任务中。本次不打标签、不发布。
