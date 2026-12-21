@@ -18,6 +18,18 @@ final class BrandL10nTests: XCTestCase {
         XCTAssertEqual(L10n.t("app.brandSub"), "Squall Terminal", "英文品牌小字")
     }
 
+    func test广播文案使用实际窗格数() {
+        let saved = L10n.language
+        defer { L10n.language = saved }
+        for count in [1, 2, 6] {
+            let sheet = BroadcastInputSheet(paneCount: count, onSend: { _ in }, onClose: {})
+            L10n.language = "zh"
+            XCTAssertEqual(sheet.summaryText, "输入将发送到当前标签的全部 \(count) 个窗格")
+            L10n.language = "en"
+            XCTAssertEqual(sheet.summaryText, "Input will be sent to all \(count) panes of current tab")
+        }
+    }
+
     /// 旧 anchor.* 键必须彻底移除（存在即视为去关联化不彻底）
     func test旧品牌键已移除() {
         let zh = L10n.allKeys(language: "zh")

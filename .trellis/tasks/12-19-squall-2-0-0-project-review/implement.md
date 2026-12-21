@@ -34,15 +34,16 @@
 
 ### 跨会话待办
 
-接续时先读本节和第 14 节。沿用本任务和工作区，保留 Q01、各批修复、临时脚本及全部成败证据。无需重新评审全仓。当前授权止于追加修复、补测和统一自动化回归。
+接续时先读第 18 节。首轮安装验收记录在第 15 至 17 节，基线 `bb10e61`。第 11 批已开发并完成自动化回归；2026-12-21 Mac 解锁后完成 R03、R05、R06、R07 安装版定向复验并通过（见 18.4）。沿用本任务和工作区，保留 Q01、各批修复、临时脚本及全部成败证据，无需重新评审全仓。
 
 - [x] 第 9 批已完成开发，13 项建议修复已核对。深浅主题和减少动态效果开关的离屏结果见第 12 节，实际界面待验。
 - [x] 已核对九批累计差异、未跟踪测试和两端同步点。第 13 节记录检查发现及验证缺口，未改产品代码。
 - [x] 已按 13.1 七项及 13.2 首条记录裁决，完成 Mac 输出顺序、Windows 粘贴去重及菜单和广播回焦自动化回归。后续运行 SFTP 旧测试须使用独立偏好域，原测试的清理副作用见 14.2。
-- [ ] 获得相应授权后验收 Mac 安装版、Windows 本地 PTY 和 WebView2。覆盖主题与动画、分屏焦点、原生拖放、连接与重连、目录和续传、外部编辑、协议收发、隧道、书签互导和签名打包。实机、真实远端、安装、出包及付费 CI 各自按授权范围执行。
-- [ ] 对照第 8 节逐项裁决 D04 在用安装是否仍处迁移期、C03 Windows 本地输出顺序、T09 真实客户端是否丢失状态、F04 同一目标是否出现重叠写入。证据不足时记录未决及处理决定，不自动增加修复项。M02 继续暂缓，M09 已排除当前编译阻塞。
-- [ ] 54 项修复、必要验收和未决项处理确认后，依第 7 节统一更新两端版本及页脚至 2.0.0，核对获准生成的产物。此前保留 1.3.2，独立管理共享 crate 及事件版本。
-- [ ] 回填两端方案、验收证据与规范。提交前列出文件和提交信息待确认，验收通过后再收尾归档。推送、标签和发布另行授权。
+- [x] 首轮 Mac 安装版和 Windows 11 ARM64 虚拟机验收结束。未测项按原记录保留，不全面补测。
+- [x] T09 在 Windows 实机复现，归入 R04。R08、D04、C03、F04、M02 暂缓。M09 已排除当前编译阻塞。
+- [x] 依第 18 节完成 Mac 定向复验：R03、R05、R06、R07 安装版定向实测通过（见 18.4）。
+- [ ] 列实际文件与提交消息供确认，确认后提交推送并生成 Windows ARM64 验收包，完成 Windows 第 11 批定向复验。
+- [ ] 双端复验通过后依第 7 节单独升版至 2.0.0，核对产物并回填记录。验收通过后再归档，不打标签、不发布。
 
 ## 1. 执行顺序
 
@@ -414,3 +415,81 @@ Windows、Rust 和打包项沿用既有证据，本轮未重跑。离屏渲染�
 - 初始 `r02b` 阶段出现两个已连接会话同时断开，经服务日志定位为测试替身 `loop-fixed.py` 未处理 `asyncssh.TerminalSizeChanged`（如打开快速命令侧栏触发终端 resize 时服务端抛异常）。后续 `loop-b02.py`/`loop-b06.py` 捕获窗口尺寸变化并重建连接，`r02g-loop.log` 显示 resize 后连接保持；该次意外断开不记为产品缺陷。最终 B02 结论来自 `r02d`/`r02f` 的受控停服务，不是该异常。
 - 首次写入 known_hosts 使用了 OpenSSH 常见的方括号 `[127.0.0.1]:51150`，Rust 实现读取的是 `host:port` 明文键；改为 `127.0.0.1:51150` 后自动跳过主机确认，测试夹具已同步。
 - 未执行：B05（Windows 专用）、真实外部编辑器（未启动 TextEdit 以免接触用户环境；沿用此前自动化测试证据）、lrzsz/trzsz 真实工具（本机未安装）、跨机/真实远端/回收站、B10 导入导出、Windows 打包与实机。任务仍为 `in_progress`，产品版本保持 1.3.2，未提交、推送或升版。
+
+
+## 17. Windows 安装版实机验收（Parallels，2026-12-20）
+
+### 17.1 环境与隔离
+
+- Parallels Desktop 19，虚拟机 `Windows 11`，Windows 11 Pro ARM64 `10.0.22621`，登录用户 `yangming`；已安装 `C:\Users\yangming\AppData\Local\Squall\squall-windows.exe`，文件版本 1.3.2，界面页脚 1.3.2。
+- 为保护原书签和设置，先关闭原进程，再用 `LOCALAPPDATA`、`APPDATA`、`USERPROFILE`、`WEBVIEW2_USER_DATA_FOLDER` 指向 `C:\Users\yangming\SquallAcceptance\` 启动同一个安装版可执行文件，原数据目录未修改。通过 `prlctl exec --current-user` 执行 UI 自动化，WebView2 窗口交互及截图见 `agent_scripts/tmp/squall-2.0.0-windows-acceptance/`。
+- 本机 `asyncssh` 回环服务监听 `10.211.55.2:22222`，覆盖主机确认、键盘交互认证、shell、SFTP 与本地转发；`tcp_echo.py` 监听 `28081`。测试数据使用临时书签 `LoopWin`（`demo`，空密码走交互认证）。结束后隔离实例、SSH 与 TCP 测试服务均已退出；虚拟机随后进入暂停状态。
+
+### 17.2 已通过项目
+
+- **A01 单实例**：第二次启动进程（PID `10144`）自动退出，原 PID `10904` 保持唯一窗口，版本与排序正常（`logs/single-instance.json`、`logs/launch.json`）。
+- **A02 本地终端**：隔离目录 `C:\Users\yangming\SquallAcceptance\Home` 打开 cmd，`for /L %i in (1,1,12) do @echo %i` 输出 1 至 12 顺序正确，后续 `echo TAIL_OK` 正常（`shots/order.png`）。
+- **A03 分屏（除切换标签外）**：左右分屏分别输出 `LEFT_PANE`、`RIGHT_PANE`，点击窗格切换焦点正确；关闭右窗格后左窗格输出和历史仍在（`shots/split-focus.png`、`shots/split-closed.png`）。标签切换问题见 17.3。
+- **A04 快速命令与广播（部分）**：打开/关闭快速命令侧栏时终端 `WindowSize.Width` 从 129 变为 91 再恢复 129（`shots/cols-before.png`、`shots/cols-open.png`、`shots/cols-closed.png`）。广播弹窗显示“当前标签的全部 1 个窗格”，取消后终端无需点击即恢复焦点并可继续输入（`shots/broadcast-canceled.png`）。未验证文件夹折叠与广播实际发送。
+- **A05 粘贴**：Ctrl+Shift+V 单次粘贴 `echo CTRL_PASTE_OK`，只输出一次；右键菜单“粘贴”在首次允许 WebView2 剪贴板权限后单次粘贴，菜单关闭后直接回车与后续输入均生效（`shots/ctrlv.png`、`shots/allowclip2.png`、`shots/menupaste2.png`）。全新隔离 WebView2 数据目录会弹一次系统剪贴板权限提示。
+- **B01 主机与认证（部分）**：首次连接显示密钥指纹与“拒绝/仅本次接受/接受并写入”；“仅本次接受”可进入交互认证；“接受并写入”写 known_hosts，重连不再弹主机确认；交互认证输入 `demo` 后进入 shell，输出 `LOCAL SQUALL TEST READY`，输入行返回 `OK`。交互认证点击“取消”关闭连接并回到空窗格（`shots/unknown-host-prompt.png`、`shots/auth-connected.png`、`shots/auth-canceled.png`）。
+- **B02 断线重连与取消**：连接中杀掉回环服务，出现“连接已断开 / 正在连接（第 1/5 次）”及“取消”按钮；点击“取消”回到空窗格，重启服务等待无新连接（`shots/reconnect-waiting.png`、`shots/reconnect-canceled.png`、`logs/ssh-server-4.log`）。另一次服务恢复期间自动重连进入第 4/5 次并完成认证后恢复 shell（`shots/reconnected-after-restart.png`、`logs/ssh-server-5.log`）。
+- **B04 SFTP 传输与冲突（部分）**：右键下载 `sample.txt` 内容 13 字节、上传 `upload-test.txt` 成功；真实鼠标拖拽上传文件 `drag-test.txt`、目录 `win-dir/sub/nested.txt`、0 字节文件 `win-empty.txt` 均成功（`shots/after-drag-file.png`、`shots/after-drag-dir.png`、`shots/empty-uploaded.png`）。同名文件冲突弹窗选择“跳过”后远端内容不变；修改本地文件后拖入选择“覆盖”远端更新为 `drag upload updated`（`shots/conflict-dialog2.png`、`shots/conflict-overwritten.png`）。未验证下载目录、真实编辑器及文件选择对话框。
+- **B05 刷新期间拖放**：测试用 SFTP 服务在 `slow_sftp.flag` 存在时把 `scandir` 延迟 6 秒。点击远端刷新后拖入文件，界面保持“加载中…”，底部提示“目录尚未就绪，请稍后重试”，未产生排队或冲突弹窗（`shots/b05-drop-pending.png`）；刷新完成后重试拖入可正常进入冲突弹窗并覆盖。外部拖入 `leave` 高亮清理未在 VM 内模拟。
+- **B09 本地转发（流经验证）**：`LocalWin`（L，`127.0.0.1:28080 → 127.0.0.1:28081`）启动后，从 Windows 以 `TcpClient` 连接 28080 发送 `TUNNEL_OK` 收到回显，再测 `STILL_OK` 成功；停止后 28080 不再接受连接，重新启动可复用端口（`logs/ssh-server-2.log`、`shots/tunnel-second-start.png`）。动态/远程转发及断线清理未测。
+
+### 17.3 新确认问题（未修复，仅记录）
+
+1. **B01 主机密钥“拒绝”后自动重连并再次弹窗**：点击“拒绝”后旧连接被关闭，但 `TerminalPane.tsx:705-713` 的 `respondHostKey` 只调用 `confirm_host_key(false,false)`，没有取消当前连接的重试状态；核心发出 `session_closed`（`reason=error`, `code=3001`, `Unknown server key`），命中 `:557-566` 自动重连条件。界面左侧出现“正在重连（第 1/5 次）”并再次弹出主机密钥确认（`shots/hostkey-rejected.png`、`logs/ssh-server.log` 记录 23:10:03 关闭后 23:10:04 新连接）。交互认证“取消”走 `cancelAuthRef` 能正确放弃并回空窗格，两者行为不一致。
+2. **切换标签后终端历史显示丢失**：本地终端 1 先输出多行内容，新建本地终端 2 执行 `echo TAB2`，点击标签 1 后终端只剩左上角光标，原历史不再显示；再切回标签 2 同样变空白；但输入 `echo BACK_TAB1` 可正常执行，证明 PTY/会话仍存活（`shots/tab1-selected.png`、`shots/tab1-back.png`、`shots/tab2-back.png`、`shots/tab2-typed.png`）。标签组件并未卸载，疑似与隐藏容器下 xterm/WebGL 渲染或尺寸重算有关，尚未定位根因。该现象影响 A03“其他标签内容保留”的预期。
+3. **T09 Windows 实机确认：隧道 active 事件丢失，界面停在 starting**：`LocalWin` 隧道已实际转发（`TUNNEL_OK`、`STILL_OK`），但启动后界面状态一直显示 `starting`，等待 7.5 秒仍不更新（`shots/tunnel-started2.png`、`shots/tunnel-after-echo.png`、`shots/tunnel-stuck-after-7s.png`）。停止再启动 4 次循环中 4 次均为 `starting`（`logs/tunnel-cycles.json`）；另一次启动 2 秒后显示 active（`shots/tunnel-second-start.png`）。代码路径：`App.tsx:389-405` 的事件处理只更新已在 `tunnelRuns` 中的 `(sessionId,tunnelId)`，未知编号直接返回；`startTunnel` 在 `await invoke("tunnel_new")` 返回后才在 `:769-772` 写入 `starting` 记录，核心的 `tunnel_state active` 事件可能先到而被丢弃。该证据满足 T09 对 Windows 的触发判据，需纳入修复范围。
+
+### 17.4 未测与限制
+
+- 未在 Windows VM 验证：B03 双 SSH 窗格面板归属、B06 大文件暂停/继续/核对期间再次暂停、B07 外部编辑器及回收站、B08 真实 lrzsz/trzsz 协议工具、B10 书签导入导出、C03 特定注册竞争（普通本地输出 1-12 顺序正常，未用受控竞争判定）、F04 同目标新旧写入重叠。未测 Windows 真机（仅 Parallels ARM64 虚拟机）、WebView2 真实外部拖入、慢盘、内存峰值与打包安装包。
+- 测试实例已退出；用户原始书签/设置目录未被本次测试写入。证据目录 `agent_scripts/tmp/squall-2.0.0-windows-acceptance/` 已保留脚本、日志、截图及 `ui.json`。
+
+## 18. 第 11 批安装验收修复
+
+基线 `bb10e61`，第 16、17 节保存修复前证据。用户确认在原任务处理 R01 至 R07。前期两次提交已推送，验收版本仍为 1.3.2。
+
+- [x] 按两端第 11 批方案复核实际触发条件，先定位 R01，再修复 Windows R01、R02、R04（T09）及 Mac R03、R05、R06、R07。每组保留修复前后证据。
+- [x] 自动化回归、针对性复核及 Mac 安装版定向验证完成：R03、R05、R06、R07 安装版实测通过（见 18.4）；Windows 安装版尚未复验。
+- [ ] 列出提交文件与消息，确认后提交、推送，生成 Windows 验收包，复验切换标签、拒绝主机和隧道启停。
+- [ ] 两端通过后单独统一产品版本至 2.0.0，核对产物、同步记录和验收结论。分端回退只撤销本批差异，保留基线与证据。
+
+R08、D04、C03、F04、M02 暂缓。其余未测项目沿用第 16、17 节边界。
+
+### 18.1 实施与反向复核
+
+| 编号 | 修复前证据和处理 | 复核结果 |
+| --- | --- | --- |
+| R01 | Chromium 中实例仍在，零尺寸容器适配到 2 列 1 行，提示符从 `PROMPT$` 截为 `PR`。`TerminalPane.fitIfMeasured()` 在宽或高为零时跳过，首次适配前登记插件 | 实际 xterm、WebGL 与布局组件搭配 Tauri 替身。单窗格历史和后台输出保留。本地与 SSH 替身均测两个标签三个窗格，各 100 行，四轮往返后内容、焦点、键入目标和实例数正确。首轮扩展断言漏计欢迎行，修正夹具后通过 |
+| R02 | 仅发送拒绝会让错误 3001 进入自动重连。改为共用交互认证取消路径，清重试并关闭目标会话 | 首次与重连拒绝均回引导页，迟到事件未重连。已登记会话只发一次关闭，未登记仍保留创建返回时的清理。仅本次接受和正常网络重连通过 |
+| R03 | 外层重连卡片遮住内层认证提示。提示按槽位上报可见性，保留重连状态 | 状态与提示结束恢复测试通过；安装版实测重连主机/认证提示未被遮挡，可取消与重新连通，见 18.4 |
+| R04 | 早到状态被丢弃，基线 16 项中 9 项失败。创建期间按会话和隧道号缓存，返回后消费，终态不复活 | 检查追加早到失败提示断言，修正前 15/16，修正后 16/16。覆盖终态顺序、并发创建、跨会话同号、停止、断开和批量更新 |
+| R05 | Mac 缺少确认标题。核心忽略写入错误且把跳板密钥保存到最终目标，两条基线用例均失败。按每跳提示登记保存上下文，落盘失败返回 6002，本次接受仍生效 | Rust 两项及 Release 回环通过；安装版三按钮、拒绝、本次接受不写、保存成功/失败与重连跳过主机确认均通过，见 18.4。Windows 保留两种接受选项，保存失败单独提示 |
+| R06 | 终端持焦时取消快捷键失效。增加前台窗口、焦点会话与提示编号检查，排除上层弹窗，复用一次性关闭 | 目标选择、重复关闭与迟到回调测试通过；安装版主机/认证持焦 Esc、输入框聚焦 Esc、遮罩与正常提交均通过，见 18.4 |
+| R07 | 把字符串交给 `%d`，旧实现中英共 6 处断言失败。改传整数 | 中英各 1、2、6 个窗格单测通过；安装版中英 1/2/3 窗格、空槽不计及跨标签广播归属实测通过，见 18.4 |
+
+### 18.2 自动化与安装记录
+
+- `agent_scripts/tmp/squall-2.0.0-dev/logs/` 下 `b11-verify1` 的 Rust 116 通过、2 忽略（吞吐、真实跳板链），严格 Clippy、Windows 宿主检查及 12 项测试通过。`b11-final5` 的 Swift 筛选 103 项、独立偏好域 SFTP 副本 15 项通过。合计 246 通过、0 失败、2 忽略，不累计复跑。`b11-final6` 前端构建和原 8 个脚本通过。
+- 另计 `b11-pane-logs/` 中 `基线-before`、`诊断-fits`、`final4-r01.json`、`final5-r02.json`。`b11/logs/` 下 `final4-r01.log` 含分屏断言，`early-toast-before.log` 和 `early-toast-after.log` 含隧道断言。使用 Chromium 和 Tauri 替身，Windows 安装版尚未复验。
+- `agent_scripts/tmp/squall-2.0.0-mac-acceptance/b11/` 下保留原安装备份、首轮 `logs/install.log` 与补齐主机变更提示后的 `second/logs/install.log`。最终 `/Applications/Squall.app` 为 1.3.2，签名严格校验通过，可执行文件与构建产物一致，SHA-256 为 `8a34b1fd7da503e4e811574f838abde05baf1cbcf2ed066ffebdeadfc2598563`。Release 库与 Swift 链接副本一致。保留原系统版本链接告警，未验证 macOS 13。
+- `HostSaveProbe.swift` 使用生产 Swift 桥接和本轮 Release 库，回环结果 `logs/probe1.log`。拒绝后无认证，仅本次接受不写文件，保存失败报 6002 且认证继续，首次保存写一行，后续连接主机提示 0 次。关闭后确认返回 3003。此探针未操作安装版界面。
+
+### 18.3 接续点
+
+Mac 锁屏阶段启动时确认实例锁和书签库均在 `b11/home`，但 `CGSSessionScreenIsLocked=Yes`，前台为 `loginwindow`，无法取得测试窗口；当时已退出测试实例和回环服务。2026-12-21 解锁后已按 `b11/launch.sh`、`b11/loop-b02.py 0` 和上级目录的 `gui2`、`input`、`driver` 完成 R03、R05、R06、R07 安装版定向复验并通过（见 18.4），本轮测试实例和回环服务均已退出。当前接续点：待用户确认后列出实际提交文件与提交消息，提交推送并生成 Windows ARM64 验收包，完成 Windows 第 11 批定向复验（切换标签、拒绝主机、隧道启停及 R04 早到状态）；双端通过后再单独统一升版至 2.0.0，核对产物并回填记录。R08、D04、C03、F04、M02 暂缓及第 16、17 节其余未测项保持原边界，不因本轮定向复验扩大；归档需在验收通过并确认后执行，不打标签、不发布。
+
+### 18.4 Mac 第 11 批定向 GUI 实测（2026-12-21）
+
+环境：`/Applications/Squall.app` 1.3.2，`codesign --verify --deep --strict` 通过，可执行文件 SHA-256 `8a34b1fd7da503e4e811574f838abde05baf1cbcf2ed066ffebdeadfc2598563`；已解锁且无既有 Squall 进程。经 `b11/launch.sh` 隔离启动（新 PID 3527/9011/11425），`lsof` 确认 `.instance.lock` 与 `bookmarks.sqlite` 均在 `b11/home/Library/Application Support/Squall/`。测试服务只监听 `127.0.0.1:58668`（`loop-b02.py 0`，临时用户 `demo` 空密码走交互认证）；同端口重启使用隔离副本 `b11/loop-b02-reuse.py`（增加 `reuse_address=True`，因 macOS TIME_WAIT 使原脚本绑定返回 Errno 48），原 `loop-b02.py` 未改。未使用真实个人数据、真实凭据、系统剪贴板、真实主机或真实 known_hosts。全部证据保留在 `agent_scripts/tmp/squall-2.0.0-mac-acceptance/b11/`（`ui/` 81 张截图、`logs/b11t-*` 日志，前缀 `b11t`）。
+
+- **R05 通过**：主机提示含“本次接受/拒绝/接受并保存”三按钮（`b11t-host1.png`、`b11t-r05-host2.png`）；点击拒绝后连接关闭、无交互提示、无重试（`b11t-r05-reject-after.png`、`logs/b11t-r05-reject-loop.log`）。多次“本次接受”后 `.ssh` 保持空、未写 `known_hosts`。点击“接受并保存”出现“已保存到 known_hosts”提示且 `home/.ssh/known_hosts` 写入一行 `127.0.0.1:58668 ssh-ed25519 ...`（`b11t-r05-save-toast.png`、`logs/b11t-r05-known_hosts_saved.txt`），认证成功；同端口再次连接直接进入交互认证、未再弹主机确认（`b11t-r05-reconnect-skip-host.png`）。将 `known_hosts` 备份为 `known_hosts.b11t-saved` 并建同名空目录后，连接弹出主机提示，点击“接受并保存”出现红色错误提示“未能保存主机密钥，本次接受不会保留到下次连接”，目录未被文件替换，输入 `demo` 仍完成认证进入 `LOCAL SQUALL TEST READY`（`b11t-r05-fail-toast.png`、`b11t-r05-fail-auth-connected.png`、`logs/b11t-r05-fail-auth-loop.log`）；测试后已恢复 `known_hosts` 文件。
+- **R06 通过**：真实 HID 发送（`../input`）验证。主机提示终端持焦点（AX 焦点 `AXScrollBar`）按 Esc 关闭弹窗并断开连接，`lsof` 无 TCP，等待 2.5 秒无重试（`b11t-r06-host-esc-after.png`、`logs/b11t-r06-host-esc-*`）；点击窗格内遮罩（300,220）同样关闭并断开（`b11t-r06-host-mask-after2.png`；首次点击 200,250 落在左侧栏，非遮罩，未计为遮罩结论）。交互认证弹窗在未点输入框（AX 焦点 `AXScrollBar`）按 Esc 关闭并断开，无重试（`b11t-r06-auth-focus-before.png`、`logs/b11t-r06-auth-esc-*`）；点击输入框（AX 焦点 `AXTextField`、输入 `demo` 可见）后按 Esc 同样关闭并断开（`b11t-r06-auth-input-focused.png`、`logs/b11t-r06-auth-input-*`）。交互认证遮罩关闭后再次发送 Esc（重复关闭/空窗格）无重连、无报错、连接日志无新增事件（`logs/b11t-r06-auth-mask-*`、`logs/b11t-r06-emptypane-esc-*`）。正常提交 `demo` 后进入终端，输入 `echo TESTB11` 返回 `OK`（`b11t-r06-normal-submit-typed.png`）；无弹窗时终端内按 Esc 连接保持 `ESTABLISHED`，后续 `echo AFTERESC` 返回 `OK`（`b11t-r06-no-popup-esc-terminal.png`、`logs/b11t-r06-no-popup-esc-*`；截图首字母显示 `cho AFTERESC` 系终端将 ESC+e 作为转义序列消费，不记为缺陷）。
+- **R03 通过**：仅本次接受并完成认证后杀掉回环服务，出现“连接已断开/第 2/5 次尝试/立即重试/取消”重连卡片（`b11t-r03-overlay.png`）；同端口重启服务后首次重连出现主机提示，未被重连卡片遮挡，可点击“本次接受”（`b11t-r03-reconnect-host4.png`），随后交互认证弹窗同样完整可见（`b11t-r03-reconnect-auth.png`），点击遮罩取消后连接关闭且 4 秒内无重试，回到空窗格（`b11t-r03-cancel-settled.png`、`logs/b11t-r03-cancel-loop.log`）。第二轮重连再次出现未被遮挡的主机与交互认证提示（`b11t-r03c-reconnect-host.png`、`b11t-r03c-reconnect-auth.png`），输入 `demo` 提交后出现“已重连 (新会话)”提示并进入终端（`b11t-r03c-reconnected.png`、`logs/b11t-r03-success-loop.log`）。
+- **R07 通过**：中文界面广播弹窗显示“输入将发送到当前标签的全部 1 个窗格”（单窗格 `b11t-r07-zh-broadcast-1pane.png`）；2 槽位 1 会话显示 1（空槽不计，`b11t-r07-zh-broadcast-2slots-1session.png`）；2 窗格显示 2（`b11t-r07-zh-broadcast-2panes.png`）；3 槽位 2 会话显示 2（`b11t-r07-zh-broadcast-3slots-2session.png`）；补齐 3 窗格显示 3（`b11t-r07-zh-broadcast-3panes.png`）。实际发送在标签 A（2 窗格）广播 `echo BCAST_TAB_A` 后两个窗格均输出 `BCAST_TAB_A`（`b11t-r07-zh-broadcast-sent2.png`），标签 B 未出现该文本且广播 `echo ONLY_TAB_B` 后仅标签 B 输出 `ONLY_TAB_B`，切回标签 A 仍未出现 `ONLY_TAB_B`（`b11t-r07-zh-tabB-fresh.png`、`b11t-r07-zh-tabB-sent.png`、`b11t-r07-zh-tabA-after-tabB-send.png`）。英文界面 1/2/3 窗格分别显示 `... all 1/2/3 panes ...`（`b11t-r07-en-broadcast-1pane.png`、`b11t-r07-en-broadcast-2panes.png`、`b11t-r07-en-broadcast-3panes.png`），2 槽位 1 会话显示 1（`b11t-r07-en-broadcast-2slots-1pane.png`），3 槽位 2 会话显示 2（`b11t-r07-en-broadcast-3slots-2panes.png`）；英文实际发送 `echo EN_BCAST` 至 2 窗格均输出 `EN_BCAST`（`b11t-r07-en-broadcast-sent.png`）。
+- **未测/限制**：按用户指示未测 Windows，Windows 第 11 批安装版复验仍未执行；R08、D04、C03、F04、M02 暂缓未测；第 16、17 节其余未测项保持原边界。安装版 GUI 分屏预设最多 3 窗格，未能通过界面构造 6 窗格（6 窗格为自动化单测覆盖）；未测真实远端、SFTP、隧道数据流、回收站、系统剪贴板及真实凭据。
+- **清理**：已退出全部测试实例（PID 3527、9011、11425）及回环进程，`pgrep` 确认无残留；隔离测试目录、截图、日志、`known_hosts` 夹具保留；未修改产品代码、配置、依赖、版本，未提交推送。当前接续点见 18.3。

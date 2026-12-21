@@ -39,3 +39,38 @@
 | 断开通知只经 `emit_closed_once`；`session_closed` 不受 `is_closed` 抑制 | `rust/crates/core/src/session.rs` 的 `emit_closed_once`、`emit_event` |
 | 回调未注册期间数据进 `BoundedBuffer`、事件进 `pending_events`，注册后先事件后数据补投 | `rust/crates/core/src/session.rs` 的 `set_data_cb`、`set_event_cb`、`rust/crates/core/src/ringbuf.rs` |
 | 回调内不调用 `sc_*`、不阻塞；传入指针仅回调期间有效 | `rust/crates/core/include/squall_core.h` 文件头 |
+
+## 主机密钥确认与保存
+
+### 1. 适用范围
+
+直连和每一级跳板的 `host_key_prompt`。两端共用核心确认入口。
+
+### 2. 接口
+
+`Session::register_host_prompt(PendingHostKey)` 将主机、端口、有效保存路径、公钥和一次性应答通道一起登记。`Session::confirm_host_key(accept, write_known_hosts)` 返回 `Result<(), ScError>`。C ABI 和 Tauri 命令参数保持不变。
+
+### 3. 行为约定
+
+调用方只消费当前提示一次。写入使用发出提示的 `SquallHandler` 所属地址和路径。文件操作在取出提示并释放锁后执行。仅追加现有格式的条目，保留同算法密钥变更检查。
+
+### 4. 结果与错误
+
+| 条件 | 核心与界面结果 |
+| --- | --- |
+| 仅本次接受 | 应答为接受，不写文件 |
+| 接受并保存成功 | 写完完整条目后才可提示保存成功 |
+| 目录创建、打开或写入失败 | 仍应答接受，向调用方返回 `LOCAL_IO`（6002），两端提示未保存 |
+| 没有待确认提示 | 返回 `ANSWER_WITHOUT_PROMPT`，不写文件 |
+
+### 5. 典型场景
+
+首次保存陌生主机，后续连接识别相同密钥。跳板可指定自己的文件。已有冲突记录仍按原规则提示变更。
+
+### 6. 必测项
+
+`ssh::lifecycle_tests` 的两条主机保存测试核对跳板回读、目标文件未写、仅本次接受、失败码与交互认证继续。回环复验用测试路径，断开后再次确认不得报告保存成功。
+
+### 7. 易错点
+
+用最终目标配置保存跳板公钥会错记归属。应随每次提示保存对应上下文。应答通道收到接受只表明本次可继续，界面还要检查写入结果。

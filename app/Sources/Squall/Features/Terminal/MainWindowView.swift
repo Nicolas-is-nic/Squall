@@ -53,6 +53,8 @@ struct MainWindowView: View {
     @State private var pendingPaneTarget: PaneTarget?
     /// 重命名标签页弹窗（右键菜单入口）
     @State private var renameTabID: UUID?
+    /// 当前实际显示主机确认/交互认证弹窗的槽位（R03：提示期间重连卡片让位，结束后恢复）
+    @State private var promptVisibleSlots: Set<UUID> = []
     /// 克隆确认层挂起的 tab（1.3.0 条目三；多窗格标签克隆前确认）
     @State private var cloneTabID: UUID?
     @State private var renameText = ""
@@ -666,6 +668,13 @@ struct MainWindowView: View {
         }
     }
 
+    /// 重连卡片显示裁决（R03）：本槽位有实际可见的认证提示时让位；
+    /// 槽位级重连状态保留在 store.reconnectStates，提示结束后自动恢复展示。
+    static func showsReconnectOverlay(promptVisible: Bool, phase: SessionStore.ReconnectPhase?) -> Bool {
+        guard !promptVisible else { return false }
+        return phase != nil
+    }
+
     /// 分屏窗格渲染（M5a：布局树 + 焦点环）
     private func splitPane(_ item: SessionStore.TabItem) -> some View {
         SplitLayoutView(node: item.layout, paneKey: { idx in
@@ -700,9 +709,16 @@ struct MainWindowView: View {
                                     || transferHovered
                                     || pendingSplitPreset != nil
                                     || renameTabID != nil
-                                    || cloneTabID != nil,
-                                    // 侧栏占位区让出命中（1.3.1：终端 AppKit 视图会抢 SwiftUI 侧栏的点击）
-                                    trailingHitInset: quickSidebarInset
+                                    || cloneTabID != nil || cmdEditorOpen || folderEditorOpen || folderDeleting != nil,
+                                // 侧栏占位区让出命中，避免终端抢走侧栏的点击。
+                                trailingHitInset: quickSidebarInset,
+                                onPromptVisibilityChange: { visible in
+                                    if visible {
+                                        promptVisibleSlots.insert(slot.id)
+                                    } else {
+                                        promptVisibleSlots.remove(slot.id)
+                                    }
+                                }
                             )
                             .id(session.id)
                         } else {
@@ -725,8 +741,12 @@ struct MainWindowView: View {
                         }
                     }
                     // 重连覆盖层：挂在窗格容器层（键 = 槽位 id），不能放进被 .id(session.id) 重建的子树
+                    // R03：本槽位认证提示实际可见时让位（否则卡片会盖住主机确认/交互认证弹窗），
+                    // 槽位级重连状态不变，提示关闭后自动恢复展示。
                     .overlay {
-                        if let phase = store.reconnectStates[slot.id] {
+                        if let phase = store.reconnectStates[slot.id],
+                           Self.showsReconnectOverlay(promptVisible: promptVisibleSlots.contains(slot.id),
+                                                      phase: phase) {
                             ReconnectOverlay(
                                 phase: phase,
                                 onRetry: { store.retryReconnectNow(slotID: slot.id) },

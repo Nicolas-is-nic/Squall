@@ -107,6 +107,11 @@ function sftpSessionReady(tab: Tab): boolean {
     && (tab.view !== "sftp" || tab.sftpSessionId === pane.sessionId);
 }
 
+/// 隧道终态：失败/关闭都从运行表移除
+function tunnelEnded(state: string): boolean {
+  return state === "closed" || state === "failed";
+}
+
 export default function App() {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -130,6 +135,8 @@ export default function App() {
   const [tunnelConfigs, setTunnelConfigs] = useState<TunnelConfig[]>([]);
   const [tunnelRuns, setTunnelRuns] = useState<TunnelRun[]>([]);
   const startingTunnels = useRef(new Map<string, number>());
+  /// tunnel_new 返回前到达的隧道状态，按 (sessionId, tunnelId) 暂存，创建结束后清理
+  const earlyTunnelStates = useRef(new Map<string, { state: string; message: string }>());
   const [showTunnel, setShowTunnel] = useState(false);
   /// 快速命令侧栏（1.3.0：窗口级作用域，切 tab 保持，不跨启动记忆）
   const [quickSidebarOpen, setQuickSidebarOpen] = useState(false);
@@ -322,10 +329,35 @@ export default function App() {
     ));
   }, [tabs]);
 
+  function hasStartingTunnel(sessionId: number): boolean {
+    for (const owner of startingTunnels.current.values()) {
+      if (owner === sessionId) return true;
+    }
+    return false;
+  }
+
+  function clearEarlyTunnelStates(sessionId: number) {
+    const prefix = `${sessionId}:`;
+    for (const key of earlyTunnelStates.current.keys()) {
+      if (key.startsWith(prefix)) earlyTunnelStates.current.delete(key);
+    }
+  }
+
+  // 仅在本会话创建期间暂存状态，最后一项返回或会话结束时清理。
+  function rememberEarlyTunnelState(sessionId: number, tunnelId: number, state: string, message: string) {
+    if (!hasStartingTunnel(sessionId)) return;
+    const early = earlyTunnelStates.current;
+    const key = `${sessionId}:${tunnelId}`;
+    const previous = early.get(key);
+    if (previous && tunnelEnded(previous.state)) return;
+    early.set(key, { state, message });
+  }
+
   function onSessionEnd(sessionId: number) {
     for (const [configId, owner] of startingTunnels.current) {
       if (owner === sessionId) startingTunnels.current.delete(configId);
     }
+    clearEarlyTunnelStates(sessionId);
     setTunnelRuns((prev) => prev.filter((run) => run.sessionId !== sessionId));
     transfers.dropSession(sessionId);
     clearEditSession(sessionId);
@@ -398,13 +430,14 @@ export default function App() {
             );
             if (idx < 0) return prev;
             const next = [...prev];
-            if (state === "closed" || state === "failed") {
+            if (tunnelEnded(state)) {
               next.splice(idx, 1);
             } else {
               next[idx] = { ...next[idx], state, message };
             }
             return next;
           });
+          rememberEarlyTunnelState(sessionId, tunnelId, state, message);
         } else if (envelope.type === "session_closed") {
           onSessionEndRef.current(event.payload.session_id);
         }
@@ -766,14 +799,29 @@ export default function App() {
         }),
       });
       if (pending.get(config.id) !== sessionId) return;
-      setTunnelRuns((prev) => [
-        ...prev,
-        { configId: config.id, sessionId, tunnelId, state: "starting", message: "" },
-      ]);
+      const key = `${sessionId}:${tunnelId}`;
+      const early = earlyTunnelStates.current.get(key);
+      earlyTunnelStates.current.delete(key);
+      if (early?.state === "failed") showToast("err", t("tunnel.startFailed", early.message));
+      if (!early || !tunnelEnded(early.state)) {
+        setTunnelRuns((prev) => [
+          ...prev,
+          {
+            configId: config.id,
+            sessionId,
+            tunnelId,
+            state: early?.state ?? "starting",
+            message: early?.message ?? "",
+          },
+        ]);
+      }
     } catch (error) {
       if (pending.get(config.id) === sessionId) showToast("err", t("tunnel.startFailed", String(error)));
     } finally {
-      if (pending.get(config.id) === sessionId) pending.delete(config.id);
+      if (pending.get(config.id) === sessionId) {
+        pending.delete(config.id);
+        if (!hasStartingTunnel(sessionId)) clearEarlyTunnelStates(sessionId);
+      }
     }
   }
 

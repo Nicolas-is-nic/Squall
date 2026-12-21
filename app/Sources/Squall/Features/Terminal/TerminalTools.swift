@@ -205,10 +205,12 @@ struct BroadcastInputSheet: View {
 
     @State private var text = ""
 
+    var summaryText: String { L10n.t("broadcast.desc", paneCount) }
+
     var body: some View {
         SquallModal(title: L10n.t("broadcast.title"), width: 420, onDismiss: onClose) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(L10n.t("broadcast.desc", "\(paneCount)"))
+                Text(summaryText)
                     .font(.system(size: 12.5))
                     .foregroundStyle(p.fog)
                 SquallTextField(placeholder: L10n.t("broadcast.hint"), text: $text)

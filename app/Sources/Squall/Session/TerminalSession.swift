@@ -258,7 +258,9 @@ actor TerminalSession: Identifiable {
 
     /// host key 确认回流
     func confirmHostKey(accept: Bool, writeKnownHosts: Bool) throws {
-        guard let h = handle else { return }
+        guard let h = handle else {
+            throw ScErrorFfi(code: 3003, message: L10n.t("sftp.sessionUnavailable"))
+        }
         var res = sc_session_confirm_host_key(h, accept, writeKnownHosts)
         try scCheck(&res)
     }

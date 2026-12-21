@@ -119,7 +119,13 @@ impl Handler for SquallHandler {
         }
 
         let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-        if !self.session.register_host_prompt(key, tx) {
+        if !self.session.register_host_prompt(crate::session::PendingHostKey {
+            host: self.host.clone(),
+            port: self.port,
+            known_hosts_path: self.known_hosts_path.clone(),
+            key,
+            tx,
+        }) {
             return Ok(false);
         }
 
@@ -170,9 +176,7 @@ impl Session {
     /// 现改为异步：句柄先返回，回调随即注册；连接事件（opened/closed/
     /// host_key_prompt/auth_prompt）经事件流送达。
     pub fn new_ssh(cfg: &crate::session::SessionConfig, ssh_cfg: SshConfig) -> Arc<Session> {
-        let port = ssh_cfg.port.unwrap_or(22);
         let session = Session::new_shell_state(cfg.cols, cfg.rows);
-        session.set_pending_host_info(ssh_cfg.host.clone(), port, ssh_cfg.known_hosts_path.clone());
 
         let worker = Arc::clone(&session);
         let cfg = cfg.clone();
@@ -701,23 +705,23 @@ fn known_hosts_check(
 }
 
 /// 追加明文 known_hosts 条目（用户确认接受且要求写入时由 FFI 层调用）
-pub(crate) fn known_hosts_append(host: &str, port: u16, path: Option<&str>, key: &russh::keys::PublicKey) {
+pub(crate) fn known_hosts_append(
+    host: &str, port: u16, path: Option<&str>, key: &russh::keys::PublicKey,
+) -> Result<(), ScError> {
+    use std::io::Write;
     let path = known_hosts_path(host, port, path);
+    let save_error = |e| ScError::new(codes::LOCAL_IO, format!("保存主机密钥失败，本次连接已接受：{e}"));
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir).map_err(save_error)?;
     }
-    if let Ok(openssh) = key.to_openssh() {
-        let entry = format!("{host}:{port}");
-        let mut parts = openssh.split_whitespace();
-        let (Some(algo), Some(blob)) = (parts.next(), parts.next()) else {
-            return;
-        };
-        let line = format!("{entry} {algo} {blob}\n");
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = f.write_all(line.as_bytes());
-        }
-    }
+    let openssh = key.to_openssh().map_err(|_| ScError::new(codes::LOCAL_IO, "主机公钥编码失败"))?;
+    let mut parts = openssh.split_whitespace();
+    let (Some(algo), Some(blob)) = (parts.next(), parts.next()) else {
+        return Err(ScError::new(codes::LOCAL_IO, "主机公钥格式不完整"));
+    };
+    let line = format!("{host}:{port} {algo} {blob}\n");
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(save_error)?;
+    file.write_all(line.as_bytes()).map_err(save_error)
 }
 
 fn known_hosts_path(_host: &str, _port: u16, path: Option<&str>) -> PathBuf {
@@ -727,7 +731,7 @@ fn known_hosts_path(_host: &str, _port: u16, path: Option<&str>) -> PathBuf {
 }
 
 #[cfg(test)]
-mod lifecycle_tests {
+pub(crate) mod lifecycle_tests {
     use super::*;
     use russh::server::Server as _;
 
@@ -934,6 +938,65 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn 主机保存失败反馈错误且本次仍接受() {
+        let (port, server) = prompt_server(false).await;
+        let mut cfg = config(port);
+        cfg.ssh_ready_timeout = 1000;
+        let mut ssh = cfg.ssh.clone().unwrap();
+        ssh.known_hosts_path = Some(std::env::temp_dir().to_string_lossy().into_owned());
+        let session = Session::new_ssh(&cfg, ssh);
+        wait_for(&session, || has_event(&session, "host_key_prompt")).await;
+        let result = session.confirm_host_key(true, true);
+        wait_for(&session, || has_event(&session, "auth_prompt")).await;
+        session.close();
+        server.abort();
+        assert_eq!(result.unwrap_err().code, codes::LOCAL_IO);
+    }
+
+    #[tokio::test]
+    async fn 主机保存按提示所属跳板写入并在下次识别() {
+        let (port, server) = prompt_server(false).await;
+        let cfg = config(port);
+        let mut ssh = cfg.ssh.clone().unwrap();
+        let destination = ssh.known_hosts_path.clone().unwrap();
+        let hop_path = format!("{destination}-hop");
+        ssh.hops = serde_json::from_value(serde_json::json!([{
+            "host": "127.0.0.1", "port": port, "username": "test",
+            "auth": { "Password": { "password": "test" } }, "known_hosts_path": hop_path
+        }])).unwrap();
+        ssh.host = "destination.invalid".into();
+        for save in [false, true] {
+            let session = Session::new_ssh(&cfg, ssh.clone());
+            wait_for(&session, || has_event(&session, "host_key_prompt")).await;
+            session.confirm_host_key(true, save).unwrap();
+            wait_for(&session, || has_event(&session, "auth_prompt")).await;
+            session.close();
+            if !save {
+                assert!(!std::path::Path::new(&hop_path).exists());
+            }
+        }
+        let key = PrivateKey::from_openssh(TEST_KEY).unwrap().public_key().clone();
+        let kind = known_hosts_check("127.0.0.1", port, Some(&hop_path), &key);
+        let wrong_file = std::path::Path::new(&destination).exists();
+        for path in [&hop_path, &destination] {
+            if std::path::Path::new(path).exists() { std::fs::remove_file(path).unwrap(); }
+        }
+        server.abort();
+        assert_eq!(kind, "same");
+        assert!(!wrong_file);
+    }
+
+    pub(crate) fn test_host_prompt(tx: tokio::sync::oneshot::Sender<bool>) -> crate::session::PendingHostKey {
+        crate::session::PendingHostKey {
+            host: "127.0.0.1".into(),
+            port: 1,
+            known_hosts_path: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+            key: PrivateKey::from_openssh(TEST_KEY).unwrap().public_key().clone(),
+            tx,
+        }
+    }
+
+    #[tokio::test]
     async fn 独立主机校验处理器关闭后不能晚登记等待() {
         let session = Session::new_shell_state(80, 24);
         let key = PrivateKey::from_openssh(TEST_KEY).unwrap().public_key().clone();
@@ -943,7 +1006,7 @@ mod lifecycle_tests {
         };
         session.close();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        assert!(!session.register_host_prompt(key.clone(), tx));
+        assert!(!session.register_host_prompt(test_host_prompt(tx)));
         assert!(rx.await.is_err());
         let key = russh::keys::PublicKeyOrCertificate::PublicKey { key, hash_alg: None };
         let accepted = tokio::time::timeout(Duration::from_millis(100), handler.check_server_key(&key)).await.unwrap().unwrap();
@@ -988,7 +1051,7 @@ mod lifecycle_tests {
             session.close();
             assert!(!session.ssh_ready());
             let pending = session.pending_confirm().unwrap();
-            assert!(pending.host_key_tx.lock().unwrap().is_none());
+            assert!(pending.host_key.lock().unwrap().is_none());
             assert!(pending.answer_tx.lock().unwrap().is_none());
             wait_for(&session, || Arc::strong_count(&session) == 1).await;
         }

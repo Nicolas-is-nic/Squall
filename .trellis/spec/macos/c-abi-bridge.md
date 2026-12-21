@@ -32,6 +32,10 @@
 
 `TerminalTabView.promptDismissal` 按提示编号一次性消费关闭操作。主机拒绝、遮罩和 Esc 通过 `SessionStore.disconnectPane` 终止本次会话并清除重试。只清界面会让 Rust 继续等待，等待答复不消耗网络超时。交互问题为零时 `answer([])` 是正常提交。正常提交应先捕获本轮回答，旧关闭回调不可断开下一轮。`SessionLifecycleTests` 核对两类提示、零问题、重复和迟到关闭，`ssh.rs` 的回环测试检查等待解除和重建连接。
 
+重连卡片按槽位保留状态。`TerminalTabView` 上报主机或认证提示可见性，`MainWindowView` 只在该槽位没有提示时显示重连卡片。终端持焦时本地 `keyDown` 监听核对窗口、当前标签、聚焦槽位及会话、提示编号和上层浮层。切换目标或视图消失时撤销监听。复验须覆盖输入框聚焦前后、切换标签和提示消失后的普通 Esc。
+
+`ModalButtonRow` 必须同时提供 `confirmTitle` 和 `onConfirm` 才显示保存按钮。`TerminalSession.confirmHostKey` 成功返回后才提示已保存，详见 [核心确认约定](../core/ffi-and-session.md#主机密钥确认与保存)。
+
 ## 断线处理
 
 断线不调 `close()`：收到 `session_closed` 时由 `deliver` 主动结束各旁路事件流，让消费者退出并清理队列。规则见 AGENTS.md 契约 19，代码在 `app/Sources/Squall/Session/TerminalSession.swift` 的 `deliver`。

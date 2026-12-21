@@ -80,16 +80,18 @@ fn default_keepalive_max() -> u32 {
     3
 }
 
-/// 交互挂起句柄：host key 确认与键盘交互答案的 Swift 回填通道
-pub(crate) struct PendingConfirm {
-    pub host_key_tx: Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
-    pub answer_tx: Mutex<Option<tokio::sync::oneshot::Sender<Vec<String>>>>,
-    /// 服务端公钥快照（确认接受且要求写入 known_hosts 时使用）
-    pub server_key: Mutex<Option<russh::keys::PublicKey>>,
-    /// known_hosts 追加所需的主机信息
+/// 一次主机确认只使用发出提示的那一跳的地址、公钥和保存路径。
+pub(crate) struct PendingHostKey {
     pub host: String,
     pub port: u16,
     pub known_hosts_path: Option<String>,
+    pub key: russh::keys::PublicKey,
+    pub tx: tokio::sync::oneshot::Sender<bool>,
+}
+
+pub(crate) struct PendingConfirm {
+    pub host_key: Mutex<Option<PendingHostKey>>,
+    pub answer_tx: Mutex<Option<tokio::sync::oneshot::Sender<Vec<String>>>>,
 }
 
 /// 会话内部共享状态
@@ -175,12 +177,8 @@ impl Session {
                 buffer: BoundedBuffer::new(BoundedBuffer::DEFAULT_CAP),
                 overflowed: false,
                 pending_confirm: Some(Arc::new(PendingConfirm {
-                    host_key_tx: Mutex::new(None),
+                    host_key: Mutex::new(None),
                     answer_tx: Mutex::new(None),
-                    server_key: Mutex::new(None),
-                    host: String::new(),
-                    port: 22,
-                    known_hosts_path: None,
                 })),
             }),
             writer: Mutex::new(None),
@@ -583,16 +581,11 @@ impl Session {
         self.state.lock().unwrap().pending_events.clone()
     }
     /// 提示登记与取消共用状态锁，russh 独立处理器晚到时也不会留下等待者。
-    pub(crate) fn register_host_prompt(
-        &self,
-        key: russh::keys::PublicKey,
-        tx: tokio::sync::oneshot::Sender<bool>,
-    ) -> bool {
+    pub(crate) fn register_host_prompt(&self, prompt: PendingHostKey) -> bool {
         let st = self.state.lock().unwrap();
         if self.is_closed() { return false; }
         let Some(pending) = st.pending_confirm.as_ref() else { return false; };
-        *pending.server_key.lock().unwrap() = Some(key);
-        *pending.host_key_tx.lock().unwrap() = Some(tx);
+        *pending.host_key.lock().unwrap() = Some(prompt);
         self.prompting.send_replace(true);
         true
     }
@@ -612,9 +605,8 @@ impl Session {
     fn cancel_prompts(&self) {
         let st = self.state.lock().unwrap();
         if let Some(pending) = st.pending_confirm.as_ref() {
-            pending.host_key_tx.lock().unwrap().take();
+            pending.host_key.lock().unwrap().take();
             pending.answer_tx.lock().unwrap().take();
-            pending.server_key.lock().unwrap().take();
         }
         self.prompting.send_replace(false);
     }
@@ -628,26 +620,17 @@ impl Session {
         let pending = self.pending_confirm().ok_or_else(|| {
             ScError::new(codes::ANSWER_WITHOUT_PROMPT, "会话无交互上下文")
         })?;
-        let tx = pending.host_key_tx.lock().unwrap().take();
-        let Some(tx) = tx else {
-            return Err(ScError::new(
-                codes::ANSWER_WITHOUT_PROMPT,
-                "当前无待确认的 host key",
-            ));
+        let prompt = pending.host_key.lock().unwrap().take().ok_or_else(|| {
+            ScError::new(codes::ANSWER_WITHOUT_PROMPT, "当前无待确认的主机密钥")
+        })?;
+        let saved = if accept && write_known_hosts {
+            crate::ssh::known_hosts_append(&prompt.host, prompt.port, prompt.known_hosts_path.as_deref(), &prompt.key)
+        } else {
+            Ok(())
         };
-        if accept
-            && write_known_hosts
-            && let Some(key) = pending.server_key.lock().unwrap().clone()
-        {
-            crate::ssh::known_hosts_append(
-                &pending.host,
-                pending.port,
-                pending.known_hosts_path.as_deref(),
-                &key,
-            );
-        }
-        let _ = tx.send(accept);
-        Ok(())
+        // 保存失败仍按用户选择接受本次连接，写入结果单独反馈给界面。
+        let _ = prompt.tx.send(accept);
+        saved
     }
 
     /// 键盘交互（2FA）应答回流（C ABI 与 Windows host 共用）。
@@ -673,16 +656,6 @@ impl Session {
             Some(st) if st.cancel(task_id) => Ok(()),
             Some(_) => Err(ScError::new(codes::SFTP_CANCELLED, "任务不存在或已结束")),
             None => Err(ScError::new(codes::SFTP_NO_SESSION, "会话未初始化 SFTP")),
-        }
-    }
-
-    /// 填充交互挂起句柄的主机信息（new_ssh 早期调用；经状态锁保证唯一引用可变）
-    pub(crate) fn set_pending_host_info(&self, host: String, port: u16, path: Option<String>) {
-        let mut st = self.state.lock().unwrap();
-        if let Some(pc) = st.pending_confirm.as_mut().and_then(Arc::get_mut) {
-            pc.host = host;
-            pc.port = port;
-            pc.known_hosts_path = path;
         }
     }
 
@@ -943,9 +916,8 @@ mod lifecycle_tests {
         let session = Session::new_shell_state(80, 24);
         let (auth_tx, auth_rx) = tokio::sync::oneshot::channel();
         assert!(session.register_auth_prompt(auth_tx));
-        // 主机提示通过同一状态锁登记；无需实际密钥即可核对关闭发送端。
         let (host_tx, host_rx) = tokio::sync::oneshot::channel();
-        *session.pending_confirm().unwrap().host_key_tx.lock().unwrap() = Some(host_tx);
+        assert!(session.register_host_prompt(crate::ssh::lifecycle_tests::test_host_prompt(host_tx)));
         session.close();
         assert!(auth_rx.await.is_err());
         assert!(host_rx.await.is_err());

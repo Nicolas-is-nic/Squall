@@ -31,6 +31,8 @@ struct TerminalTabView: View {
     var floatingLayerActive = false
     /// 右侧命中排除宽（快速命令侧栏占位，1.3.1）：侧栏开时传其宽度，终端让出该区域命中
     var trailingHitInset: CGFloat = 0
+    /// 主机确认/交互认证弹窗实际可见性变化（宿主据此在提示期间让重连卡片让位，R03）
+    var onPromptVisibilityChange: ((Bool) -> Void)? = nil
 
     @State private var terminalReference = TerminalViewReference()
     @State private var showSearch = false
@@ -42,12 +44,26 @@ struct TerminalTabView: View {
     @State private var contextMenu: ContextMenuState?
     /// Esc 本地监听句柄（右键菜单期间生效；SwiftTerm 的 keyDown 不可跨模块覆写）
     @State private var escMonitor: Any?
+    /// 模态提示的 Esc 本地监听句柄（仅本槽位当前可见且有提示时安装，R06）
+    @State private var promptEscMonitor: Any?
     /// 保活探针报告「无应答」：链路可能已断但 TCP 还没报错（Wi-Fi 掉线典型表现）
     @State private var unstable = false
     /// 该窗格是否处于重连状态（覆盖层在窗格容器层渲染，这里只用于让出命中）
     private var reconnectOverlayActive: Bool {
         guard let slotID else { return false }
         return store?.reconnectStates[slotID] != nil
+    }
+    /// 主机确认/交互认证弹窗是否实际可见
+    private var promptVisible: Bool {
+        hostKeyPrompt != nil || authPrompt != nil
+    }
+    /// 模态 Esc 监听键：本槽位是当前标签的聚焦终端窗格且存在提示时非 nil。
+    /// 切换标签/窗格、SFTP 页、窗口级浮层、提示出现或消失都会改变该值，驱动监听安装与清理。
+    private var escPromptKey: String? {
+        guard isInputTarget, !floatingLayerActive, contextMenu == nil else { return nil }
+        if let authPrompt { return "auth:\(authPrompt.id.uuidString)" }
+        if let hostKeyPrompt { return "host:\(hostKeyPrompt.id.uuidString)" }
+        return nil
     }
 
     struct ContextMenuState {
@@ -160,11 +176,20 @@ struct TerminalTabView: View {
                 return nil
             }
         }
+        // 提示可见性上报（R03）：仅实际可见时为 true，提示关闭/视图消失时复位
+        .onChange(of: promptVisible) { visible in
+            onPromptVisibilityChange?(visible)
+        }
+        .onChange(of: escPromptKey) { _ in
+            refreshPromptEscMonitor()
+        }
         .onDisappear {
             if let monitor = escMonitor {
                 NSEvent.removeMonitor(monitor)
                 escMonitor = nil
             }
+            removePromptEscMonitor()
+            onPromptVisibilityChange?(false)
         }
 
         // MARK: host key 确认模态（5.10）
@@ -193,12 +218,17 @@ struct TerminalTabView: View {
                                 hostKeyPrompt = nil
                                 Task { try? await session.confirmHostKey(accept: true, writeKnownHosts: false) }
                             },
+                            confirmTitle: L10n.t("ssh.hostkey.acceptSave"),
                             onConfirm: {
                                 guard hostKeyPrompt?.id == prompt.id else { return }
                                 hostKeyPrompt = nil
                                 Task {
-                                    try? await session.confirmHostKey(accept: true, writeKnownHosts: true)
-                                    ToastManager.shared.show(.success, L10n.t("toast.knownHostsSaved"))
+                                    do {
+                                        try await session.confirmHostKey(accept: true, writeKnownHosts: true)
+                                        ToastManager.shared.show(.success, L10n.t("toast.knownHostsSaved"))
+                                    } catch {
+                                        ToastManager.shared.show(.error, L10n.t("toast.knownHostsSaveFailed"))
+                                    }
                                 }
                             }
                         )
@@ -250,6 +280,78 @@ struct TerminalTabView: View {
             guard current.wrappedValue?.id == prompt.id else { return }
             current.wrappedValue = nil
             disconnect()
+        }
+    }
+
+    // MARK: Esc 关闭模态提示（R06：参考右键菜单本地监听，限当前标签的聚焦窗格）
+
+    /// 模态提示类型；同一窗格同时存在时交互认证弹窗在主机确认之上。
+    enum PromptKind: Equatable {
+        case hostKey
+        case auth
+    }
+
+    /// Esc 消费裁决：仅有效窗口、当前标签、聚焦窗格、终端页且无更高层浮层时，
+    /// 返回应先关闭的最上层提示；否则返回 nil，让 Esc 照常送到终端。
+    static func promptEscTarget(windowIsKey: Bool,
+                                isCurrentTab: Bool,
+                                isFocusedPane: Bool,
+                                showsSftp: Bool,
+                                higherLayerActive: Bool,
+                                hasHostKeyPrompt: Bool,
+                                hasAuthPrompt: Bool) -> PromptKind? {
+        guard windowIsKey, isCurrentTab, isFocusedPane, !showsSftp, !higherLayerActive else { return nil }
+        if hasAuthPrompt { return .auth }
+        if hasHostKeyPrompt { return .hostKey }
+        return nil
+    }
+
+    /// 事件时刻的实时裁决：提示可能已被按钮或另一条路径关闭，且须核对事件确属本窗格窗口。
+    private func activePromptEscTarget(for eventWindow: NSWindow?) -> PromptKind? {
+        guard let hostWindow = findTerminalView()?.window, eventWindow === hostWindow,
+              let store, let slotID,
+              let item = store.tabItems.first(where: { $0.panes.contains { $0.id == slotID } }),
+              item.panes.indices.contains(item.focusedPane) else { return nil }
+        let focusedPane = item.panes[item.focusedPane]
+        return Self.promptEscTarget(windowIsKey: hostWindow.isKeyWindow,
+                                    isCurrentTab: item.id == store.selectedTabID,
+                                    isFocusedPane: focusedPane.id == slotID && focusedPane.session?.id == session.id,
+                                    showsSftp: item.showsSftp,
+                                    higherLayerActive: floatingLayerActive || contextMenu != nil,
+                                    hasHostKeyPrompt: hostKeyPrompt != nil,
+                                    hasAuthPrompt: authPrompt != nil)
+    }
+
+    private func refreshPromptEscMonitor() {
+        removePromptEscMonitor()
+        guard let key = escPromptKey else { return }
+        promptEscMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53, !event.isARepeat, key == escPromptKey,
+                  let target = activePromptEscTarget(for: event.window) else { return event }
+            switch target {
+            case .auth:
+                if let prompt = self.authPrompt {
+                    let cancel = Self.promptDismissal(prompt, current: self.$authPrompt) {
+                        self.answers = []
+                        self.disconnect()
+                    }
+                    cancel()
+                }
+            case .hostKey:
+                if let prompt = self.hostKeyPrompt {
+                    let reject = Self.promptDismissal(prompt, current: self.$hostKeyPrompt,
+                                                      disconnect: self.disconnect)
+                    reject()
+                }
+            }
+            return nil
+        }
+    }
+
+    private func removePromptEscMonitor() {
+        if let monitor = promptEscMonitor {
+            NSEvent.removeMonitor(monitor)
+            promptEscMonitor = nil
         }
     }
 

@@ -196,6 +196,7 @@ export default function TerminalPane({
   const disposedRef = useRef(false);
   const retryNowRef = useRef<() => void>(() => {});
   const cancelRef = useRef<() => void>(() => {});
+  // 拒绝主机密钥与取消交互认证都终止本次会话并清除重试。
   const cancelAuthRef = useRef<(id: number) => void>(() => {});
 
   /// 当前连接相位镜像：瞬态失败（写入失败/应答失败）只换 detail、相位不回退
@@ -208,6 +209,20 @@ export default function TerminalPane({
 
   function reportDetail(detail: string) {
     onPhaseRef.current(tabId, phaseRef.current, detail);
+  }
+
+  /// 仅在宿主已有非零布局时适配：隐藏标签/分屏尚未测量时容器为 0×0，
+  /// FitAddon 会按最小值 2×1 重排终端，破坏缓冲区历史并把光标压到左上角
+  function fitIfMeasured() {
+    const host = hostRef.current;
+    const fit = fitRef.current;
+    if (!host || !fit) return;
+    if (host.clientWidth === 0 || host.clientHeight === 0) return;
+    try {
+      fit.fit();
+    } catch {
+      // 容器尚未布局时忽略。
+    }
   }
 
   useEffect(() => {
@@ -237,7 +252,8 @@ export default function TerminalPane({
     } catch {
       // WebGL 不可用时退回 xterm 默认渲染。
     }
-    fit.fit();
+    fitRef.current = fit;
+    fitIfMeasured();
     // Windows 惯例快捷键：Ctrl+Shift+C 复制（有选区时）、Ctrl+Shift+V 粘贴、Ctrl+Shift+K 清屏
     // 返回 false 只跳过 xterm 的按键处理，不阻止浏览器默认动作
     term.attachCustomKeyEventHandler((event) => {
@@ -265,7 +281,6 @@ export default function TerminalPane({
       return true;
     });
     termRef.current = term;
-    fitRef.current = fit;
 
     const connection = connectionRef.current;
     const label =
@@ -294,11 +309,7 @@ export default function TerminalPane({
 
     const observer = new ResizeObserver(() => {
       if (!visibleRef.current) return;
-      try {
-        fit.fit();
-      } catch {
-        // 容器尚未布局时忽略。
-      }
+      fitIfMeasured();
     });
     observer.observe(host);
 
@@ -471,8 +482,12 @@ export default function TerminalPane({
     cancelAuthRef.current = (id) => {
       if (disposed || id <= endedThrough || (sessionRef.current !== null && sessionRef.current !== id)) return;
       endedThrough = id;
+      // 已登记会话由这里清理，避免卸载时重复关闭。尚未登记的仍由创建返回路径兜底。
+      sessionRef.current = null;
+      lastSessionRef.current = null;
       setAuthPrompt(null);
       setAuthAnswers([]);
+      setHostKeyPrompt(null);
       onSessionEndRef.current(id);
       void invoke("close_session", { sessionId: id }).catch(() => {});
       abandon();
@@ -661,11 +676,7 @@ export default function TerminalPane({
     const term = termRef.current;
     if (!term) return;
     term.options.fontSize = fontSize;
-    try {
-      fitRef.current?.fit();
-    } catch {
-      // 忽略未布局
-    }
+    fitIfMeasured();
   }, [fontSize]);
   // 回滚行数热应用
   useEffect(() => {
@@ -686,13 +697,7 @@ export default function TerminalPane({
   }, [theme]);
   useEffect(() => {
     if (!visible) return;
-    const frame = requestAnimationFrame(() => {
-      try {
-        fitRef.current?.fit();
-      } catch {
-        // 忽略未布局。
-      }
-    });
+    const frame = requestAnimationFrame(() => fitIfMeasured());
     return () => cancelAnimationFrame(frame);
   }, [visible]);
   useEffect(() => {
@@ -704,12 +709,23 @@ export default function TerminalPane({
   function respondHostKey(accept: boolean, writeKnownHosts: boolean) {
     const prompt = hostKeyPrompt;
     if (!prompt) return;
+    if (!accept) {
+      cancelAuthRef.current(prompt.session_id);
+      return;
+    }
     setHostKeyPrompt(null);
     void invoke("confirm_host_key", {
       sessionId: prompt.session_id,
       accept,
       writeKnownHosts,
-    }).catch((error) => reportDetail(tRef.current("pane.hostKeyFailed", String(error))));
+    }).catch((error) => {
+      if (disposedRef.current) return;
+      if (writeKnownHosts && String(error).startsWith("6002:")) {
+        onToastRef.current("err", tRef.current("pane.hostKeySaveFailed"));
+      } else {
+        reportDetail(tRef.current("pane.hostKeyFailed", String(error)));
+      }
+    });
   }
 
   function respondAuth() {

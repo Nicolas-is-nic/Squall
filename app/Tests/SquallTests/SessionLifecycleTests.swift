@@ -272,4 +272,108 @@ final class SessionLifecycleTests: XCTestCase {
         for observer in observers { observer.cancel() }
         dataObserver.cancel()
     }
+
+    // MARK: - 第 11 批 R03 / R06
+
+    @MainActor func test重连提示可见时重连卡片让位且结束后恢复显示() async throws {
+        let store = SessionStore()
+        store.newSession(SessionConfigSwift(kind: "local", command: "/bin/cat", ssh: nil))
+        for _ in 0..<200 {
+            if store.tabItems.first?.panes.first?.session != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let slot = try XCTUnwrap(store.tabItems.first?.panes.first)
+        let session = try XCTUnwrap(slot.session)
+        defer { Task { await session.close() } }
+        store.retryReconnectNow(slotID: slot.id)
+        store.markReconnectingAuth(session)
+        let phase = try XCTUnwrap(store.reconnectStates[slot.id])
+        XCTAssertEqual(phase, .authenticating(attempt: 1))
+
+        // 提示实际可见：重连卡片不展示，但槽位级重连状态原样保留。
+        XCTAssertFalse(MainWindowView.showsReconnectOverlay(promptVisible: true, phase: phase))
+        XCTAssertEqual(store.reconnectStates[slot.id], .authenticating(attempt: 1),
+                       "卡片让位不得改动槽位重连状态")
+        XCTAssertEqual(store.tabItems.first?.panes.first?.id, slot.id, "槽位层级保留")
+        XCTAssertNotNil(store.tabItems.first?.panes.first?.session, "提示期间不得断开连接")
+
+        // 提示结束：重连状态展示恢复；取消重连后不再显示。
+        XCTAssertTrue(MainWindowView.showsReconnectOverlay(promptVisible: false, phase: phase))
+        store.cancelReconnect(slotID: slot.id)
+        XCTAssertNil(store.reconnectStates[slot.id])
+        XCTAssertFalse(MainWindowView.showsReconnectOverlay(promptVisible: false,
+                                                            phase: store.reconnectStates[slot.id]))
+        for _ in 0..<200 {
+            if await session.closed { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let didClose = await session.closed
+        XCTAssertTrue(didClose)
+    }
+
+    @MainActor func test提示Esc仅消费当前标签聚焦窗格的最上层提示() {
+        typealias Target = TerminalTabView.PromptKind
+        // 正常目标：两提示共存时交互认证在上，先消费它。
+        XCTAssertEqual(TerminalTabView.promptEscTarget(windowIsKey: true, isCurrentTab: true,
+                                                       isFocusedPane: true, showsSftp: false,
+                                                       higherLayerActive: false,
+                                                       hasHostKeyPrompt: true, hasAuthPrompt: true), .auth)
+        XCTAssertEqual(TerminalTabView.promptEscTarget(windowIsKey: true, isCurrentTab: true,
+                                                       isFocusedPane: true, showsSftp: false,
+                                                       higherLayerActive: false,
+                                                       hasHostKeyPrompt: true, hasAuthPrompt: false), .hostKey)
+        // 无提示、非有效窗口、隐藏标签/后台窗格、SFTP 页或更高层浮层：不消费，Esc 照常送到终端。
+        let rejected: [(String, Bool, Bool, Bool, Bool, Bool, Bool, Bool)] = [
+            ("无提示", true, true, true, false, false, false, false),
+            ("非有效窗口", false, true, true, false, false, true, true),
+            ("非当前标签", true, false, true, false, false, true, true),
+            ("非聚焦窗格", true, true, false, false, false, true, true),
+            ("SFTP 页", true, true, true, true, false, true, true),
+            ("更高层浮层", true, true, true, false, true, true, true),
+        ]
+        for (name, windowIsKey, isCurrentTab, isFocusedPane, showsSftp, higher, host, auth) in rejected {
+            let got: Target? = TerminalTabView.promptEscTarget(
+                windowIsKey: windowIsKey, isCurrentTab: isCurrentTab, isFocusedPane: isFocusedPane,
+                showsSftp: showsSftp, higherLayerActive: higher,
+                hasHostKeyPrompt: host, hasAuthPrompt: auth)
+            XCTAssertNil(got, name)
+        }
+    }
+
+    @MainActor func test提示Esc消费后只走一次关闭路径且不误清其他提示() {
+        let host = TerminalTabView.HostKeyPrompt(fingerprint: "", keyType: "", host: "", knownKind: "unknown")
+        let auth = TerminalTabView.AuthPromptData(name: "", instruction: "", prompts: [], prefillPassword: false)
+        var currentHost: TerminalTabView.HostKeyPrompt? = host
+        var currentAuth: TerminalTabView.AuthPromptData? = auth
+        var disconnects = 0
+        let hostBinding = Binding(get: { currentHost }, set: { currentHost = $0 })
+        let authBinding = Binding(get: { currentAuth }, set: { currentAuth = $0 })
+        let cancelAuth = TerminalTabView.promptDismissal(auth, current: authBinding) { disconnects += 1 }
+
+        XCTAssertEqual(TerminalTabView.promptEscTarget(windowIsKey: true, isCurrentTab: true,
+                                                       isFocusedPane: true, showsSftp: false,
+                                                       higherLayerActive: false, hasHostKeyPrompt: true,
+                                                       hasAuthPrompt: currentAuth != nil), .auth)
+        cancelAuth()
+        XCTAssertNil(currentAuth, "提示状态切换后应清理当前提示")
+        XCTAssertNotNil(currentHost, "关闭最上层提示不得误清主机确认")
+        XCTAssertEqual(disconnects, 1)
+        // 监听尚未拆除前迟到的第二次 Esc（或重复调用）不得再次断开。
+        cancelAuth()
+        XCTAssertEqual(disconnects, 1, "提示只允许消费一次")
+        XCTAssertEqual(TerminalTabView.promptEscTarget(windowIsKey: true, isCurrentTab: true,
+                                                       isFocusedPane: true, showsSftp: false,
+                                                       higherLayerActive: false,
+                                                       hasHostKeyPrompt: currentHost != nil,
+                                                       hasAuthPrompt: currentAuth != nil), .hostKey)
+        let rejectHost = TerminalTabView.promptDismissal(host, current: hostBinding) { disconnects += 1 }
+        rejectHost()
+        XCTAssertNil(currentHost)
+        XCTAssertEqual(disconnects, 2)
+        XCTAssertEqual(TerminalTabView.promptEscTarget(windowIsKey: true, isCurrentTab: true,
+                                                       isFocusedPane: true, showsSftp: false,
+                                                       higherLayerActive: false,
+                                                       hasHostKeyPrompt: currentHost != nil,
+                                                       hasAuthPrompt: currentAuth != nil), nil)
+    }
 }
