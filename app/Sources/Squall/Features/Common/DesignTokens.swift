@@ -47,6 +47,7 @@ extension ThemePalette {
     var toastErrorBorder: Color { Color(hex: 0xf2555a, alpha: 0x8c / 255.0) }
     /// 下拉选项选中底：暗 #2a2216 / 亮 #f7ecd9
     var dropdownSelectedBg: Color { isDark ? Color(hex: 0x2a2216) : Color(hex: 0xf7ecd9) }
+    var quickCommandActiveBg: Color { isDark ? Color(hex: 0x382d21) : dropdownSelectedBg }
     /// 下拉选中文字：暗 amber / 亮 #b26a00
     var dropdownSelectedText: Color { isDark ? amber : Color(hex: 0xb26a00) }
     /// 下拉选项 hover 底：暗 #1c2534 / 亮 #f0f3f7
@@ -121,7 +122,7 @@ enum LayoutMetrics {
     static let terminalPadding: CGFloat = 10          // 终端四边内边距
     static let windowMinWidth: CGFloat = 900
     static let windowMinHeight: CGFloat = 600
-    static let windowDefaultWidth: CGFloat = 1280   // 首启默认尺寸（连接管理器 860 宽可完整展示）
+    static let windowDefaultWidth: CGFloat = 1280   // 首启默认尺寸（连接管理器随窗口自适应宽度）
     static let windowDefaultHeight: CGFloat = 800
 }
 

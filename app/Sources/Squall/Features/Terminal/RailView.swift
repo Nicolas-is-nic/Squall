@@ -190,12 +190,14 @@ struct RailTrendBlock: View {
             .padding(.bottom, 4)
         case .unavailable(let reason):
             Text(L10n.t(reason == "unsupported" ? "rail.telemetry.unsupported" : "rail.telemetry.unavailable"))
-                .font(.system(size: 10))
-                .foregroundStyle(palette.fog.opacity(0.7))
+                .font(.system(size: 12))
+                .foregroundStyle(palette.fog)
+                .fixedSize(horizontal: false, vertical: true)
         case .idle:
             Text(L10n.t("rail.telemetry.waiting"))
-                .font(.system(size: 10))
-                .foregroundStyle(palette.fog.opacity(0.7))
+                .font(.system(size: 12))
+                .foregroundStyle(palette.fog)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

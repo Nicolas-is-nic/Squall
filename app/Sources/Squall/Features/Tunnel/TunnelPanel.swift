@@ -161,6 +161,8 @@ struct TunnelPanelView: View {
     @Environment(\.palette) private var p
     @ObservedObject var store: TunnelStore
     let session: TerminalSession
+    /// 运行实例归属会话展示文案（按 run.session 查询，不依赖当前面板会话）
+    var sessionLabel: (TerminalSession) -> String = { _ in "" }
     let onClose: () -> Void
 
     @State private var editing: TunnelConfig?
@@ -209,7 +211,8 @@ struct TunnelPanelView: View {
             .frame(width: 480, height: 380)
             .background(RoundedRectangle(cornerRadius: Radii.panel).fill(p.ink2))
             .overlay(RoundedRectangle(cornerRadius: Radii.panel).stroke(p.line, lineWidth: 1))
-            .shadow(color: Color.black.opacity(0.45), radius: 16, y: 8)
+            .shadow(color: Color.black.opacity(p.modalShadow.opacity),
+                    radius: p.modalShadow.radius, y: p.modalShadow.y)
         }
         .background {
             Button("") { onClose() }
@@ -233,56 +236,100 @@ struct TunnelPanelView: View {
     private func tunnelRow(_ config: TunnelConfig) -> some View {
         let run = store.runs.first { $0.configId == config.id }
         let creating = store.startingSessions[config.id] != nil
-        HStack(spacing: 10) {
-            Text(config.kind)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(p.amber)
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 6) {
+            // 首行：类型 + 名称 + 启停（停止只作用于该配置对应的运行实例）
+            HStack(spacing: 8) {
+                Text(config.kind)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(p.amber)
+                    .frame(width: 20)
                 Text(config.name.isEmpty ? defaultName(config) : config.name)
                     .font(.system(size: 12.5))
                     .foregroundStyle(p.snow)
-                Text(summary(config))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(run?.state == "active" ? p.signal : p.fog)
-            }
-            Spacer()
-            if let run {
-                Text(run.state == "active" ? (run.message.isEmpty ? "active" : run.message)
-                     : L10n.t("tunnel.state." + run.state))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(run.state == "active" ? p.signal : (run.state == "failed" ? p.alert : p.fog))
-            }
-            PaneIconButton(title: run == nil ? L10n.t("tunnel.start") : L10n.t("tunnel.stop"),
-                           disabled: creating) {
-                Task {
-                    if let run {
-                        await store.stop(run)
-                    } else {
-                        await store.start(config, session: session)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                PaneIconButton(title: run == nil ? L10n.t("tunnel.start") : L10n.t("tunnel.stop"),
+                               disabled: creating) {
+                    Task {
+                        if let run {
+                            await store.stop(run)
+                        } else {
+                            await store.start(config, session: session)
+                        }
                     }
                 }
             }
-            PaneIconButton(title: L10n.t("common.edit"), disabled: creating) {
-                editing = config
+            // 下方分列：保存的配置路径 / 运行实例归属会话 / 实际监听地址
+            VStack(alignment: .leading, spacing: 4) {
+                tunnelInfoRow(label: L10n.t("tunnel.configPath"),
+                              value: configuredPath(config),
+                              color: p.fog,
+                              mono: true)
+                tunnelInfoRow(label: L10n.t("tunnel.runningSession"),
+                              value: run.map { sessionLabel($0.session) } ?? L10n.t("tunnel.notRunning"),
+                              color: run != nil ? p.snow : p.fog,
+                              mono: false)
+                tunnelInfoRow(label: L10n.t("tunnel.listenAddress"),
+                              value: listenText(run),
+                              color: listenColor(run),
+                              mono: true)
             }
-            PaneIconButton(title: L10n.t("sftp.delete"), disabled: creating) {
-                store.remove(config)
+            HStack(spacing: 4) {
+                Spacer(minLength: 0)
+                PaneIconButton(title: L10n.t("common.edit"), disabled: creating) {
+                    editing = config
+                }
+                PaneIconButton(title: L10n.t("sftp.delete"), disabled: creating) {
+                    store.remove(config)
+                }
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: Radii.small).fill(p.ink1))
+    }
+
+    /// 配置路径：保存的配置值（端口 0 仅表示自动，不当作实际监听端口）
+    private func configuredPath(_ c: TunnelConfig) -> String {
+        let bind = c.bindPort == 0 ? L10n.t("tunnel.autoPort") : String(c.bindPort)
+        return "\(c.kind) \(c.bindHost):\(bind) → \(c.destHost):\(c.destPort)"
+    }
+
+    /// 实际监听：取活动实例的 run.message；无运行实例或未就绪时不推断地址
+    private func listenText(_ run: TunnelRun?) -> String {
+        guard let run else { return L10n.t("tunnel.notRunning") }
+        if run.state == "active" {
+            return run.message.isEmpty ? L10n.t("tunnel.state.active") : run.message
+        }
+        return L10n.t("tunnel.state." + run.state)
+    }
+
+    private func listenColor(_ run: TunnelRun?) -> Color {
+        guard let run else { return p.fog }
+        if run.state == "active" { return p.signal }
+        if run.state == "failed" { return p.alert }
+        return p.fog
+    }
+
+    private func tunnelInfoRow(label: String, value: String, color: Color, mono: Bool) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(p.fog)
+                .frame(width: 64, alignment: .leading)
+            Text(value.isEmpty ? "-" : value)
+                .font(mono ? FontAssets.plexMono(11) : .system(size: 11.5))
+                .foregroundStyle(color)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
     }
 
     private func defaultName(_ c: TunnelConfig) -> String {
         "\(c.kind) \(c.destHost):\(c.destPort)"
     }
 
-    private func summary(_ c: TunnelConfig) -> String {
-        let bind = c.bindPort == 0 ? "auto" : String(c.bindPort)
-        return "\(c.kind) \(c.bindHost):\(bind) → \(c.destHost):\(c.destPort)"
-    }
 }
 
 /// 隧道编辑表单
@@ -300,7 +347,8 @@ struct TunnelEditSheet: View {
     @State private var destPort = "22"
 
     var body: some View {
-        SquallModal(title: L10n.t("tunnel.edit"), width: 420, onDismiss: onCancel) {
+        SquallModal(title: L10n.t("tunnel.edit"), width: 420,
+                    adaptsToAvailable: false, onDismiss: onCancel) {
             VStack(spacing: 10) {
                 FormFieldRow(label: L10n.t("tunnel.kind")) {
                     SquallDropdown(

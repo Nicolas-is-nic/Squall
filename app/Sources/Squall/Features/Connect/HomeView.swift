@@ -41,6 +41,13 @@ struct HomeView: View {
             }
         }
         .background(p.ink0)
+        // 书签总数变为零：清除首页搜索条件并恢复全部模式（重新有数据时按原规则显示列表）
+        .onChange(of: bookmarks.bookmarks.count) { count in
+            if count == 0 {
+                filterText = ""
+                showAll = true
+            }
+        }
     }
 
     /// 左右 padding：clamp(24px, 6vw, 90px)（5.4）
@@ -66,14 +73,17 @@ struct HomeView: View {
 
     private var qcPanel: some View {
         VStack(spacing: 0) {
-            toolbar
-            searchRow
+            // 零书签：收起筛选与重复入口，只保留一组「新建主机」「本地终端」
             if bookmarks.bookmarks.isEmpty {
                 emptyState
-            } else if items.isEmpty {
-                noMatchState
             } else {
-                hostList
+                toolbar
+                searchRow
+                if items.isEmpty {
+                    noMatchState
+                } else {
+                    hostList
+                }
             }
         }
         .background(
@@ -129,10 +139,19 @@ struct HomeView: View {
             Text("›")
                 .font(FontAssets.plexMono(12))
                 .foregroundStyle(p.fog)
-            TextField(L10n.t("home.search.ph"), text: $filterText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(p.snow)
+            ZStack(alignment: .leading) {
+                if filterText.isEmpty {
+                    Text(L10n.t("home.search.ph"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.fog)
+                        .lineLimit(1)
+                        .allowsHitTesting(false)
+                }
+                TextField("", text: $filterText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.snow)
+            }
             if !filterText.isEmpty {
                 PaneIconButton(title: "×", disabled: false) { filterText = "" }
             }
@@ -190,11 +209,11 @@ struct HomeView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(p.fog)
             HStack(spacing: 10) {
-                SquallPrimaryButton(title: L10n.t("home.openMgr")) {
-                    onOpenManager()
-                }
-                SquallButton(title: L10n.t("home.newHost")) {
+                SquallPrimaryButton(title: L10n.t("home.newHost")) {
                     onNewHost()
+                }
+                SquallButton(title: L10n.t("home.local")) {
+                    onLocalSession()
                 }
             }
             .padding(.top, 6)
@@ -223,25 +242,26 @@ struct QcRowView: View {
             Circle()
                 .fill(p.dot)
                 .frame(width: 7, height: 7)
-            // 名称：固定 130px snow 截断
+            // 名称与地址共享可用空间（宽窗口不留固定列空白，窄窗口各自截断）
             Text(bookmark.title)
-                .font(.system(size: 12))
+                .font(.system(size: 13))
                 .foregroundStyle(p.snow)
                 .lineLimit(1)
-                .frame(width: 130, alignment: .leading)
-            // 地址：固定 140px fog 截断
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
             Text(displayAddress)
                 .font(.system(size: 12))
                 .foregroundStyle(p.fog)
                 .lineLimit(1)
-                .frame(width: 140, alignment: .leading)
-            Spacer(minLength: 0)
-            // 用户：固定 80px 右对齐 fog
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
+            // 用户：右对齐 fog 12，最多占一列，超长稍作截断
             Text(bookmark.username)
                 .font(.system(size: 12))
                 .foregroundStyle(p.fog)
                 .lineLimit(1)
-                .frame(width: 80, alignment: .trailing)
+                .truncationMode(.middle)
+                .frame(maxWidth: 110, alignment: .trailing)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)

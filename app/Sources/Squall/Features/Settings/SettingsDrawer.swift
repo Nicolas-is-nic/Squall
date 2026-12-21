@@ -84,10 +84,11 @@ struct SettingsDrawer: View {
                 )
             }
             drawerField(L10n.t("settings.externalEditor")) {
-                SquallTextField(placeholder: "/usr/local/bin/vim", text: $editorText)
+                // 静止展示从头部省略，聚焦/复制/保存始终使用完整原值
+                PathInputField(placeholder: "/usr/local/bin/vim", text: $editorText)
             }
             drawerField(L10n.t("settings.startDir")) {
-                SquallTextField(placeholder: L10n.t("settings.startDirHint"), text: $startDirText)
+                PathInputField(placeholder: L10n.t("settings.startDirHint"), text: $startDirText)
             }
             drawerField(L10n.t("settings.autoRefresh")) {
                 SquallToggle(isOn: $settings.autoRefreshSftp)
@@ -146,6 +147,8 @@ struct SettingsDrawer: View {
 
     // MARK: 头部：标题 + 关闭
 
+    @State private var closeHover = false
+
     private var header: some View {
         HStack {
             Text(L10n.t("settings.title"))
@@ -155,19 +158,19 @@ struct SettingsDrawer: View {
             Button(action: onClose) {
                 Text("×")
                     .font(.system(size: 15))
-                    .foregroundStyle(p.fog)
-                    .frame(width: 24, height: 24)
+                    .foregroundStyle(closeHover ? p.amber : p.fog)
+                    // 命中区 32×32（原 24），保留紧凑视觉
+                    .frame(width: 32, height: 32)
                     .background(
                         RoundedRectangle(cornerRadius: Radii.small)
-                            .fill(Color.clear)
+                            .fill(closeHover ? p.ink1 : Color.clear)
                     )
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .onHover { hovering in
-                // 关闭钮 hover 变琥珀（5.7 文字类 hover）
-            }
-            .accessibilityLabel(Text(L10n.t("common.cancel")))
+            .onHover { closeHover = $0 }
+            .animation(p.hoverAnimation, value: closeHover)
+            .accessibilityLabel(Text(L10n.t("common.close")))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -241,7 +244,8 @@ struct SettingsDrawer: View {
     @ViewBuilder
     private var generalFields: some View {
         drawerField(L10n.t("settings.execMac")) {
-            SquallTextField(placeholder: "/bin/zsh", text: $settings.execMac)
+            // 本地 Shell 路径静止展示从头部省略，聚焦/复制/保存始终使用完整原值
+            PathInputField(placeholder: "/bin/zsh", text: $settings.execMac)
         }
         drawerField(L10n.t("settings.language")) {
             VStack(alignment: .leading, spacing: 4) {
@@ -303,14 +307,14 @@ struct NumberFieldRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            numberButton("−") { apply(value - step) }
+            NumberStepButton(symbol: "−", enabled: value > range.lowerBound) { apply(value - step) }
             Text("\(value)")
                 .font(FontAssets.plexMono(12))
                 .foregroundStyle(p.snow)
                 .frame(minWidth: 52)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: Radii.button).fill(p.ink0))
-            numberButton("+") { apply(value + step) }
+            NumberStepButton(symbol: "+", enabled: value < range.upperBound) { apply(value + step) }
             if !suffix.isEmpty {
                 Text(suffix)
                     .font(.system(size: 11))
@@ -320,19 +324,80 @@ struct NumberFieldRow: View {
         }
     }
 
-    private func numberButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+    private func apply(_ newValue: Int) {
+        onChange(min(range.upperBound, max(range.lowerBound, newValue)))
+    }
+}
+
+
+/// 数值步进按钮：26×26 命中区，边界时置灰不可点
+private struct NumberStepButton: View {
+    @Environment(\.palette) private var p
+    let symbol: String
+    let enabled: Bool
+    let action: () -> Void
+
+    @State private var hover = false
+
+    var body: some View {
         Button(action: action) {
             Text(symbol)
-                .font(.system(size: 12))
-                .foregroundStyle(p.fog)
-                .frame(width: 20, height: 20)
+                .font(.system(size: 13))
+                .foregroundStyle(!enabled ? p.dot : (hover ? p.amber : p.fog))
+                .frame(width: 26, height: 26)
                 .background(RoundedRectangle(cornerRadius: Radii.small).fill(p.ink0))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radii.small)
+                        .stroke(hover && enabled ? p.amber : p.line, lineWidth: 1)
+                )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(!enabled)
+        .onHover { hover = $0 }
+        .animation(p.hoverAnimation, value: hover)
     }
+}
 
-    private func apply(_ newValue: Int) {
-        onChange(min(range.upperBound, max(range.lowerBound, newValue)))
+/// 路径/文本展示输入框：静止时从头部省略显示，聚焦后显示完整原值并可编辑；
+/// 显示层不写回绑定值，避免把截断文本写进设置。
+private struct PathInputField: View {
+    @Environment(\.palette) private var p
+    let placeholder: String
+    @Binding var text: String
+
+    @FocusState private var focused: Bool
+    @State private var hover = false
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            if !focused {
+                Text(text.isEmpty ? placeholder : text)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(text.isEmpty ? p.fog : p.snow)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .allowsHitTesting(false)
+            }
+            TextField("", text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .foregroundStyle(p.snow)
+                .focused($focused)
+                .opacity(focused ? 1 : 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: Radii.button)
+                .fill(p.ink0)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radii.button)
+                .stroke(focused ? p.wave : (hover ? p.fog : p.line), lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
     }
 }

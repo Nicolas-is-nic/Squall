@@ -61,6 +61,15 @@ enum FileFormat {
         return formatter.string(from: date)
     }
 
+    /// 列宽受限时的缩短日期（省去年份，完整时间在选中详情查看）
+    static func shortDate(_ seconds: Int64) -> String {
+        guard seconds > 0 else { return "-" }
+        let date = Date(timeIntervalSince1970: TimeInterval(seconds))
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+
     /// 权限八进制（如 644）
     static func permission(_ perm: UInt32) -> String {
         String(format: "%o", perm & 0o7777)

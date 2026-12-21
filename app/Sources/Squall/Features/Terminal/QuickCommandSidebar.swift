@@ -7,11 +7,16 @@ import SwiftUI
 struct QuickCommandSidebar: View {
     @Environment(\.palette) private var p
     @ObservedObject var store: QuickCommandStore
-    /// 广播模式：命令发往当前 tab 全窗格（复用既有广播目标逻辑）
+    /// 广播模式：命令发往当前标签的已连接窗格
     var broadcast = false
+    /// 广播模式下当前标签可发送的已连接窗格数
+    var broadcastTargetCount = 0
+    /// 当前范围下没有可发送目标时禁用发送（管理命令仍可用）
+    var sendDisabled = false
     /// 发送（appendNL=行内勾选：发送后自动回车）
     let onSend: (String, Bool) -> Void
-    let onToggleBroadcast: () -> Void
+    /// 显式设置范围（重复选择不翻转）
+    let onSetBroadcast: (Bool) -> Void
     let onClose: () -> Void
     /// 弹窗统一由窗口级挂载（侧栏仅 300px 宽，居中弹窗向右溢出会被窗口边界裁掉）：
     /// nil = 新建命令（folderID 非空则预置所属文件夹）；非 nil = 编辑该命令
@@ -58,28 +63,59 @@ struct QuickCommandSidebar: View {
     // MARK: 头部
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Text(L10n.t("quickcmd.title"))
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(p.snow)
-            Button(action: onToggleBroadcast) {
-                Text(broadcast ? L10n.t("quickcmd.broadcastOn") : L10n.t("quickcmd.broadcastOff"))
-                    .font(FontAssets.plexMono(9))
-                    .foregroundStyle(broadcast ? p.amber : p.fog)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .overlay(RoundedRectangle(cornerRadius: 3)
-                        .stroke(broadcast ? p.amber.opacity(0.6) : p.line, lineWidth: 1))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(L10n.t("quickcmd.title"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(p.snow)
+                Spacer()
+                PaneIconButton(title: "×", disabled: false, action: onClose)
             }
-            .buttonStyle(.plain)
-            Spacer()
-            PaneIconButton(title: "×", disabled: false, action: onClose)
+            // 范围显式选项：当前窗格 / 广播；重复点击已选项不翻转、不发送
+            HStack(spacing: 6) {
+                scopeButton(title: L10n.t("quickcmd.scope.current"), active: !broadcast) {
+                    onSetBroadcast(false)
+                }
+                scopeButton(title: L10n.t("quickcmd.scope.broadcast"), active: broadcast) {
+                    onSetBroadcast(true)
+                }
+                Spacer(minLength: 0)
+            }
+            if broadcast {
+                Text(L10n.t("quickcmd.broadcastCount", broadcastTargetCount))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(broadcastTargetCount > 0 ? p.fog : p.alert)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(Text(L10n.t("quickcmd.broadcastCount", broadcastTargetCount)))
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .overlay(alignment: .bottom) {
             Rectangle().fill(p.line).frame(height: 1)
         }
+    }
+
+    private func scopeButton(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? p.amber : p.fog)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: Radii.small)
+                        .fill(active ? p.ink2 : Color.clear)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radii.small)
+                        .stroke(active ? p.amber.opacity(0.7) : p.line, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     // MARK: 工具行
@@ -176,6 +212,7 @@ struct QuickCommandSidebar: View {
         CommandRowView(
             command: cmd,
             child: child,
+            sendDisabled: sendDisabled,
             onSend: { onSend(cmd.command, cmd.appendNL) },
             onToggleNL: {
                 var updated = cmd
@@ -252,6 +289,8 @@ private struct CommandRowView: View {
     let command: QuickCommand
     /// 文件夹子命令（缩进）
     var child = false
+    /// 无可用发送目标时禁用发送区（编辑/删除等管理操作保持可用）
+    var sendDisabled = false
     let onSend: () -> Void
     let onToggleNL: () -> Void
     let onEdit: () -> Void
@@ -279,31 +318,42 @@ private struct CommandRowView: View {
                         .truncationMode(.middle)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(sendDisabled ? 0.45 : 1)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(L10n.t("quickcmd.sendHint"))
+            .disabled(sendDisabled)
+            .help(sendDisabled ? L10n.t("quickcmd.noTarget") : L10n.t("quickcmd.sendHint"))
 
-            // 回车勾选框（勾=发送后自动回车）
+            // 回车勾选框（勾=发送后自动回车；常显「回车」说明含义）
             Button(action: onToggleNL) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 3)
-                        .stroke(nlHover ? p.amber : (command.appendNL ? p.amber : p.line),
-                                lineWidth: 1)
-                    if command.appendNL {
-                        Text("✓")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(p.amber)
+                HStack(spacing: 4) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 3)
+                            .stroke(nlHover ? p.amber : (command.appendNL ? p.amber : p.line),
+                                    lineWidth: 1)
+                        if command.appendNL {
+                            Text("✓")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(p.amber)
+                        }
                     }
+                    .frame(width: 12, height: 12)
+                    Text(L10n.t("quickcmd.enter"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(command.appendNL ? p.amber : p.fog)
+                        .lineLimit(1)
                 }
-                .frame(width: 12, height: 12)
-                // 命中区放大到 20×20（视觉仍 12×12）：小方框靠精确点击很容易点空落到发送区
-                .padding(4)
+                // 命中区放大：整个勾选框与「回车」文案均可点击
+                .padding(.vertical, 4)
+                .padding(.horizontal, 2)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .onHover { nlHover = $0 }
             .help(L10n.t("quickcmd.appendNL"))
+            .accessibilityLabel(Text(L10n.t("quickcmd.appendNL")))
+            .accessibilityAddTraits(command.appendNL ? .isSelected : [])
 
             // 操作按钮常驻低透明（hover 全亮）：避免 hover 插入/移除造成同行控件位移
             HStack(spacing: 4) {
@@ -344,13 +394,18 @@ struct CommandEditorContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SquallTextField(placeholder: L10n.t("quickcmd.nameHint"), text: $name)
-            SquallTextField(placeholder: L10n.t("quickcmd.cmdHint"), text: $command)
-            // 所属文件夹（一层下拉：根级 + 全部文件夹）
+            labeledField(L10n.t("quickcmd.label.name")) {
+                SquallTextField(placeholder: L10n.t("quickcmd.nameHint"), text: $name)
+            }
+            labeledField(L10n.t("quickcmd.label.command")) {
+                SquallTextField(placeholder: L10n.t("quickcmd.cmdHint"), text: $command, mono: true)
+            }
             // 所属文件夹：自绘下拉（系统 Picker 跟随系统外观，白天主题下白字不可见，1.3.1 真机反馈）
-            SquallDropdown(options: folderEntries.map(\.label),
-                           selection: $folderLabel,
-                           overlayMode: true)
+            labeledField(L10n.t("quickcmd.label.folder")) {
+                SquallDropdown(options: folderEntries.map(\.label),
+                               selection: $folderLabel,
+                               overlayMode: true)
+            }
             Toggle(L10n.t("quickcmd.appendNL"), isOn: $appendNL)
                 .font(.system(size: 12))
                 .foregroundStyle(p.fog)
@@ -382,6 +437,16 @@ struct CommandEditorContent: View {
             // 反查显示名：文件夹可能已被删除 → 落根级
             folderLabel = folderEntries.first { $0.id == wantID }?.label
                 ?? folderEntries.first?.label ?? ""
+        }
+    }
+
+    private func labeledField<Content: View>(_ label: String,
+                                             @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(p.fog)
+            content()
         }
     }
 

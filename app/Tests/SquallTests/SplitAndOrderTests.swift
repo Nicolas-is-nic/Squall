@@ -123,4 +123,31 @@ final class SplitAndOrderTests: XCTestCase {
             XCTAssertFalse(HostOrder.less(item, item))
         }
     }
+
+    // MARK: - SFTP 自适应列宽（表头与行共用规则）
+
+    func test文件列表列宽优先文件名并尊重关闭列() {
+        // 900 窗口双栏约 343 pt：缩短时间，权限移入选中详情，保留文件名空间
+        let narrow = FileColumnLayout(width: 343, showSize: true, showDate: true)
+        XCTAssertTrue(narrow.showSize)
+        XCTAssertTrue(narrow.showDate)
+        XCTAssertEqual(narrow.dateWidth, 64)
+        XCTAssertTrue(narrow.compactDate)
+        XCTAssertFalse(narrow.showMode)
+        XCTAssertEqual(narrow.modeWidth, 0)
+
+        // 宽面板：完整时间与权限列同时显示
+        let wide = FileColumnLayout(width: 640, showSize: true, showDate: true)
+        XCTAssertEqual(wide.dateWidth, 120)
+        XCTAssertFalse(wide.compactDate)
+        XCTAssertTrue(wide.showMode)
+
+        // 用户关闭时间/大小列：不占宽度、不显示
+        let noDate = FileColumnLayout(width: 640, showSize: true, showDate: false)
+        XCTAssertFalse(noDate.showDate)
+        XCTAssertEqual(noDate.dateWidth, 0)
+        let noSize = FileColumnLayout(width: 640, showSize: false, showDate: true)
+        XCTAssertFalse(noSize.showSize)
+        XCTAssertEqual(noSize.sizeWidth, 0)
+    }
 }

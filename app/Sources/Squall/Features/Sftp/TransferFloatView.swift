@@ -147,7 +147,7 @@ struct TransferFloatView: View {
                 }
             }
             .frame(height: 3)
-            HStack(spacing: 10) {
+            HStack(spacing: 4) {
                 Text(stateText(item))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(stateColor(item))
@@ -161,10 +161,11 @@ struct TransferFloatView: View {
                 Spacer(minLength: 4)
                 rowActions(item)
             }
-            .frame(height: 18)
+            // 操作带加高以容纳 22pt 命中区
+            .frame(height: 22)
         }
         .padding(.horizontal, 12)
-        .frame(height: 52)
+        .frame(height: 58)
         .help(tooltip(item))
     }
 
@@ -205,7 +206,7 @@ struct TransferFloatView: View {
             }
         }
         .padding(.horizontal, 12)
-        .frame(height: 20)
+        .frame(height: 26)
     }
 
     // MARK: 行内取值
@@ -364,10 +365,16 @@ private struct TransferRowButton: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11))
+                .lineLimit(1)
                 .foregroundStyle(disabled ? p.dot : (hover ? p.amber : p.fog))
+                .padding(.horizontal, 6)
+                .frame(minHeight: 22)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(disabled)
         .onHover { hover = $0 }
+        .animation(p.hoverAnimation, value: hover)
+        .accessibilityLabel(Text(title))
     }
 }

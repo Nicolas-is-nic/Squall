@@ -48,18 +48,22 @@ struct ConflictDialog: View {
                     SquallButton(title: L10n.t("sftp.conflict.merge")) {
                         queue.resolveCurrent(.merge, applyAll: applyAll)
                     }
-                    // 按钮只留短标题（候选名过长会把按钮撑成两行），新名提示放按钮行下方
-                    SquallButton(title: L10n.t("sftp.conflict.rename")) {
-                        queue.resolveCurrent(.renameTo(renamedBase(request.name)), applyAll: applyAll)
+                    // 按钮只留短标题（候选名过长会把按钮撑成两行）；
+                    // 重命名提示紧邻动作，只说明会自动追加序号，不承诺最终名称
+                    VStack(alignment: .leading, spacing: 4) {
+                        SquallButton(title: L10n.t("sftp.conflict.rename")) {
+                            queue.resolveCurrent(.renameTo(renamedBase(request.name)), applyAll: applyAll)
+                        }
+                        Text(L10n.t("sftp.conflict.renameHint", renamed))
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.fog)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                     SquallPrimaryButton(title: L10n.t("sftp.conflict.overwrite")) {
                         queue.resolveCurrent(.overwrite, applyAll: applyAll)
                     }
                 }
-                Text(L10n.t("sftp.conflict.renameHint", renamed))
-                    .font(.system(size: 11))
-                    .foregroundStyle(p.fog)
             }
         }
     }
@@ -103,7 +107,7 @@ struct PermissionEditor: View {
 
     var body: some View {
         SquallModal(title: L10n.t("sftp.perm") + " · " + entryName, width: 380,
-                    onDismiss: onCancel) {
+                    adaptsToAvailable: false, onDismiss: onCancel) {
             VStack(alignment: .leading, spacing: 12) {
                 permGrid
                 HStack(spacing: 8) {

@@ -33,6 +33,9 @@
 | 与既有浮层互斥用 guard 挡连点；`NSOpenPanel`、`NSSavePanel` 走窗口 sheet | `app/Sources/Squall/Features/Terminal/MainWindowView.swift` 的 guard；AGENTS.md 契约 25c 与「CODING STANDARDS」幂等条 |
 | 分屏几何只取 `SplitLayoutMath.panes`、`divisions` | `app/Sources/Squall/Features/Terminal/SplitLayoutMath.swift`；AGENTS.md 契约 21 |
 
+| 重连卡片可见性必须同时满足窗口激活、当前标签为终端页、槽位为前台聚焦槽位、重连状态存在、该槽位没有认证提示、`windowPrompts.isEmpty` 且没有其他阻塞浮层。窗口级提示覆盖整窗，任意槽位存在窗口级提示时都不能省略通用断开通知 | `MainWindowView.reconnectCardVisiblyPresented(slotID:)` |
+| 窗口级提示的 Esc 只能处理当前聚焦槽位的最上层提示，认证提示或主机确认被其他浮层遮挡时不得让重连卡片判定为可见 | `MainWindowView.canEscWindowPrompt(_:)`、`MainWindowView.activeWindowPrompt` |
+
 ## 窗口级浮层 zIndex 表
 
 新浮层先对表取值，落在语义相邻的两档之间；依据为 `app/Sources/Squall/Features/Terminal/MainWindowView.swift` 各 `.zIndex(...)` 调用处。

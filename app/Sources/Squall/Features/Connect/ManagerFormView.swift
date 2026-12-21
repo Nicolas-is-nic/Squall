@@ -240,11 +240,28 @@ struct ManagerFormView: View {
             FormFieldRow(label: L10n.t("form.keepalive")) {
                 HStack(spacing: 6) {
                     SquallTextField(placeholder: L10n.t("form.keepalive.ph"), text: $keepaliveText)
-                    Text(L10n.t("form.keepalive.unit"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.fog)
+                    keepaliveHint
                 }
             }
+        }
+    }
+
+    /// 保活提示：仅去除首尾空白后的正整数显示「秒」；
+    /// 空值由占位符「跟随全局」表达，零/负数/非数字明确提示将跟随全局（保存语义不变）
+    @ViewBuilder
+    private var keepaliveHint: some View {
+        let trimmed = keepaliveText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            EmptyView()
+        } else if let secs = Int(trimmed), secs > 0 {
+            Text(L10n.t("form.keepalive.unit"))
+                .font(.system(size: 11))
+                .foregroundStyle(p.fog)
+        } else {
+            Text(L10n.t("form.keepalive.willFollow"))
+                .font(.system(size: 11))
+                .foregroundStyle(p.fog)
+                .lineLimit(2)
         }
     }
 
@@ -347,7 +364,7 @@ struct ManagerFormView: View {
         }
         d.hops = ids.isEmpty ? nil : String(data: (try? JSONEncoder().encode(ids)) ?? Data(), encoding: .utf8)
         // 保活：非正数归 nil（跟随全局）
-        let secs = Int(keepaliveText.trimmingCharacters(in: .whitespaces)) ?? 0
+        let secs = Int(keepaliveText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         d.keepaliveInterval = secs > 0 ? secs : nil
         onSave(SavedBookmark(bookmark: d, originalKind: originalKind, originalSecret: draftPassword,
                              password: password, passphrase: passphrase))

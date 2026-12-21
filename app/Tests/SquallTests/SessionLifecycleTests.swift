@@ -376,4 +376,16 @@ final class SessionLifecycleTests: XCTestCase {
                                                        hasHostKeyPrompt: currentHost != nil,
                                                        hasAuthPrompt: currentAuth != nil), nil)
     }
+
+    func test指纹展示去除重复算法前缀且保留完整内容() {
+        XCTAssertEqual(TerminalTabView.displayFingerprint(keyType: "ssh-ed25519",
+                                                          fingerprint: "SHA256:abc123"),
+                       "ssh-ed25519 SHA256:abc123")
+        XCTAssertEqual(TerminalTabView.displayFingerprint(keyType: "ssh-ed25519",
+                                                          fingerprint: "abc123"),
+                       "ssh-ed25519 SHA256:abc123")
+        XCTAssertEqual(TerminalTabView.displayFingerprint(keyType: "",
+                                                          fingerprint: "SHA256:abc123"),
+                       "SHA256:abc123")
+    }
 }

@@ -55,6 +55,8 @@ struct MainWindowView: View {
     @State private var renameTabID: UUID?
     /// 当前实际显示主机确认/交互认证弹窗的槽位（R03：提示期间重连卡片让位，结束后恢复）
     @State private var promptVisibleSlots: Set<UUID> = []
+    /// 窗格过小时提升到窗口级承载的提示（键 = 槽位 id，保留原槽位/会话/提示 ID）
+    @State private var windowPrompts: [UUID: WindowPromptPayload] = [:]
     /// 克隆确认层挂起的 tab（1.3.0 条目三；多窗格标签克隆前确认）
     @State private var cloneTabID: UUID?
     @State private var renameText = ""
@@ -94,6 +96,9 @@ struct MainWindowView: View {
                         splitAvailable: store.selectedTabID != nil,
                         splitMenuOpen: showSplitMenu,
                         onToggleSplitMenu: { showSplitMenu.toggle() },
+                        quickCommandsAvailable: currentTabShowsTerminal,
+                        quickCommandsActive: quickSidebarOpen && currentTabShowsTerminal,
+                        onToggleQuickCommands: { toggleQuickSidebar() },
                         onSelect: { store.selectedTabID = $0 },
                         onClose: { store.closeTab(id: $0) },
                         onRenameTab: { id in
@@ -137,24 +142,27 @@ struct MainWindowView: View {
         .overlay {
             // 连接管理器：页面内遮罩浮层（5.5；非系统 sheet）
             if showManager {
-                ManagerOverlay(
-                    bookmarks: bookmarksStore,
-                    startsNew: managerStartsNew,
-                    onConnect: { cfg, bookmarkID in
-                        if let target = pendingPaneTarget {
-                            store.connectPane(tabID: target.tabID, slotID: target.slotID, config: cfg,
-                                              bookmarkID: bookmarkID)
+                GeometryReader { geo in
+                    ManagerOverlay(
+                        bookmarks: bookmarksStore,
+                        startsNew: managerStartsNew,
+                        maxHeight: max(320, geo.size.height - 96),
+                        onConnect: { cfg, bookmarkID in
+                            if let target = pendingPaneTarget {
+                                store.connectPane(tabID: target.tabID, slotID: target.slotID, config: cfg,
+                                                  bookmarkID: bookmarkID)
+                                pendingPaneTarget = nil
+                            } else {
+                                store.newSession(cfg, bookmarkID: bookmarkID)
+                            }
+                        },
+                        onClose: {
+                            showManager = false
+                            managerStartsNew = false
                             pendingPaneTarget = nil
-                        } else {
-                            store.newSession(cfg, bookmarkID: bookmarkID)
                         }
-                    },
-                    onClose: {
-                        showManager = false
-                        managerStartsNew = false
-                        pendingPaneTarget = nil
-                    }
-                )
+                    )
+                }
                 .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 .zIndex(100)
             }
@@ -163,7 +171,13 @@ struct MainWindowView: View {
         // 隧道面板（M3：遮罩浮层，需选中 SSH 会话）
         .overlay {
             if showTunnels, let session = currentSshSession {
-                TunnelPanelView(store: tunnelStore, session: session, onClose: {
+                TunnelPanelView(store: tunnelStore, session: session, sessionLabel: { s in
+                    if let meta = store.sessionMetas[s.id] {
+                        return meta.isLocal ? L10n.t("rail.local")
+                            : "\(meta.username)@\(meta.host):\(meta.port)"
+                    }
+                    return String(s.id.uuidString.prefix(8))
+                }, onClose: {
                     showTunnels = false
                 })
                 .transition(.opacity.combined(with: .scale(scale: 0.98)))
@@ -188,19 +202,19 @@ struct MainWindowView: View {
                 .zIndex(120)
             }
         }
-        // 快速命令悬浮钮（1.3.0 条目四：终端区右上角窗口级一颗，不随分屏走；
-        // home/SFTP 页隐藏；侧栏开时隐藏，关闭走侧栏 ×）
-        .overlay(alignment: .topTrailing) {
-            if quickFabVisible {
-                QuickCommandFab { quickSidebarOpen = true }
-                    // 1.3.0 真机修正：留出边距不贴角；分屏时下移到窗格关闭钮（右上角 8+20pt）之下，避让重叠
-                    .padding(.top, LayoutMetrics.titlebarHeight + LayoutMetrics.tabbarHeight
-                             + (currentPaneCount > 1 ? 40 : 16))
-                    .padding(.trailing, 16)
-                    .zIndex(140)
+        .animation(p.menuAnimation, value: showBroadcast)
+
+        // 窗口级认证/主机确认（窗格空间不足时承载；保留原槽位、会话与提示 ID）
+        .overlay {
+            if let payload = activeWindowPrompt {
+                WindowPromptView(payload: payload, onEsc: {
+                    if canEscWindowPrompt(payload) { payload.onDismiss() }
+                })
+                .id(payload.id)
+                .zIndex(199)
             }
         }
-        .animation(p.menuAnimation, value: showBroadcast)
+        .animation(p.menuAnimation, value: activeWindowPrompt?.id)
 
         // 分屏预设收缩确认（M5a：多余窗格关闭前确认；红色标记被关窗格）
         .overlay {
@@ -344,8 +358,8 @@ struct MainWindowView: View {
                         .contentShape(Rectangle())
                         .onTapGesture { showSplitMenu = false }
                     GeometryReader { geo in
-                        // 右对齐 16pt；窗口窄到装不下时整体左移（不溢出右边界）
-                        let panelWidth: CGFloat = 248
+                        // 右对齐保留 16pt；面板宽度与选择器内容共用同一尺寸，窗口窄到装不下时整体左移
+                        let panelWidth = SplitPresetPicker.panelWidth
                         let leading = max(8, geo.size.width - panelWidth - 16)
                         SplitPresetPicker(currentLayout: currentSplitLayout) { preset in
                             showSplitMenu = false
@@ -363,6 +377,8 @@ struct MainWindowView: View {
         // 遥测调度（M-T3）：焦点切换 / tab 增删 / 会话相位变化 → 重算 start/stop
         .onChange(of: store.selectedTabID) { _ in
             showSplitMenu = false
+            // 切换标签后恢复「当前窗格」，切回原标签不恢复旧广播
+            quickCmdBroadcast = false
             syncTelemetry()
         }
         .onChange(of: store.sessionStates) { _ in syncTelemetry() }
@@ -409,17 +425,78 @@ struct MainWindowView: View {
         return item.panes.compactMap(\.session).count
     }
 
-    /// 命令发送到焦点窗格（M5b 快速命令）
+    /// 槽位当前是否可接收快速命令：已连接且不在重连/认证等待中（空槽、建连、重连均不可发送）
+    private func slotIsSendable(_ slot: SessionStore.PaneSlot) -> Bool {
+        guard let session = slot.session else { return false }
+        return store.sessionStates[session.id] == .connected
+            && store.reconnectStates[slot.id] == nil
+            && !promptVisibleSlots.contains(slot.id)
+            && windowPrompts[slot.id] == nil
+    }
+
+    /// 当前标签聚焦窗格是否可发送
+    private var focusedPaneSendable: Bool {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }),
+              item.panes.indices.contains(item.focusedPane) else { return false }
+        return slotIsSendable(item.panes[item.focusedPane])
+    }
+
+    /// 当前标签可发送的已连接会话（本地与 SSH 均计入；广播范围与计数共用规则）
+    private var currentBroadcastTargets: [TerminalSession] {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }) else { return [] }
+        return item.panes.filter(slotIsSendable).compactMap(\.session)
+    }
+
+    private var currentBroadcastTargetCount: Int { currentBroadcastTargets.count }
+
+    /// 当前标签是否处于终端页（首页/SFTP 页不可开合侧栏）
+    private var currentTabShowsTerminal: Bool {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }) else { return false }
+        return !item.showsSftp
+    }
+
+    /// 快速命令侧栏开合入口：工具栏、右键与侧栏关闭钮共用收口逻辑
+    private func toggleQuickSidebar() {
+        guard currentTabShowsTerminal else { return }
+        if quickSidebarOpen {
+            closeQuickSidebar()
+        } else {
+            quickSidebarOpen = true
+        }
+    }
+
+    private func closeQuickSidebar() {
+        quickSidebarOpen = false
+        // 关闭侧栏后恢复「当前窗格」
+        quickCmdBroadcast = false
+    }
+
     /// 命令发送到焦点窗格（appendNL：发送后自动回车；1.3.0 快速命令行内勾选）
+    /// 只发当前标签聚焦且已连接的会话；不可发送时静默不回落其他窗格
     private func sendToFocused(_ text: String, appendNL: Bool = true) {
         guard let id = store.selectedTabID,
               let item = store.tabItems.first(where: { $0.id == id }),
-              item.focusedPane < item.panes.count,
+              item.panes.indices.contains(item.focusedPane),
+              slotIsSendable(item.panes[item.focusedPane]),
               let session = item.panes[item.focusedPane].session else { return }
         try? session.write(Data((text + (appendNL ? "\n" : "")).utf8))
     }
 
-    /// 广播输入：发送到当前 tab 全部窗格（BroadcastInputSheet 预拼回车，appendNL 默认关）
+    /// 侧栏广播发送：只发当前标签已连接会话，点击时重新核对范围与目标
+    private func sendBroadcastToConnected(_ text: String, appendNL: Bool = false) {
+        let targets = currentBroadcastTargets
+        guard !targets.isEmpty else { return }
+        let payload = text + (appendNL ? "\n" : "")
+        for session in targets {
+            try? session.write(Data(payload.utf8))
+        }
+    }
+
+    /// 广播输入浮层：发送到当前 tab 全部非空窗格（BroadcastInputSheet 预拼回车，appendNL 默认关）
+    /// 独立入口保持原有范围与回车拼接逻辑，不受侧栏复位或筛选影响
     private func broadcastToPanes(_ text: String, appendNL: Bool = false) {
         guard let id = store.selectedTabID,
               let item = store.tabItems.first(where: { $0.id == id }) else { return }
@@ -614,15 +691,19 @@ struct MainWindowView: View {
                                 QuickCommandSidebar(
                                     store: quickCommands,
                                     broadcast: quickCmdBroadcast,
+                                    broadcastTargetCount: currentBroadcastTargetCount,
+                                    sendDisabled: quickCmdBroadcast
+                                        ? currentBroadcastTargetCount == 0
+                                        : !focusedPaneSendable,
                                     onSend: { cmd, nl in
                                         if quickCmdBroadcast {
-                                            broadcastToPanes(cmd, appendNL: nl)
+                                            sendBroadcastToConnected(cmd, appendNL: nl)
                                         } else {
                                             sendToFocused(cmd, appendNL: nl)
                                         }
                                     },
-                                    onToggleBroadcast: { quickCmdBroadcast.toggle() },
-                                    onClose: { quickSidebarOpen = false },
+                                    onSetBroadcast: { quickCmdBroadcast = $0 },
+                                    onClose: { closeQuickSidebar() },
                                     onEditCommand: { cmd, folderID in
                                         cmdEditing = cmd
                                         cmdPresetFolder = folderID
@@ -675,6 +756,56 @@ struct MainWindowView: View {
         return phase != nil
     }
 
+    /// 窗口级提示的展示选择：优先当前标签聚焦槽位，其余按 id 稳定排序
+    private var activeWindowPrompt: WindowPromptPayload? {
+        guard !windowPrompts.isEmpty else { return nil }
+        if let id = store.selectedTabID,
+           let item = store.tabItems.first(where: { $0.id == id }),
+           item.panes.indices.contains(item.focusedPane),
+           let payload = windowPrompts[item.panes[item.focusedPane].id] {
+            return payload
+        }
+        return windowPrompts.values.sorted { $0.id.uuidString < $1.id.uuidString }.first
+    }
+
+    private var currentFocusedSlotID: UUID? {
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }),
+              !item.showsSftp,
+              item.panes.indices.contains(item.focusedPane) else { return nil }
+        return item.panes[item.focusedPane].id
+    }
+
+    /// 除终端提示外的窗口级浮层（用于重连卡片可见性与窗口提示 Esc 裁决）
+    private var hasBlockingFloatingOverlay: Bool {
+        showSettings || showManager || showTunnels || showBroadcast || showSplitMenu
+            || transferHovered
+            || pendingSplitPreset != nil
+            || renameTabID != nil
+            || cloneTabID != nil || cmdEditorOpen || folderEditorOpen || folderDeleting != nil
+    }
+
+    /// Esc 仅作用于前台聚焦窗格当前最上层提示（无更高层浮层遮挡）
+    private func canEscWindowPrompt(_ payload: WindowPromptPayload) -> Bool {
+        payload.slotID == currentFocusedSlotID && !hasBlockingFloatingOverlay
+    }
+
+    /// 同次断线、同前台聚焦槽位的重连卡片是否实际可见：
+    /// 需要窗口激活、当前标签终端页、聚焦槽位一致、重连状态存在、无认证提示/窗口提示/其他浮层遮挡
+    private func reconnectCardVisiblyPresented(slotID: UUID) -> Bool {
+        guard NSApp.isActive else { return false }
+        guard let id = store.selectedTabID,
+              let item = store.tabItems.first(where: { $0.id == id }),
+              !item.showsSftp,
+              item.panes.indices.contains(item.focusedPane),
+              item.panes[item.focusedPane].id == slotID,
+              store.reconnectStates[slotID] != nil,
+              !promptVisibleSlots.contains(slotID),
+              windowPrompts.isEmpty,
+              !hasBlockingFloatingOverlay else { return false }
+        return true
+    }
+
     /// 分屏窗格渲染（M5a：布局树 + 焦点环）
     private func splitPane(_ item: SessionStore.TabItem) -> some View {
         SplitLayoutView(node: item.layout, paneKey: { idx in
@@ -702,14 +833,15 @@ struct MainWindowView: View {
                                 isInputTarget: item.id == store.selectedTabID
                                     && paneIdx == item.focusedPane && !item.showsSftp,
                                 onFocus: { store.focusPane(session) },
-                                onOpenQuickCommands: { quickSidebarOpen.toggle() },
+                                onOpenQuickCommands: { toggleQuickSidebar() },
                                 onOpenBroadcast: { showBroadcast = true },
                                 floatingLayerActive: showSettings || showManager || showTunnels
                                     || showBroadcast || showSplitMenu
                                     || transferHovered
                                     || pendingSplitPreset != nil
                                     || renameTabID != nil
-                                    || cloneTabID != nil || cmdEditorOpen || folderEditorOpen || folderDeleting != nil,
+                                    || cloneTabID != nil || cmdEditorOpen || folderEditorOpen || folderDeleting != nil
+                                    || !windowPrompts.isEmpty,
                                 // 侧栏占位区让出命中，避免终端抢走侧栏的点击。
                                 trailingHitInset: quickSidebarInset,
                                 onPromptVisibilityChange: { visible in
@@ -718,6 +850,16 @@ struct MainWindowView: View {
                                     } else {
                                         promptVisibleSlots.remove(slot.id)
                                     }
+                                },
+                                onWindowPromptChange: { slot, payload in
+                                    if let payload {
+                                        windowPrompts[slot] = payload
+                                    } else if windowPrompts[slot] != nil {
+                                        windowPrompts.removeValue(forKey: slot)
+                                    }
+                                },
+                                reconnectCardVisiblyPresented: { slot in
+                                    reconnectCardVisiblyPresented(slotID: slot)
                                 }
                             )
                             .id(session.id)
@@ -786,14 +928,6 @@ struct MainWindowView: View {
         guard let id = store.selectedTabID,
               let item = store.tabItems.first(where: { $0.id == id }) else { return 1 }
         return item.panes.count
-    }
-
-    /// FAB 显隐（终端页 + 侧栏关闭时；home/SFTP 页隐藏）
-    private var quickFabVisible: Bool {
-        guard !quickSidebarOpen,
-              let id = store.selectedTabID,
-              let item = store.tabItems.first(where: { $0.id == id }) else { return false }
-        return !item.showsSftp
     }
 
     /// 确认层 area 侧栏占用（侧栏开且终端页可见时 300；评审 P1-4 高亮与窗格重合）
@@ -975,6 +1109,8 @@ struct ManagerOverlay: View {
     @Environment(\.palette) private var p
     @ObservedObject var bookmarks: BookmarkStore
     let startsNew: Bool
+    /// 当前窗口可用高度上限（上下保留安全间距）
+    var maxHeight: CGFloat = .infinity
     let onConnect: (SessionConfigSwift, UUID?) -> Void
     let onClose: () -> Void
 
@@ -997,6 +1133,7 @@ struct ManagerOverlay: View {
                 },
                 startInNewMode: startsNew,
                 onClose: onClose,
+                maxHeight: maxHeight,
                 onDeleteRequest: { confirmDelete = $0 }
             )
         }

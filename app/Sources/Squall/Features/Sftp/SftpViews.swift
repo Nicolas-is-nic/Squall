@@ -310,69 +310,164 @@ struct FilePaneView: View {
     var showSizeColumn = true
     var showDateColumn = true
 
-    @State private var selected: FileEntry?
+    /// 选中项完整路径（不保存条目快照；详情从当前目录最新可见条目解析）
+    @State private var selectedPath: String?
+    /// 窄栏「更多」菜单展开态
+    @State private var showMore = false
 
     private var visible: [FileEntry] {
         showHidden ? entries : entries.filter { !$0.isHidden }
     }
 
+    /// 当前选中完整路径对应的最新可见条目；切换目录/刷新/改名/删除/过滤/加载中都会失效清空
+    private var selectedEntry: FileEntry? {
+        guard !loading, let selectedPath else { return nil }
+        return visible.first { $0.fullPath(under: path) == selectedPath }
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            navBar
-            headerRow
-            Divider().overlay(p.line)
-            if loading {
-                Spacer()
-                ProgressView()
-                    .tint(p.amber)
-                Spacer()
-            } else if visible.isEmpty {
-                Spacer()
-                Text(L10n.t("sftp.empty"))
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.fog)
-                Spacer()
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(visible) { entry in
-                            FileRow(entry: entry, selected: selected?.name == entry.name,
-                                    showSize: showSizeColumn, showDate: showDateColumn,
-                                    edited: editedPaths.contains(entry.fullPath(under: path)))
-                                .contentShape(Rectangle())
-                                .onDrag {
-                                    let payload = DragPayload(side: dragSide, name: entry.name,
-                                                              isDir: entry.isDir, panePath: path)
-                                    return NSItemProvider(item: payload.encoded as NSString,
-                                                          typeIdentifier: DragPayload.typeId)
-                                }
-                                .onTapGesture { selected = entry }
-                                .simultaneousGesture(
-                                    // 双击：开目录/传输文件（对齐 TreeRowView 已验收模式，
-                                    // onTapGesture(count:2) 挂外层会被单击手势吞掉）
-                                    TapGesture(count: 2).onEnded {
-                                        if entry.isDir {
-                                            onOpen(entry.fullPath(under: path))
-                                        } else {
-                                            if SettingsStore.shared.dblClickTransfer {
-                                                onTransfer(entry)
+        GeometryReader { geo in
+            let layout = FileColumnLayout(width: geo.size.width,
+                                          showSize: showSizeColumn,
+                                          showDate: showDateColumn)
+            let narrow = geo.size.width < 420
+            ZStack(alignment: .topTrailing) {
+                VStack(spacing: 0) {
+                    navBar(width: geo.size.width)
+                    if loading {
+                        headerRow(layout)
+                        Divider().overlay(p.line)
+                        Spacer()
+                        ProgressView()
+                            .tint(p.amber)
+                        Spacer()
+                    } else if visible.isEmpty {
+                        headerRow(layout)
+                        Divider().overlay(p.line)
+                        Spacer()
+                        Text(L10n.t("sftp.empty"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.fog)
+                        Spacer()
+                    } else {
+                        // 表头放进同一 ScrollView 并吸顶：滚动条占用宽度时与数据行仍共用同一有效宽度
+                        ScrollView {
+                            LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                                Section {
+                                    ForEach(visible) { entry in
+                                        let fullPath = entry.fullPath(under: path)
+                                        FileRow(entry: entry,
+                                                selected: selectedPath == fullPath,
+                                                layout: layout,
+                                                edited: editedPaths.contains(fullPath))
+                                            .contentShape(Rectangle())
+                                            .onDrag {
+                                                let payload = DragPayload(side: dragSide, name: entry.name,
+                                                                          isDir: entry.isDir, panePath: path)
+                                                return NSItemProvider(item: payload.encoded as NSString,
+                                                                      typeIdentifier: DragPayload.typeId)
                                             }
-                                        }
+                                            .onTapGesture {
+                                                // 保存完整路径：同名条目在不同目录/过滤变化后不会误用旧详情
+                                                selectedPath = fullPath
+                                            }
+                                            .simultaneousGesture(
+                                                // 双击：开目录/传输文件（对齐 TreeRowView 已验收模式，
+                                                // onTapGesture(count:2) 挂外层会被单击手势吞掉）
+                                                TapGesture(count: 2).onEnded {
+                                                    if entry.isDir {
+                                                        onOpen(entry.fullPath(under: path))
+                                                    } else {
+                                                        if SettingsStore.shared.dblClickTransfer {
+                                                            onTransfer(entry)
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                            .contextMenu {
+                                                // 右键操作直接使用当前行对象
+                                                contextItems(entry)
+                                            }
                                     }
-                                )
-                                .contextMenu {
-                                    contextItems(entry)
+                                } header: {
+                                    headerRow(layout)
+                                        .background(p.ink0)
+                                        .overlay(alignment: .bottom) {
+                                            Rectangle().fill(p.line).frame(height: 1)
+                                        }
                                 }
+                            }
+                        }
+                        .onDrop(of: [DragPayload.dropType, .fileURL], isTargeted: nil) { providers in
+                            handleDrop(providers)
                         }
                     }
+                    if let selected = selectedEntry {
+                        detailBar(selected)
+                    }
                 }
-                .onDrop(of: [DragPayload.dropType, .fileURL], isTargeted: nil) { providers in
-                    handleDrop(providers)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                .background(p.ink0)
+
+                // 窄栏「更多」菜单：弹层挂在面板顶层，点击空白关闭；宽栏不保留孤立菜单
+                if showMore, narrow {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { showMore = false }
+                    moreMenu
+                        .padding(.top, 32)
+                        .padding(.trailing, 8)
                 }
             }
+            .onChange(of: narrow) { isNarrow in
+                if !isNarrow { showMore = false }
+            }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(p.ink0)
+        // 切换目录清空选择
+        .onChange(of: path) { _ in
+            selectedPath = nil
+            showMore = false
+        }
+        // 刷新后同一完整路径按最新可见条目解析；删除、改名或被过滤后自动清空
+        // （加载期间 selectedEntry 因 loading 守卫不展示旧详情，但保留选中路径以便刷新后读新属性）
+        .onChange(of: visible) { current in
+            guard let selectedPath else { return }
+            if !current.contains(where: { $0.fullPath(under: path) == selectedPath }) {
+                self.selectedPath = nil
+            }
+        }
+    }
+
+    /// 选中详情：完整文件名、大小、完整时间与权限（窄栏主列表隐藏权限/缩短时间时在此核对）
+    private func detailBar(_ entry: FileEntry) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(entry.name)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(p.snow)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+            HStack(spacing: 10) {
+                if !entry.isDir {
+                    Text(FileFormat.size(entry.size))
+                }
+                Text(FileFormat.date(entry.mtime))
+                Text(FileFormat.permissionString(entry.permissions)
+                     + " (" + FileFormat.permission(entry.permissions) + ")")
+            }
+            .font(.system(size: 10.5, design: .monospaced))
+            .foregroundStyle(p.fog)
+            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(p.ink1)
+        .overlay(alignment: .top) {
+            Rectangle().fill(p.line).frame(height: 1)
+        }
     }
 
     /// 解析拖入载荷（对侧面板条目 + Finder 文件）
@@ -405,16 +500,21 @@ struct FilePaneView: View {
         return true
     }
 
-    private var navBar: some View {
-        HStack(spacing: 6) {
-            Text(title)
-                .font(.system(size: 11, design: .monospaced))
-                .tracking(2)
-                .foregroundStyle(p.fog)
+    private func navBar(width: CGFloat) -> some View {
+        let narrow = width < 420
+        return HStack(spacing: 6) {
+            if !narrow {
+                Text(title)
+                    .font(.system(size: 11, design: .monospaced))
+                    .tracking(2)
+                    .foregroundStyle(p.fog)
+            }
             PaneIconButton(title: "‹", disabled: false, action: onBack)
             PaneIconButton(title: "↑", disabled: path == "/", action: onUp)
-            PaneIconButton(title: L10n.t("sftp.home"), disabled: false, action: onHome)
-            PaneIconButton(title: L10n.t("sftp.newFolder"), disabled: false, action: onNewFolder)
+            if !narrow {
+                PaneIconButton(title: L10n.t("sftp.home"), disabled: false, action: onHome)
+                PaneIconButton(title: L10n.t("sftp.newFolder"), disabled: false, action: onNewFolder)
+            }
             PaneIconButton(title: L10n.t("sftp.refresh"), disabled: false, action: onRefresh)
             Spacer(minLength: 4)
             Text(path)
@@ -422,29 +522,98 @@ struct FilePaneView: View {
                 .foregroundStyle(p.fog)
                 .lineLimit(1)
                 .truncationMode(.head)
-                .frame(maxWidth: 220)
-            Toggle("", isOn: $showHidden)
-                .toggleStyle(.switch)
-                .tint(p.amber)
-                .labelsHidden()
-                .help(L10n.t("sftp.hidden"))
+                .frame(maxWidth: narrow ? .infinity : 220, alignment: narrow ? .trailing : .center)
+                .help(path)
+            if narrow {
+                moreButton
+            } else {
+                Toggle("", isOn: $showHidden)
+                    .toggleStyle(.switch)
+                    .tint(p.amber)
+                    .labelsHidden()
+                    .help(L10n.t("sftp.hidden"))
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(p.ink1)
     }
 
-    private var headerRow: some View {
+    private var moreButton: some View {
+        Button(action: { showMore.toggle() }) {
+            Text(L10n.t("sftp.more"))
+                .font(.system(size: 11))
+                .foregroundStyle(showMore ? p.amber : p.fog)
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radii.small)
+                        .stroke(showMore ? p.amber : p.line, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(L10n.t("sftp.more")))
+    }
+
+    private var moreMenu: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            moreMenuButton(L10n.t("sftp.home")) {
+                showMore = false
+                onHome()
+            }
+            moreMenuButton(L10n.t("sftp.newFolder")) {
+                showMore = false
+                onNewFolder()
+            }
+            Divider().overlay(p.line)
+            moreMenuButton(L10n.t(showHidden ? "sftp.hiddenOn" : "sftp.hiddenOff")) {
+                // 收纳隐藏文件开关并标明状态
+                showHidden.toggle()
+            }
+        }
+        .padding(4)
+        .frame(width: 176)
+        .background(RoundedRectangle(cornerRadius: Radii.menu).fill(p.ink2))
+        .overlay(RoundedRectangle(cornerRadius: Radii.menu).stroke(p.line, lineWidth: 1))
+        .shadow(color: Color.black.opacity(p.popShadow.opacity),
+                radius: p.popShadow.radius, y: p.popShadow.y)
+        .zIndex(40)
+    }
+
+    private func moreMenuButton(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(label)
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.snow)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func headerRow(_ layout: FileColumnLayout) -> some View {
         HStack(spacing: 0) {
             Text(L10n.t("sftp.col.name"))
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text(L10n.t("sftp.col.size"))
-                .frame(width: 80, alignment: .trailing)
-            Text(L10n.t("sftp.col.date"))
-                .frame(width: 120, alignment: .leading)
-                .padding(.leading, 10)
-            Text(L10n.t("sftp.col.mode"))
-                .frame(width: 78, alignment: .leading)
+            if layout.showSize {
+                Text(L10n.t("sftp.col.size"))
+                    .frame(width: layout.sizeWidth, alignment: .trailing)
+            }
+            if layout.showDate {
+                Text(L10n.t("sftp.col.date"))
+                    .frame(width: layout.dateWidth, alignment: .leading)
+                    .padding(.leading, 10)
+            }
+            if layout.showMode {
+                Text(L10n.t("sftp.col.mode"))
+                    .frame(width: layout.modeWidth, alignment: .leading)
+            }
         }
         .font(.system(size: 10, design: .monospaced))
         .tracking(1)
@@ -477,6 +646,33 @@ struct FilePaneView: View {
     }
 }
 
+/// 表头与行共用的自适应列宽：扣除滚动条与行内边距，优先保证文件名；
+/// 空间不足时缩短时间、把权限移入选中详情，并尊重用户关闭的大小/时间列。
+struct FileColumnLayout {
+    let showSize: Bool
+    let showDate: Bool
+    let showMode: Bool
+    let sizeWidth: CGFloat
+    let dateWidth: CGFloat
+    let modeWidth: CGFloat
+    /// 时间列是否为缩短格式
+    let compactDate: Bool
+
+    init(width: CGFloat, showSize: Bool, showDate: Bool) {
+        self.showSize = showSize
+        self.showDate = showDate
+        let content = max(0, width - 36) // 左右 12 内边距 + 12 滚动条预留
+        let sizeW: CGFloat = showSize ? 80 : 0
+        let dateW: CGFloat = showDate ? (content >= 420 ? 120 : 64) : 0
+        let modeAllowed = content >= 360 && (content - sizeW - dateW) >= 160
+        self.sizeWidth = sizeW
+        self.dateWidth = dateW
+        self.modeWidth = modeAllowed ? 78 : 0
+        self.showMode = modeAllowed
+        self.compactDate = showDate && content < 420
+    }
+}
+
 /// 面板小图标按钮（tl 风格：26 高 边框 line fog 12；hover amber）
 struct PaneIconButton: View {
     @Environment(\.palette) private var p
@@ -492,7 +688,7 @@ struct PaneIconButton: View {
                 .font(.system(size: 11))
                 .foregroundStyle(disabled ? p.dot : (hover ? p.amber : p.fog))
                 .padding(.horizontal, 8)
-                .frame(height: 22)
+                .frame(height: 24)
                 // 命中区必须覆盖整个按钮矩形（扩展后）——SwiftUI 默认只命中可见内容（字形 + 描边），
                 // 中央空白不响应，表现为「按钮看起来按了却没反应」（1.3.1 真机定位：20 次点击仅 3 次触发）
                 .contentShape(Rectangle())
@@ -513,8 +709,7 @@ struct FileRow: View {
     @Environment(\.palette) private var p
     let entry: FileEntry
     let selected: Bool
-    var showSize = true
-    var showDate = true
+    var layout = FileColumnLayout(width: 600, showSize: true, showDate: true)
     /// 有未回传的外部编辑修改
     var edited = false
 
@@ -540,23 +735,26 @@ struct FileRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if showSize {
+            if layout.showSize {
                 Text(entry.isDir ? "-" : FileFormat.size(entry.size))
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(p.fog)
-                    .frame(width: 80, alignment: .trailing)
+                    .frame(width: layout.sizeWidth, alignment: .trailing)
             }
-            if showDate {
-                Text(FileFormat.date(entry.mtime))
+            if layout.showDate {
+                Text(layout.compactDate ? FileFormat.shortDate(entry.mtime) : FileFormat.date(entry.mtime))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(p.fog)
-                    .frame(width: 120, alignment: .leading)
+                    .lineLimit(1)
+                    .frame(width: layout.dateWidth, alignment: .leading)
                     .padding(.leading, 10)
             }
-            Text(FileFormat.permissionString(entry.permissions))
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(p.fog)
-                .frame(width: 78, alignment: .leading)
+            if layout.showMode {
+                Text(FileFormat.permissionString(entry.permissions))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(p.fog)
+                    .frame(width: layout.modeWidth, alignment: .leading)
+            }
         }
         .padding(.horizontal, 12)
         .frame(height: 26)
@@ -662,7 +860,8 @@ struct RenameSheet: View {
     }
 
     var body: some View {
-        SquallModal(title: L10n.t("sftp.rename"), width: 360, onDismiss: onCancel) {
+        SquallModal(title: L10n.t("sftp.rename"), width: 360,
+                    adaptsToAvailable: false, onDismiss: onCancel) {
             VStack(spacing: 12) {
                 SquallTextField(placeholder: L10n.t("sftp.renamePlaceholder"), text: $name)
                 ModalButtonRow(
@@ -682,7 +881,8 @@ struct NewFolderSheet: View {
     @State private var name = ""
 
     var body: some View {
-        SquallModal(title: L10n.t("sftp.newFolder"), width: 360, onDismiss: onCancel) {
+        SquallModal(title: L10n.t("sftp.newFolder"), width: 360,
+                    adaptsToAvailable: false, onDismiss: onCancel) {
             VStack(spacing: 12) {
                 SquallTextField(placeholder: L10n.t("sftp.folderName"), text: $name)
                 ModalButtonRow(

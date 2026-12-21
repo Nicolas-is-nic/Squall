@@ -1,0 +1,6 @@
+{"file":".trellis/spec/macos/index.md","reason":"核对隔离验证、构建和完成条件。"}
+{"file":".trellis/spec/macos/l10n-and-theme.md","reason":"检查明暗主题和中英文布局。"}
+{"file":".trellis/spec/macos/swiftui-and-state.md","reason":"检查命中范围、弹层互斥和状态保留。"}
+{"file":".trellis/tasks/12-21-ui-polish/research/Mac界面走查.md","reason":"按走查编号对照原始表现，区分实测和推断。"}
+{"file":".trellis/spec/macos/storage.md","reason":"核实书签、偏好与传输历史隔离要求。"}
+{"file":".trellis/tasks/12-21-ui-polish/implement.md","reason":"按三批逐项复验操作结果、失败分支和跨页面状态。"}

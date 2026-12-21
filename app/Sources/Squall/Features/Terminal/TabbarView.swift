@@ -3,8 +3,7 @@ import UniformTypeIdentifiers
 
 // MARK: - Tab 条（5.3 tabbar）
 
-/// 高 40，ink1 底，下边框 1px line，横向 padding 10，元素间距 6。
-/// 布局：连接管理器钮 | tab 列表（横向滚动）| 新建钮 | 弹性空隙 | 昼夜切换。
+/// 标签栏高 40 点，右侧快速命令紧跟分屏，侧栏开合时保持原位。
 struct TabbarView: View {
     @Environment(\.palette) private var p
     @ObservedObject var theme = ThemeManager.shared
@@ -24,6 +23,10 @@ struct TabbarView: View {
     /// 预设下拉是否展开（按钮高亮用；下拉本体由主窗口承载）
     var splitMenuOpen = false
     var onToggleSplitMenu: () -> Void = {}
+    /// 快速命令侧栏入口（终端页可用；首页/SFTP 置灰占位，保持固定位置）
+    var quickCommandsAvailable = false
+    var quickCommandsActive = false
+    var onToggleQuickCommands: () -> Void = {}
     let onSelect: (UUID) -> Void
     let onClose: (UUID) -> Void
     /// 右键重命名入口
@@ -39,18 +42,24 @@ struct TabbarView: View {
     @State private var draggedTabID: UUID?
 
     var body: some View {
-        HStack(spacing: 6) {
-            managerButton
-            tabsStrip
-            newTabButton
-            Spacer(minLength: 0)
-            sftpButton
-            tunnelButton
-            splitButton
-            themeButton
+        GeometryReader { geo in
+            // 窄窗先收起隧道类型和主题文字，为活动标签保留空间。
+            let compact = geo.size.width < 900
+            HStack(spacing: 6) {
+                managerButton
+                tabsStrip.frame(minWidth: 112)
+                newTabButton
+                Spacer(minLength: 0)
+                sftpButton
+                tunnelButton(showKind: !compact)
+                splitButton
+                quickCommandsButton
+                themeButton(showText: !compact)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity)
+            .frame(height: LayoutMetrics.tabbarHeight)
         }
-        .padding(.horizontal, 10)
-        .frame(maxWidth: .infinity)
         .frame(height: LayoutMetrics.tabbarHeight)
         .background(p.ink1)
         .overlay(alignment: .bottom) {
@@ -58,7 +67,7 @@ struct TabbarView: View {
         }
     }
 
-    // MARK: 连接管理器按钮（5.3 mgr-btn）
+    // MARK: 连接管理器按钮
 
     @State private var mgrHover = false
 
@@ -170,11 +179,13 @@ struct TabbarView: View {
 
     @State private var tunnelHover = false
 
-    private var tunnelButton: some View {
+    private func tunnelButton(showKind: Bool) -> some View {
         Button(action: onToggleTunnels) {
-            HStack(spacing: 6) {
-                Text("L/R/D")
-                    .font(.system(size: 11, design: .monospaced))
+            HStack(spacing: showKind ? 6 : 0) {
+                if showKind {
+                    Text("L/R/D")
+                        .font(.system(size: 11, design: .monospaced))
+                }
                 Text(L10n.t("tunnel.toggle"))
                     .font(.system(size: 12))
             }
@@ -217,20 +228,63 @@ struct TabbarView: View {
         .accessibilityLabel(Text(L10n.t("split.toggle")))
     }
 
-    // MARK: 昼夜切换（5.3 theme-btn：高 26 药丸；亮色显「黑夜」+月亮，暗色显「白天」+太阳）
+    // MARK: 快速命令侧栏入口（位于「分屏」与主题之间；首页/SFTP 置灰占位且不高亮）
+
+    @State private var quickCmdHover = false
+
+    private var quickCommandsButton: some View {
+        let active = quickCommandsAvailable && quickCommandsActive
+        let highlighted = active || (quickCommandsAvailable && quickCmdHover)
+        let prompt = Text(verbatim: ">_")
+            .font(FontAssets.plexMono(12).bold())
+            .foregroundStyle(quickCommandsAvailable ? p.amber : p.dot)
+        return Button(action: onToggleQuickCommands) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    prompt
+                    Text(L10n.t("quickcmd.title"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(!quickCommandsAvailable ? p.dot : (highlighted ? p.amber : p.snow))
+                }
+                .padding(.horizontal, 10)
+                .fixedSize()
+                prompt.frame(width: 32)
+            }
+            .frame(height: LayoutMetrics.themeBtnHeight)
+            .background(Capsule().fill(active ? p.quickCommandActiveBg : p.ink2))
+            .overlay(Capsule().strokeBorder(highlighted ? p.amber : p.line, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
+        .disabled(!quickCommandsAvailable)
+        .onHover { quickCmdHover = $0 }
+        .animation(p.hoverAnimation, value: quickCmdHover)
+        .help(L10n.t("quickcmd.title"))
+        .accessibilityLabel(Text(L10n.t("quickcmd.title")))
+    }
+
+    // MARK: 昼夜切换
 
     @State private var themeHover = false
 
-    private var themeButton: some View {
+    private var themeTitle: String {
+        theme.kind == .light ? L10n.t("theme.toLight") : L10n.t("theme.toDark")
+    }
+
+    private func themeButton(showText: Bool) -> some View {
         Button(action: { theme.toggle() }) {
-            HStack(spacing: 6) {
+            HStack(spacing: showText ? 6 : 0) {
                 SquallIcon(kind: theme.kind == .light ? .moon : .sun, side: 12)
-                Text(theme.kind == .light ? L10n.t("theme.toLight") : L10n.t("theme.toDark"))
-                    .font(.system(size: 12))
+                if showText {
+                    Text(themeTitle)
+                        .font(.system(size: 12))
+                        .fixedSize()
+                }
             }
             .fixedSize()
             .foregroundStyle(themeHover ? p.amber : p.fog)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, showText ? 12 : 8)
             .frame(height: LayoutMetrics.themeBtnHeight)
             .overlay(Capsule().stroke(themeHover ? p.amber : p.line, lineWidth: 1))
             .contentShape(Rectangle())
@@ -238,7 +292,8 @@ struct TabbarView: View {
         .buttonStyle(.plain)
         .onHover { themeHover = $0 }
         .animation(p.hoverAnimation, value: themeHover)
-        .accessibilityLabel(Text(L10n.t("theme.toLight")))
+        .help(themeTitle)
+        .accessibilityLabel(Text(themeTitle))
     }
 }
 
@@ -258,22 +313,30 @@ struct TabChipView: View {
     @State private var closeHover = false
 
     var body: some View {
-        HStack(spacing: 7) {
-            // 状态点：6px，激活 signal + 光晕，默认 dot
-            Circle()
-                .fill(selected ? p.signal : p.dot)
-                .frame(width: 6, height: 6)
-                .shadow(color: selected ? p.signal.opacity(0.9) : .clear, radius: 3)
+        HStack(spacing: 0) {
+            // 切换区与关闭钮为平级区域：切换手势只挂在主体上，点关闭钮不会触发选中
+            HStack(spacing: 7) {
+                // 状态点：6px，激活 signal + 光晕，默认 dot
+                Circle()
+                    .fill(selected ? p.signal : p.dot)
+                    .frame(width: 6, height: 6)
+                    .shadow(color: selected ? p.signal.opacity(0.9) : .clear, radius: 3)
 
-            Text(title)
-                .font(.system(size: 12))
-                .foregroundStyle(selected ? p.snow : p.fog)
-                .lineLimit(1)
-                .frame(maxWidth: 140, alignment: .leading)
+                Text(title)
+                    .font(.system(size: 12))
+                    .foregroundStyle(selected ? p.snow : p.fog)
+                    .lineLimit(1)
+                    .frame(maxWidth: 140, alignment: .leading)
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 7)
+            .frame(height: LayoutMetrics.tabHeight)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onSelect)
 
             closeButton
         }
-        .padding(.horizontal, 12)
+        .padding(.trailing, 12)
         .frame(height: LayoutMetrics.tabHeight)
         .background(
             RoundedRectangle(cornerRadius: Radii.tab)
@@ -286,7 +349,6 @@ struct TabChipView: View {
         )
         .contentShape(Rectangle())
         .onHover { rowHover = $0 }
-        .onTapGesture(perform: onSelect)
         .contextMenu {
             Button(L10n.t("tab.rename")) { onRename() }
             Button(L10n.t("ctx.cloneTab")) { onClone() }
@@ -305,7 +367,8 @@ struct TabChipView: View {
             Text("×")
                 .font(.system(size: 13))
                 .foregroundStyle(closeHover ? p.closeHoverText : p.fog)
-                .frame(width: LayoutMetrics.tabCloseSize, height: LayoutMetrics.tabCloseSize)
+                // 命中区 22×22，视觉中心仍保持紧凑；独立占位不侵占切换与拖动区域
+                .frame(width: 22, height: 22)
                 .background(
                     RoundedRectangle(cornerRadius: Radii.small)
                         .fill(closeHover ? p.closeHoverBg : Color.clear)

@@ -11,13 +11,15 @@ struct SplitPresetPicker: View {
 
     @State private var hovered: SplitPreset?
 
-    private let tileW: CGFloat = 72
-    private let tileH: CGFloat = 44
-    private let gap: CGFloat = 6
-    private let pad: CGFloat = 10
-    private let columns = 3
+    static let tileW: CGFloat = 80
+    static let tileH: CGFloat = 48
+    static let gap: CGFloat = 6
+    static let pad: CGFloat = 10
+    static let columns = 3
+    /// 面板内容宽度与窗口定位共用同一尺寸来源
+    static let panelWidth: CGFloat = tileW * CGFloat(columns) + gap * CGFloat(columns - 1) + pad * 2
     /// 缩略图尺寸（磁贴内缩 4，底部留文字行）
-    private let thumbW: CGFloat = 64
+    private let thumbW: CGFloat = 72
     private let thumbH: CGFloat = 22
 
     var body: some View {
@@ -28,14 +30,15 @@ struct SplitPresetPicker: View {
                 .foregroundStyle(p.fog)
                 .padding(.leading, 2)
 
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(tileW), spacing: gap), count: columns),
-                      alignment: .leading, spacing: gap) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(Self.tileW), spacing: Self.gap), count: Self.columns),
+                      alignment: .leading, spacing: Self.gap) {
                 ForEach(SplitPreset.allCases) { preset in
                     tile(preset)
                 }
             }
         }
-        .padding(pad)
+        .padding(Self.pad)
+        .frame(width: Self.panelWidth, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: Radii.menu)
                 .fill(p.ink2)
@@ -59,12 +62,13 @@ struct SplitPresetPicker: View {
                     .frame(width: thumbW, height: thumbH)
                     .padding(.top, 4)
                 Text(preset.label)
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(isCurrent ? p.amber : p.fog)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.82)
                     .padding(.bottom, 4)
             }
-            .frame(width: tileW, height: tileH)
+            .frame(width: Self.tileW, height: Self.tileH)
             .background(
                 RoundedRectangle(cornerRadius: 4)
                     .fill((isCurrent || isHover) ? p.ink1 : p.ink0)

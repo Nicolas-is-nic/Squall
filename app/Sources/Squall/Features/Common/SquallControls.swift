@@ -97,6 +97,8 @@ struct SquallTextField: View {
     let placeholder: String
     @Binding var text: String
     var secure = false
+    /// 等宽字体（命令文本等场景）
+    var mono = false
 
     @State private var focused = false
     @FocusState private var keyFocused: Bool
@@ -106,7 +108,7 @@ struct SquallTextField: View {
             // 自绘占位符：系统默认灰色在深浅主题下都过暗（「点了没反应」同类的可见性问题）
             if text.isEmpty {
                 Text(placeholder)
-                    .font(.system(size: 12.5))
+                    .font(mono ? FontAssets.plexMono(12.5) : .system(size: 12.5))
                     .foregroundStyle(p.fog)
                     .allowsHitTesting(false)
             }
@@ -120,7 +122,7 @@ struct SquallTextField: View {
                 }
             }
         }
-        .font(.system(size: 12.5))
+        .font(mono ? FontAssets.plexMono(12.5) : .system(size: 12.5))
         .foregroundStyle(p.snow)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)

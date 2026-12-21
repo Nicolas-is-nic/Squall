@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - 连接管理器弹窗（5.5 mgr）
 //
-// 860×62vh 居中浮层：ink2 底 边框 line 圆角 8 大阴影；工具条 + 树/表单双栏 + 底栏。
+// 窗口自适应宽度×62vh 居中浮层：ink2 底 边框 line 圆角 8 大阴影；工具条 + 树/表单双栏 + 底栏。
 // 呈现方式：MainWindowView 顶层遮罩浮层（非系统 sheet），出现 0.12s scale 淡入。
 
 struct ConnectionManagerView: View {
@@ -13,6 +13,8 @@ struct ConnectionManagerView: View {
     var startInNewMode = false
     /// 右上角关闭（nil = 不显示关闭钮；1.3.0 真机反馈：此前只能 Esc 退出）
     var onClose: (() -> Void)? = nil
+    /// 当前窗口可承载的最大高度（由外层按窗口尺寸传入，上下保留安全间距）
+    var maxHeight: CGFloat = .infinity
 
     /// 选中态：书签编辑 / 文件夹 / 新建主机草稿
     enum Selection: Equatable {
@@ -28,6 +30,8 @@ struct ConnectionManagerView: View {
     /// 新建/编辑表单草稿
     @State private var draft: Bookmark?
     @State private var draftPassword = ""
+    /// 正在编辑的既有书签 id（nil 表示新建草稿）；用于删除后清理失效草稿
+    @State private var editingBookmarkID: UUID?
     /// 新建文件夹输入弹层
     @State private var showFolderInput = false
     @State private var newFolderName = ""
@@ -36,7 +40,7 @@ struct ConnectionManagerView: View {
     /// 书签导入/导出弹窗（方案 B）
     @State private var showExport = false
     @State private var showImport = false
-    /// 行内 × 的删除请求（书签/含连接文件夹二次确认由外层 ManagerOverlay 呈现）
+    /// 行内「删除」按钮的删除请求（书签/含连接文件夹二次确认由外层 ManagerOverlay 呈现）
     var onDeleteRequest: ((DeleteRequest) -> Void)? = nil
 
     var body: some View {
@@ -57,6 +61,12 @@ struct ConnectionManagerView: View {
                         // （残留会让再点同行不触发 onChange；密码残留会被新建表单预填，review P1-2）
                         onCancel: { closeForm() },
                         onSave: { saved in
+                            // 正在编辑的既有书签若已在别处被删除，禁止把旧草稿当作新建/更新写回
+                            if let editing = editingBookmarkID,
+                               !bookmarks.bookmarks.contains(where: { $0.id == editing }) {
+                                closeForm()
+                                return
+                            }
                             do {
                                 try bookmarks.save(saved.bookmark, password: saved.password)
                                 closeForm()
@@ -71,17 +81,18 @@ struct ConnectionManagerView: View {
             }
             footer
         }
-        .frame(width: 860, height: preferredHeight)
+        .frame(maxWidth: 860)
+        .frame(height: preferredHeight)
         .background(
             RoundedRectangle(cornerRadius: Radii.panel)
                 .fill(p.ink2)
+                .shadow(color: Color.black.opacity(p.modalShadow.opacity),
+                        radius: p.modalShadow.radius, y: p.modalShadow.y)
         )
         .overlay(
             RoundedRectangle(cornerRadius: Radii.panel)
                 .stroke(p.line, lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(p.modalShadow.opacity),
-                radius: p.modalShadow.radius, y: p.modalShadow.y)
         .overlay {
             // 新建文件夹命名弹窗：居中模态（原 toolbar 右上小浮层会被树区遮挡且位置偏角落）
             if showFolderInput {
@@ -100,6 +111,7 @@ struct ConnectionManagerView: View {
                     .zIndex(40)
             }
         }
+        .padding(.horizontal, 20)
         .onAppear {
             if startInNewMode { selected = .newBookmark }
             // 进入管理器默认全部展开（文件夹行为已收敛为：单击行即切换展开/收起）
@@ -108,14 +120,56 @@ struct ConnectionManagerView: View {
         .onChange(of: selected) { newValue in
             syncDraft(with: newValue)
         }
+        // 删除成功后按书签库实际结果清理失效选择、草稿和预填分类；
+        // 取消、失败或删除无关项时仍有效的编辑内容不受影响
+        .onChange(of: bookmarks.bookmarks) { _ in reconcileAfterDataChange() }
+        .onChange(of: bookmarks.emptyFolders) { _ in reconcileAfterDataChange() }
     }
 
-    /// 高 62vh（5.5）
+    /// 书签/文件夹数据变化后的状态收口
+    private func reconcileAfterDataChange() {
+        let validFolders = Set(bookmarks.allCategories)
+        let ids = Set(bookmarks.bookmarks.map(\.id))
+        // 编辑中的书签被删除：关闭表单并清掉选择、草稿和临时密码，旧草稿不得作为新建再次保存
+        if let editing = editingBookmarkID, !ids.contains(editing) {
+            closeForm()
+        }
+        // 选中的书签已不存在：清除选择
+        if case .bookmark(let id) = selected, !ids.contains(id) {
+            selected = nil
+            if editingBookmarkID == id {
+                closeForm()
+            }
+        }
+        // 选中的文件夹已不存在：清除失效的文件夹选择
+        if case .folder(let name) = selected, !validFolders.contains(name) {
+            selected = nil
+            if draft == nil || editingBookmarkID == nil {
+                draft = nil
+                draftPassword = ""
+            }
+        }
+        // 待预填分类失效：清掉预填分类（真正的新建草稿仍保留，仅回到未分组）
+        if let pending = pendingCategory, !validFolders.contains(pending) {
+            pendingCategory = nil
+            if editingBookmarkID == nil, draft != nil, draft?.category == pending {
+                draft?.category = nil
+            }
+        }
+    }
+
+    /// 目标高度约 62vh，同时受当前窗口可用高度限制（上下安全间距）
     private var preferredHeight: CGFloat {
-        (NSScreen.main?.visibleFrame.height ?? 900) * 0.62
+        let desired = (NSScreen.main?.visibleFrame.height ?? 900) * 0.62
+        return max(320, min(desired, maxHeight))
     }
 
-    // MARK: 工具条 mg-tools：下边框 line，padding 10 4，间距 8
+    /// 搜索条件是否生效
+    private var searching: Bool {
+        !searchText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    // MARK: 工具栏
 
     private var toolbar: some View {
         HStack(spacing: 8) {
@@ -134,9 +188,9 @@ struct ConnectionManagerView: View {
             ManagerToolButton(title: L10n.t("secret.import.short"), icon: .folderOpen) {
                 showImport = true
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 12)
             searchField
-                .frame(width: 240)
+                .layoutPriority(1)
             if let onClose {
                 PaneIconButton(title: "×", disabled: false, action: onClose)
                     .help(L10n.t("common.close"))
@@ -144,23 +198,33 @@ struct ConnectionManagerView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .frame(height: 46)
         .overlay(alignment: .bottom) {
             Rectangle().fill(p.line).frame(height: 1)
         }
     }
 
-    /// 搜索框 mg-search：弹性宽 高 26 全圆角 14 底 ink0 聚焦 wave
+    /// 搜索框随工具栏的剩余空间收窄。
     private var searchField: some View {
-        TextField(L10n.t("mgr.search.ph"), text: $searchText)
-            .textFieldStyle(.plain)
-            .font(.system(size: 12))
-            .foregroundStyle(p.snow)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(p.ink0))
-            .overlay(Capsule().stroke(p.line, lineWidth: 1))
-            .frame(width: 240)
+        ZStack(alignment: .leading) {
+            if searchText.isEmpty {
+                Text(L10n.t("mgr.search.ph"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.fog)
+                    .lineLimit(1)
+                    .allowsHitTesting(false)
+            }
+            TextField("", text: $searchText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(p.snow)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 26)
+        .background(Capsule().fill(p.ink0))
+        .overlay(Capsule().stroke(p.line, lineWidth: 1))
+        .frame(minWidth: 180, idealWidth: 240, maxWidth: 240)
+        .accessibilityLabel(Text(L10n.t("mgr.search.ph")))
     }
 
     /// 文件夹命名输入（居中模态 5.10：遮罩 + Esc/点遮罩关闭）
@@ -191,7 +255,7 @@ struct ConnectionManagerView: View {
         showFolderInput = false
     }
 
-    // MARK: 树区 mg-tree：ink0 底 边框 line 圆角 6 margin 10 padding 8
+    // MARK: 连接树
 
     private var treeColumn: some View {
         Group {
@@ -213,11 +277,11 @@ struct ConnectionManagerView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: Radii.panel)
                 .fill(p.ink0)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: Radii.panel)
                 .stroke(p.line, lineWidth: 1)
         )
         .padding(.horizontal, 14)
@@ -226,11 +290,11 @@ struct ConnectionManagerView: View {
 
     /// 树区空态：图标 + 引导文案（复用树盒描边样式，居中呈现）
     private func emptyState(text: String) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             SquallIcon(kind: .folderOpen, side: 28)
                 .foregroundStyle(p.fog)
             Text(text)
-                .font(.system(size: 12))
+                .font(.system(size: 13))
                 .foregroundStyle(p.fog)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -240,7 +304,7 @@ struct ConnectionManagerView: View {
 
     private var footer: some View {
         HStack {
-            // 空态下「双击连接」提示无意义，隐藏（行高由 padding 保持不变）
+            Spacer(minLength: 0)
             if !bookmarks.bookmarks.isEmpty {
                 Text(L10n.t("mgr.foot.tip"))
                     .font(.system(size: 12))
@@ -248,7 +312,7 @@ struct ConnectionManagerView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .frame(height: 34)
         .overlay(alignment: .top) {
             Rectangle().fill(p.line).frame(height: 1)
         }
@@ -257,7 +321,7 @@ struct ConnectionManagerView: View {
     // MARK: 树数据：空文件夹 + 分类文件夹 + 未分组书签
 
     private var topLevelNodes: [TreeNode] {
-        let query = searchText.lowercased()
+        let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
         let filtered = query.isEmpty ? bookmarks.bookmarks : bookmarks.bookmarks.filter {
             $0.title.lowercased().contains(query)
                 || $0.host.lowercased().contains(query)
@@ -296,20 +360,22 @@ struct ConnectionManagerView: View {
     private func nodeRow(_ node: TreeNode, depth: Int) -> some View {
         switch node {
         case .folder(let name, let children):
-            let expanded = expandedFolders.contains(name)
+            // 搜索命中折叠分组时临时展开，不写回原展开集合；清空搜索即恢复原折叠状态
+            let expanded = searching || expandedFolders.contains(name)
+            let total = bookmarks.bookmarks.filter { $0.category == name }.count
             VStack(spacing: 1) {
                 TreeRowView(
-                    kind: .folder(expanded: expanded, name: name, count: children.count),
+                    kind: .folder(expanded: expanded, name: name, count: children.count, total: total),
                     depth: depth,
                     selected: selected == .folder(name),
                     query: searchText,
                     onTap: {
-                        // 点文件夹：选中并展开/收起（选中态供新建主机预填分类）
+                        // 点文件夹：始终可选中并用于新建预填；搜索态点击不写回原展开集合
                         selected = .folder(name)
-                        toggleFolder(name)
+                        if !searching { toggleFolder(name) }
                     },
                     onDelete: {
-                        // 有连接的文件夹 → 二次确认级联删除；空文件夹直接删
+                        // 有连接的文件夹 → 二次确认级联删除（按全组计数）；空文件夹直接删
                         let count = bookmarks.bookmarks.filter { $0.category == name }.count
                         if count > 0, let cb = onDeleteRequest {
                             cb(.folder(name: name, count: count))
@@ -374,6 +440,7 @@ struct ConnectionManagerView: View {
         selected = .bookmark(bookmark.id)
         draft = nil
         draftPassword = ""   // 防上一书签密码残留进后续新建表单（review P1-2）
+        editingBookmarkID = nil
     }
 
     /// 打开编辑表单（行内「编辑」按钮）：装载完整草稿 + 密码
@@ -381,6 +448,7 @@ struct ConnectionManagerView: View {
         selected = .bookmark(bookmark.id)
         draft = bookmark
         draftPassword = bookmarks.password(for: bookmark)
+        editingBookmarkID = bookmark.id
     }
 
     /// 关闭编辑表单：三态一起清（selected 残留致 onChange 不触发；密码残留致错存，review P1-2）
@@ -388,6 +456,7 @@ struct ConnectionManagerView: View {
         draft = nil
         selected = nil
         draftPassword = ""
+        editingBookmarkID = nil
     }
 
     /// 选中态 → 表单草稿（注意：.bookmark 只选中不装载表单，装载由 editHost 直接驱动）
@@ -397,18 +466,20 @@ struct ConnectionManagerView: View {
             break
         case .newBookmark:
             // 新建：空白草稿（端口默认 22，用户名不预填）；选中文件夹时分类预填
+            editingBookmarkID = nil
             draftPassword = ""   // 清上一书签装载的密码（review P1-2）
             draft = Bookmark(title: "", host: "", port: 22,
                              username: "", authKind: "password")
             draft?.category = pendingCategory
         case .folder, .none:
+            editingBookmarkID = nil
             draft = nil
             draftPassword = ""   // 同 P1-2
         }
     }
 }
 
-// MARK: - 工具条小按钮（5.5 tl：高 26 padding 0 9 边框 line 圆角 5 图标+文字；hover 文字与边框 amber）
+// MARK: - 工具栏按钮
 
 struct ManagerToolButton: View {
     @Environment(\.palette) private var p
@@ -420,8 +491,8 @@ struct ManagerToolButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                SquallIcon(kind: icon, side: 11)
+            HStack(spacing: 5) {
+                SquallIcon(kind: icon, side: 12)
                 Text(title)
                     .font(.system(size: 12))
             }
@@ -448,6 +519,8 @@ struct RowActionButton: View {
     @Environment(\.palette) private var p
     let label: String
     let danger: Bool
+    /// 仅连接树使用带边框的文字按钮，跳板操作保留紧凑样式。
+    var boxed: Bool = false
     let action: () -> Void
 
     @State private var hover = false
@@ -455,26 +528,40 @@ struct RowActionButton: View {
     var body: some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 11))
-                .foregroundStyle(hover ? (danger ? p.alert : p.amber) : p.fog)
-                .padding(.horizontal, 4)
+                .font(.system(size: 12))
+                .lineLimit(1)
+                .foregroundStyle(foreground)
+                .padding(.horizontal, 5)
+                .frame(minWidth: boxed ? 48 : 24, minHeight: 26)
+                .background {
+                    if boxed {
+                        RoundedRectangle(cornerRadius: Radii.button).fill(p.ink1)
+                    }
+                }
+                .overlay {
+                    if boxed {
+                        RoundedRectangle(cornerRadius: Radii.button)
+                            .strokeBorder(hover ? foreground : p.line, lineWidth: 1)
+                    }
+                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
         .animation(p.hoverAnimation, value: hover)
     }
+    private var foreground: Color {
+        hover ? (danger ? p.alert : p.amber) : p.fog
+    }
 }
 
-// MARK: - 树行（5.5 tnode）：高 26 padding 4 8 圆角 5 间距 7 12.5px
-//
-// hover 底 ink2；选中 ink2 + 内描边 1px wave；搜索命中文字底 searchHitBg。
+// MARK: - 连接树行
 
 struct TreeRowView: View {
     @Environment(\.palette) private var p
 
     enum Kind {
-        case folder(expanded: Bool, name: String, count: Int)
+        case folder(expanded: Bool, name: String, count: Int, total: Int)
         case host(Bookmark)
     }
 
@@ -491,25 +578,35 @@ struct TreeRowView: View {
 
     @State private var hover = false
 
+    /// 操作列固定预留宽度：悬停或选中只切换可见性，不移动名称与账号列
+    private let actionColumnWidth: CGFloat = 102
+    private let accountColumnWidth: CGFloat = 90
+
     var body: some View {
-        // 行主体仍是 Button（onTapGesture 在本层级被吞，Button 可靠）；但行尾操作按钮必须
-        // 放在 Button 之外——嵌套按钮点击时内外两个 action 都会触发（实测），点「编辑」会被
-        // 外层 onTap 的 selectHost 立刻清掉 draft，表单永远打不开
-        HStack(spacing: 7) {
+        // 行主体、账号与操作平级排布：操作按钮不在主体 Button 内，点击不会触发选中/连接；
+        // 双击手势只挂在主体上，点在操作区或账号列不会触发连接。
+        HStack(spacing: 10) {
             Button(action: onTap) {
                 HStack(spacing: 7) {
                     leadingPart
                     middlePart
                     Spacer(minLength: 0)
                 }
+                .padding(.leading, CGFloat(depth) * 14)
+                .frame(height: 32)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            trailingPart
+            .simultaneousGesture(
+                TapGesture(count: 2).onEnded {
+                    if case .host = kind { onDoubleTap() }
+                }
+            )
+
+            usernameColumn
+            actionsColumn
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .padding(.leading, CGFloat(depth) * 14)
         .background(
             RoundedRectangle(cornerRadius: Radii.button)
                 .fill(rowBackground)
@@ -521,8 +618,6 @@ struct TreeRowView: View {
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .animation(p.hoverAnimation, value: hover)
-        // 双击连接：手势挂在行容器（非 Button 本体），单击选中（不开表单）后第二击触发连接
-        .simultaneousGesture(TapGesture(count: 2).onEnded { onDoubleTap() })
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(accessibilityText))
         .accessibilityAddTraits(.isButton)
@@ -531,15 +626,17 @@ struct TreeRowView: View {
 
     private var rowBackground: Color {
         if selected { return p.ink2 }
-        return hover ? p.ink2.opacity(0.6) : Color.clear
+        return hover ? p.ink2 : Color.clear
     }
+
+    /// 操作按钮仅悬停或选中时显示，隐藏时不参与命中
+    private var actionsVisible: Bool { hover || selected }
 
     // 前置：展开箭头（叶子隐藏）/ 图标
     @ViewBuilder
     private var leadingPart: some View {
         switch kind {
-        case .folder(let expanded, _, _):
-            // 箭头 12px 宽位，▸ 展开 90° 旋转 0.15s（5.5）
+        case .folder(let expanded, _, _, _):
             Text("▸")
                 .font(.system(size: 9))
                 .foregroundStyle(p.fog)
@@ -549,9 +646,7 @@ struct TreeRowView: View {
             SquallIcon(kind: .folder, side: 12)
                 .foregroundStyle(p.amber)
         case .host:
-            Text(" ")
-                .font(.system(size: 9))
-                .frame(width: 12)
+            Color.clear.frame(width: 12, height: 1)
             SquallIcon(kind: .desktop, side: 12)
                 .foregroundStyle(p.fog)
         }
@@ -560,58 +655,80 @@ struct TreeRowView: View {
     @ViewBuilder
     private var middlePart: some View {
         switch kind {
-        case .folder(_, let name, let count):
+        case .folder(_, let name, let count, let total):
             Text(highlighted(name))
-                .font(.system(size: 12.5))
+                .font(.system(size: 13))
                 .foregroundStyle(p.amber)
                 .lineLimit(1)
-            // 计数徽标：IBM Plex Mono 11，暗 #4d5b72 / 亮 fog
-            Text("\(count)")
+            // 计数徽标：搜索态显示「匹配数/总数」，否则显示总数
+            Text(searching ? "\(count)/\(total)" : "\(count)")
                 .font(FontAssets.plexMono(11))
-                .foregroundStyle(p.tertiaryText)
+                .foregroundStyle(p.fog)
+                .fixedSize()
         case .host(let bookmark):
             Text(highlighted(bookmark.title))
-                .font(.system(size: 12.5))
+                .font(.system(size: 14))
                 .foregroundStyle(p.snow)
                 .lineLimit(1)
+                .truncationMode(.middle)
+                .help(bookmark.title)
         }
     }
 
     @ViewBuilder
-    private var trailingPart: some View {
+    private var usernameColumn: some View {
         switch kind {
         case .folder:
-            // 空文件夹 hover 显示删除
-            if hover {
-                RowActionButton(label: "×", danger: true, action: onDelete)
-            }
+            EmptyView()
         case .host(let bookmark):
-            // 行内悬浮操作（编辑/删除）：默认透明度 0，行 hover 显现；删除 hover 变 alert
-            if hover {
-                RowActionButton(label: L10n.t("common.edit"), danger: false, action: onEdit)
-                RowActionButton(label: "×", danger: true, action: onDelete)
-            }
-            // 用户名右对齐 fog 11
             Text(bookmark.username)
-                .font(.system(size: 11))
+                .font(.system(size: 12))
                 .foregroundStyle(p.fog)
                 .lineLimit(1)
-                .frame(maxWidth: 90, alignment: .trailing)
+                .truncationMode(.middle)
+                .frame(width: accountColumnWidth, alignment: .trailing)
+                .help(bookmark.username)
         }
+    }
+
+    private var actionsColumn: some View {
+        HStack(spacing: 6) {
+            if case .host = kind {
+                RowActionButton(label: L10n.t("common.edit"), danger: false, boxed: true, action: onEdit)
+                    .help(L10n.t("common.edit"))
+                    .accessibilityLabel(Text(L10n.t("common.edit")))
+            }
+            RowActionButton(label: L10n.t("common.delete"), danger: true, boxed: true, action: onDelete)
+                .help(L10n.t("common.delete"))
+                .accessibilityLabel(Text(L10n.t("common.delete")))
+        }
+        .frame(width: actionColumnWidth, alignment: .trailing)
+        // 账号右缘到首个按钮约 18pt（外层 HStack spacing 10 + 8）
+        .padding(.leading, 8)
+        .opacity(actionsVisible ? 1 : 0)
+        .allowsHitTesting(actionsVisible)
+        .accessibilityHidden(!actionsVisible)
+    }
+
+    private var searching: Bool {
+        !query.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     private var accessibilityText: String {
         switch kind {
-        case .folder(_, let name, let count): return "\(name) \(count)"
-        case .host(let b): return "\(b.title) \(b.host)"
+        case .folder(_, let name, let count, let total):
+            return searching ? "\(name) \(count)/\(total)" : "\(name) \(count)"
+        case .host(let b):
+            return "\(b.title) \(b.host) \(b.username)"
         }
     }
 
     /// 搜索命中高亮：命中文字底 searchHitBg（5.5）
     private func highlighted(_ text: String) -> AttributedString {
         var attr = AttributedString(text)
-        guard !query.isEmpty, let range = attr.range(of: query,
-                                                     options: .caseInsensitive) else {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty, let range = attr.range(of: q,
+                                                options: .caseInsensitive) else {
             return attr
         }
         attr[range].backgroundColor = p.searchHitBg
@@ -625,7 +742,7 @@ private struct FolderRowContextMenu: ViewModifier {
     let onNewInFolder: ((String) -> Void)?
 
     func body(content: Content) -> some View {
-        if case .folder(_, let name, _) = kind {
+        if case .folder(_, let name, _, _) = kind {
             content.contextMenu {
                 Button { onNewInFolder?(name) } label: {
                     Text(L10n.t("mgr.newInFolder"))
@@ -637,7 +754,7 @@ private struct FolderRowContextMenu: ViewModifier {
     }
 }
 
-/// 删除确认请求（管理器树行 × 触发；弹窗由 ManagerOverlay 全窗口呈现）
+/// 删除确认请求（管理器树行「删除」按钮触发；弹窗由 ManagerOverlay 全窗口呈现）
 enum DeleteRequest {
     case bookmark(Bookmark)
     case folder(name: String, count: Int)
