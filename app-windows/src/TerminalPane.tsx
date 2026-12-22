@@ -6,7 +6,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AuthPrompt, Connection, Envelope, HostKeyPrompt, PanePhase } from "./types";
 import "@xterm/xterm/css/xterm.css";
 
@@ -80,6 +80,9 @@ type Props = {
   connection: Connection;
   active: boolean;
   visible: boolean;
+  /// 其他窗口浮层（管理器/设置/隧道/弹窗等）打开时，终端提示让出 Esc 与交互
+  overlayOpen: boolean;
+  foregroundPrompt: boolean;
   fontSize: number;
   scrollback: number;
   cursorBlink: boolean;
@@ -104,7 +107,14 @@ type Props = {
   onSession: (tabId: string, sessionId: number | null) => void;
   onSessionEnd: (sessionId: number) => void;
   /// 放弃窗格：重连失败/取消/正常退出时把窗格退回引导页
+  /// 放弃窗格：重连失败/取消/正常退出时把窗格退回引导页
   onAbandon: (tabId: string) => void;
+  /// 把本窗格切为前台焦点（后台等待提示的切换入口使用）
+  onFocusPane?: () => void;
+  /// 切到另一个等待提示的窗格（前台弹窗内的切换入口，支持键盘）
+  onSwitchPromptPane?: () => void;
+  /// 上报本窗格待处理提示类型，供窗口内其他窗格协调切换入口
+  onPromptPending?: (paneId: string, pending: "auth" | "hostKey" | null) => void;
 };
 
 export default function TerminalPane({
@@ -112,6 +122,8 @@ export default function TerminalPane({
   connection,
   active,
   visible,
+  overlayOpen,
+  foregroundPrompt,
   fontSize,
   scrollback,
   cursorBlink,
@@ -132,6 +144,9 @@ export default function TerminalPane({
   onOpenBroadcast,
   onConnected,
   onAbandon,
+  onFocusPane,
+  onSwitchPromptPane,
+  onPromptPending,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -157,6 +172,29 @@ export default function TerminalPane({
   /// 语言热切换后挂载期闭包（事件回调/状态机）仍取最新翻译函数
   const tRef = useRef(t);
   tRef.current = t;
+  /// 提示对象与会话核对：同步镜像当前提示、前台聚焦与窗口浮层（应答与 Esc 只认当前对象）
+  const hostKeyPromptRef = useRef<HostKeyPrompt | null>(null);
+  const authPromptRef = useRef<AuthPrompt | null>(null);
+  hostKeyPromptRef.current = hostKeyPrompt;
+  authPromptRef.current = authPrompt;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const overlayOpenRef = useRef(overlayOpen);
+  overlayOpenRef.current = overlayOpen;
+  const onPromptPendingRef = useRef(onPromptPending);
+  onPromptPendingRef.current = onPromptPending;
+  const hostKeyDialogRef = useRef<HTMLDivElement | null>(null);
+  const authDialogRef = useRef<HTMLDivElement | null>(null);
+
+  /// 统一更新提示状态与对象镜像：迟到点击/事件只能看到当前提示
+  function applyHostKeyPrompt(next: HostKeyPrompt | null) {
+    hostKeyPromptRef.current = next;
+    setHostKeyPrompt(next);
+  }
+  function applyAuthPrompt(next: AuthPrompt | null) {
+    authPromptRef.current = next;
+    setAuthPrompt(next);
+  }
 
   onPhaseRef.current = onPhase;
   const themeRef = useRef(theme);
@@ -485,9 +523,9 @@ export default function TerminalPane({
       // 已登记会话由这里清理，避免卸载时重复关闭。尚未登记的仍由创建返回路径兜底。
       sessionRef.current = null;
       lastSessionRef.current = null;
-      setAuthPrompt(null);
+      applyAuthPrompt(null);
       setAuthAnswers([]);
-      setHostKeyPrompt(null);
+      applyHostKeyPrompt(null);
       onSessionEndRef.current(id);
       void invoke("close_session", { sessionId: id }).catch(() => {});
       abandon();
@@ -523,8 +561,8 @@ export default function TerminalPane({
           } else if (envelope.type === "session_closed") {
             endedThrough = sessionId;
             setAuthAnswers([]);
-            setHostKeyPrompt(null);
-            setAuthPrompt(null);
+            applyHostKeyPrompt(null);
+            applyAuthPrompt(null);
             setUnstable(false);
             // reason/code/message 在 payload 内（信封只有 ver/type/payload）；顶层字段仅作旧读法兜底
             const reason = String(payload.reason ?? envelope.reason ?? "");
@@ -532,11 +570,11 @@ export default function TerminalPane({
             const message = String(payload.message ?? envelope.message ?? "");
             reportPhase(
               "closed",
-              message
-                ? tRef.current("pane.closedWith", reason, message)
-                : reason
-                  ? tRef.current("pane.closed", reason)
-                  : undefined,
+              reason === "normal"
+                ? undefined
+                : message
+                  ? tRef.current("pane.closedWith", reason, message)
+                  : reason ? tRef.current("pane.closed", reason) : undefined,
             );
             sessionRef.current = null;
             onSession(tabId, null);
@@ -584,7 +622,7 @@ export default function TerminalPane({
             if (reconPhaseRef.current) {
               setPhase({ kind: "authenticating", attempt: reconPhaseRef.current.attempt });
             }
-            setHostKeyPrompt({
+            applyHostKeyPrompt({
               ...(payload as unknown as Omit<HostKeyPrompt, "session_id">),
               session_id: sessionId,
             });
@@ -593,7 +631,7 @@ export default function TerminalPane({
               setPhase({ kind: "authenticating", attempt: reconPhaseRef.current.attempt });
             }
             const prompt = payload as unknown as Omit<AuthPrompt, "session_id">;
-            setAuthPrompt({ ...prompt, session_id: sessionId });
+            applyAuthPrompt({ ...prompt, session_id: sessionId });
             setAuthAnswers(new Array(prompt.prompts?.length ?? 0).fill(""));
           } else if (envelope.type === "zmodem_start") {
             onToastRef.current("info", tRef.current("xfer.zmodem.start"));
@@ -700,19 +738,35 @@ export default function TerminalPane({
     const frame = requestAnimationFrame(() => fitIfMeasured());
     return () => cancelAnimationFrame(frame);
   }, [visible]);
-  useEffect(() => {
-    if (!active || !visible) return;
-    const frame = requestAnimationFrame(() => termRef.current?.focus());
-    return () => cancelAnimationFrame(frame);
-  }, [active, visible]);
+  // 焦点由下方提示/终端统一收口：提示交互中不抢焦点，提示关闭后再回焦终端
 
-  function respondHostKey(accept: boolean, writeKnownHosts: boolean) {
-    const prompt = hostKeyPrompt;
-    if (!prompt) return;
+  /// 提示应答/取消前置核对：仍是本次提示对象、本窗格前台聚焦且无其他窗口浮层、所属会话未切换
+  function promptTargetCurrent<T extends { session_id: number }>(
+    prompt: T | null,
+    expected: { session_id: number } | null,
+  ): prompt is T {
+    if (!prompt || expected !== prompt || disposedRef.current) return false;
+    if (!activeRef.current || overlayOpenRef.current) return false;
+    const current = sessionRef.current;
+    if (current !== null && current !== prompt.session_id) return false;
+    return true;
+  }
+
+  /// 拒绝主机密钥：沿用既有取消路径关闭会话并退出重连，不触发重试
+  function dismissHostKey(prompt: HostKeyPrompt | null) {
+    if (!promptTargetCurrent(prompt, hostKeyPromptRef.current)) return;
+    hostKeyPromptRef.current = null;
+    cancelAuthRef.current(prompt.session_id);
+  }
+
+  function respondHostKey(prompt: HostKeyPrompt | null, accept: boolean, writeKnownHosts: boolean) {
+    if (!promptTargetCurrent(prompt, hostKeyPromptRef.current)) return;
     if (!accept) {
-      cancelAuthRef.current(prompt.session_id);
+      dismissHostKey(prompt);
       return;
     }
+    // 同步清空镜像，防止连点或迟到点击重复应答同一提示
+    hostKeyPromptRef.current = null;
     setHostKeyPrompt(null);
     void invoke("confirm_host_key", {
       sessionId: prompt.session_id,
@@ -728,14 +782,23 @@ export default function TerminalPane({
     });
   }
 
-  function respondAuth() {
-    const prompt = authPrompt;
-    if (!prompt) return;
+  /// 交互认证取消：沿用既有取消路径结束本次连接，不提交空答复
+  function dismissAuth(prompt: AuthPrompt | null) {
+    if (!promptTargetCurrent(prompt, authPromptRef.current)) return;
+    authPromptRef.current = null;
+    cancelAuthRef.current(prompt.session_id);
+  }
+
+  function respondAuth(prompt: AuthPrompt | null) {
+    if (!promptTargetCurrent(prompt, authPromptRef.current)) return;
+    const answers = [...authAnswers];
+    // 同步清空镜像与草稿，防止连点重复提交或串用到下一提示
+    authPromptRef.current = null;
     setAuthPrompt(null);
     setAuthAnswers([]);
     void invoke("answer_auth_prompt", {
       sessionId: prompt.session_id,
-      answers: authAnswers,
+      answers,
     }).catch((error) => reportDetail(tRef.current("pane.authSubmitFailed", String(error))));
   }
 
@@ -758,9 +821,9 @@ export default function TerminalPane({
 
   /// 收起右键菜单并把焦点还给终端：点击菜单项或遮罩会让焦点落到按钮或 body，
   /// xterm 的 textarea 失焦后光标变空心、后续按键进不了终端
-  function closeCtxMenu() {
+  function closeCtxMenu(restoreFocus = true) {
     setCtxMenu(null);
-    termRef.current?.focus();
+    if (restoreFocus) termRef.current?.focus();
   }
 
   function reconnectHint(): string {
@@ -774,6 +837,80 @@ export default function TerminalPane({
     return t("ssh.reconnect.connecting", total);
   }
 
+  /// 当前待处理提示：同窗格同时出现时交互认证渲染在后、视为最上层
+  const promptPending = hostKeyPrompt !== null || authPrompt !== null;
+  const topPromptKind: "auth" | "hostKey" | null = authPrompt
+    ? "auth"
+    : hostKeyPrompt
+      ? "hostKey"
+      : null;
+  /// 仅前台聚焦且无其他窗口浮层的窗格挂出可交互弹窗；后台窗格保留等待提示与切换入口
+  const promptInteractive = topPromptKind !== null && active && !overlayOpen;
+
+
+  // 上报本窗格待处理提示类型，供 App 汇总其他等待窗格的切换入口；卸载时注销
+  useLayoutEffect(() => {
+    onPromptPendingRef.current?.(tabId, topPromptKind);
+  }, [tabId, topPromptKind]);
+  useEffect(() => () => onPromptPendingRef.current?.(tabId, null), [tabId]);
+
+  // 任一窗格出现前台提示时收起菜单，焦点交给提示所属的窗格。
+  useLayoutEffect(() => {
+    if (ctxMenu && (promptInteractive || foregroundPrompt)) closeCtxMenu(false);
+  }, [ctxMenu, promptInteractive, foregroundPrompt]);
+
+  // 提示获焦：认证聚焦输入框；主机确认聚焦对话框本身（Tab 首站为拒绝，不默认接受）
+  useLayoutEffect(() => {
+    if (!promptInteractive) return;
+    if (topPromptKind === "hostKey") {
+      hostKeyDialogRef.current?.focus();
+      return;
+    }
+    if (topPromptKind === "auth") {
+      authDialogRef.current?.querySelector<HTMLElement>("input, button")?.focus();
+    }
+  }, [promptInteractive, topPromptKind, hostKeyPrompt, authPrompt]);
+
+  // 终端回焦：提示交互中不抢提示焦点；提示关闭后恢复终端焦点（含关闭后的正确回焦）
+  useEffect(() => {
+    // 窗口级浮层打开期间不抢其焦点
+    if (!active || !visible || promptInteractive || overlayOpen) return;
+    const frame = requestAnimationFrame(() => termRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [active, visible, promptInteractive, overlayOpen]);
+  // 仅当前提示接管键盘，避免 Tab 跳到背景的终端和关闭按钮。
+  useLayoutEffect(() => {
+    if (!active || overlayOpen || topPromptKind === null) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Tab") {
+        const dialog = topPromptKind === "auth" ? authDialogRef.current : hostKeyDialogRef.current;
+        const controls = dialog?.querySelectorAll<HTMLElement>("input:enabled, button:enabled");
+        if (!controls?.length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const index = Array.from(controls).findIndex((control) => control === document.activeElement);
+        const next = event.shiftKey ? (index <= 0 ? controls.length - 1 : index - 1) : (index + 1) % controls.length;
+        controls[next].focus();
+        return;
+      }
+      if (event.key !== "Escape") return;
+      if (topPromptKind === "auth") {
+        const prompt = authPromptRef.current;
+        if (!promptTargetCurrent(prompt, authPromptRef.current)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        dismissAuth(prompt);
+        return;
+      }
+      const prompt = hostKeyPromptRef.current;
+      if (!promptTargetCurrent(prompt, hostKeyPromptRef.current)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dismissHostKey(prompt);
+    }
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [active, overlayOpen, topPromptKind]);
   return (
     <>
       <div
@@ -782,13 +919,14 @@ export default function TerminalPane({
         onContextMenu={(event) => {
           // 终端右键菜单：复制/粘贴/清屏（对齐 macOS baseEntries，搜索与快速命令后续批次）
           event.preventDefault();
+          if (promptPending || foregroundPrompt) return;
           setCtxMenu({ x: event.clientX, y: event.clientY });
         }}
       />
 
       {unstable && <div className="pane-unstable">{t("ssh.unstable")}</div>}
 
-      {reconnect && (
+      {reconnect && !promptPending && (
         <div className="pane-reconnect">
           <div className="reconnect-card">
             <div className="reconnect-title">{t("ssh.reconnect.title")}</div>
@@ -811,7 +949,7 @@ export default function TerminalPane({
         <>
           <div
             className="menu-backdrop"
-            onClick={closeCtxMenu}
+            onClick={() => closeCtxMenu()}
             onContextMenu={(event) => {
               event.preventDefault();
               closeCtxMenu();
@@ -899,9 +1037,36 @@ export default function TerminalPane({
         </>
       )}
 
-      {hostKeyPrompt && (
-        <div className="modal-backdrop">
-          <div className="modal">
+      {promptPending && !promptInteractive && (
+        <button
+          type="button"
+          className={`pane-prompt-wait${overlayOpen ? "" : " pane-prompt-wait-raised"}`}
+          title={t("pane.promptSwitchTitle")}
+          onClick={(event) => {
+            // 显式切换：阻止冒泡，避免外层窗格点击把焦点改回原窗格
+            event.stopPropagation();
+            onFocusPane?.();
+          }}
+        >
+          <span className="pane-prompt-wait-title">
+            {topPromptKind === "auth" ? t("pane.authPending") : t("pane.hostKeyPending")}
+          </span>
+          <span className="pane-prompt-wait-action">{t("pane.promptSwitch")}</span>
+        </button>
+      )}
+
+      {promptInteractive && topPromptKind === "hostKey" && hostKeyPrompt && (
+        <>
+          <div className="modal-backdrop" />
+          <div className="prompt-dialog-layer">
+          <div
+            ref={hostKeyDialogRef}
+            className="modal prompt-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("hostkey.title")}
+            tabIndex={-1}
+          >
             <h2>{t("hostkey.title")}</h2>
             <p className="hint">
               {hostKeyPrompt.known_kind === "unknown"
@@ -918,19 +1083,48 @@ export default function TerminalPane({
               {hostKeyPrompt.fingerprint}
             </pre>
             <div className="modal-actions">
-              <button onClick={() => respondHostKey(false, false)}>{t("hostkey.reject")}</button>
-              <button onClick={() => respondHostKey(true, false)}>{t("hostkey.acceptOnce")}</button>
-              <button className="primary" onClick={() => respondHostKey(true, true)}>
+              <button onClick={() => respondHostKey(hostKeyPrompt, false, false)}>
+                {t("hostkey.reject")}
+              </button>
+              <button onClick={() => respondHostKey(hostKeyPrompt, true, false)}>
+                {t("hostkey.acceptOnce")}
+              </button>
+              <button className="primary" onClick={() => respondHostKey(hostKeyPrompt, true, true)}>
                 {t("hostkey.acceptWrite")}
               </button>
             </div>
+            {onSwitchPromptPane && (
+              <div className="prompt-switch-row">
+                <button
+                  type="button"
+                  className="prompt-switch"
+                  title={t("pane.promptSwitchOther")}
+                  onClick={(event) => {
+                    // 切换点击不得冒泡回当前窗格外层点击处理器
+                    event.stopPropagation();
+                    onSwitchPromptPane();
+                  }}
+                >
+                  {t("pane.promptSwitchOther")}
+                </button>
+              </div>
+            )}
           </div>
-        </div>
+          </div>
+        </>
       )}
 
-      {authPrompt && (
-        <div className="modal-backdrop">
-          <div className="modal">
+      {promptInteractive && topPromptKind === "auth" && authPrompt && (
+        <>
+          <div className="modal-backdrop" />
+          <div className="prompt-dialog-layer">
+          <div
+            ref={authDialogRef}
+            className="modal prompt-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={authPrompt.name || t("auth.title")}
+          >
             <h2>{authPrompt.name || t("auth.title")}</h2>
             {authPrompt.instruction && <p className="hint">{authPrompt.instruction}</p>}
             {authPrompt.prompts.map((item, index) => (
@@ -948,14 +1142,34 @@ export default function TerminalPane({
                 />
               </label>
             ))}
+            <p className="hint prompt-cancel-hint">{t("auth.cancelHint")}</p>
             <div className="modal-actions">
-              <button onClick={() => cancelAuthRef.current(authPrompt.session_id)}>{t("common.cancel")}</button>
-              <button className="primary" onClick={respondAuth}>
+              <button onClick={() => dismissAuth(authPrompt)} title={t("auth.cancelHint")}>
+                {t("common.cancel")}
+              </button>
+              <button className="primary" onClick={() => respondAuth(authPrompt)}>
                 {t("common.ok")}
               </button>
             </div>
+            {onSwitchPromptPane && (
+              <div className="prompt-switch-row">
+                <button
+                  type="button"
+                  className="prompt-switch"
+                  title={t("pane.promptSwitchOther")}
+                  onClick={(event) => {
+                    // 切换点击不得冒泡回当前窗格外层点击处理器
+                    event.stopPropagation();
+                    onSwitchPromptPane();
+                  }}
+                >
+                  {t("pane.promptSwitchOther")}
+                </button>
+              </div>
+            )}
           </div>
-        </div>
+          </div>
+        </>
       )}
     </>
   );

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useT } from "./L10n";
 import TransferFloat, { formatSize } from "./TransferFloat";
 import type { TransferQueueApi } from "./useTransferQueue";
@@ -79,9 +79,12 @@ export default function SftpPanel({
   const [localPath, setLocalPath] = useState("");
   const [localEntries, setLocalEntries] = useState<Entry[]>([]);
   const [localError, setLocalError] = useState("");
+  const [localLoading, setLocalLoading] = useState(false);
   const [showHiddenLocal, setShowHiddenLocal] = useState(settings.sftpShowHidden);
   const [showHiddenRemote, setShowHiddenRemote] = useState(settings.sftpShowHidden);
-  const [selection, setSelection] = useState<{ side: PaneSide; name: string } | null>(null);
+  /// 两侧按完整路径独立保存选中，互不继承；详情从当次可见条目派生
+  const [localSelection, setLocalSelection] = useState("");
+  const [remoteSelection, setRemoteSelection] = useState("");
   const [conflict, setConflict] = useState<ConflictRequest | null>(null);
   /// 外部文件拖入窗口时高亮远程栏（视觉反馈；坐标命不中也照常上传）
   const [externalDrag, setExternalDrag] = useState(false);
@@ -90,6 +93,9 @@ export default function SftpPanel({
   const [editBusy, setEditBusy] = useState(false);
   // App 按会话编号挂载面板，目录切换时只有最新请求能恢复行操作。
   const remoteRequest = useRef(0);
+  const localRequest = useRef(0);
+  const localRequestedPath = useRef("");
+  const localReadyPath = useRef("");
   const requestedPath = useRef("");
   const readyPath = useRef("");
   const listening = useRef(false);
@@ -131,6 +137,30 @@ export default function SftpPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [edits, remotePath]);
 
+
+  /// 当次可见条目（两侧各自按隐藏开关过滤）：列表、选中清理与详情统一以此为来源
+  const localVisible = useMemo(
+    () => filterVisibleEntries(localEntries, showHiddenLocal, true),
+    [localEntries, showHiddenLocal],
+  );
+  const remoteVisible = useMemo(
+    () => filterVisibleEntries(remoteEntries, showHiddenRemote, false),
+    [remoteEntries, showHiddenRemote],
+  );
+
+  /// 选中项消失（删除、改名、被过滤）即清空，解除过滤不复活；加载期间保留路径以等待刷新结果
+  useEffect(() => {
+    if (localLoading || !localSelection) return;
+    if (!localVisible.some((entry) => localJoin(localPath, entry.name) === localSelection)) {
+      setLocalSelection("");
+    }
+  }, [localVisible, localLoading, localPath, localSelection]);
+  useEffect(() => {
+    if (remoteLoading || !remoteSelection) return;
+    if (!remoteVisible.some((entry) => remoteJoin(remotePath, entry.name) === remoteSelection)) {
+      setRemoteSelection("");
+    }
+  }, [remoteVisible, remoteLoading, remotePath, remoteSelection]);
   /// 暂存文件变更监听：2 秒轮询版本（含内容摘要），同长同 mtime 改写也标记 dirty
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -202,7 +232,7 @@ export default function SftpPanel({
         const start = settings.startDirectoryLocal.trim() || home;
         if (disposed) return;
         setLocalPath(start);
-        await refreshLocal(start);
+        await refreshLocal(start, true);
       } catch (error) {
         if (!disposed) setLocalError(String(error));
       }
@@ -349,7 +379,7 @@ export default function SftpPanel({
     setRemotePath(path);
     setRemoteEntries([]);
     setMenu((old) => old?.side === "remote" ? null : old);
-    setSelection((old) => old?.side === "remote" ? null : old);
+    if (navigate) setRemoteSelection("");
     if (navigate) {
       setRenameTarget((old) => old?.side === "remote" ? null : old);
       setPermTarget(null);
@@ -363,7 +393,10 @@ export default function SftpPanel({
       setRemoteEntries(sortEntries(entries));
       setRemoteError("");
     } catch (error) {
-      if (request === remoteRequest.current) setRemoteError(String(error));
+      if (request === remoteRequest.current) {
+        setRemoteError(String(error));
+        setRemoteSelection("");
+      }
     } finally {
       if (request === remoteRequest.current) setRemoteLoading(false);
     }
@@ -373,16 +406,36 @@ export default function SftpPanel({
     return !!remotePath && readyPath.current === remotePath;
   }
 
-  async function refreshLocal(path: string) {
+  function localReady() {
+    return !!localPath && localReadyPath.current === localPath;
+  }
+
+  async function refreshLocal(path: string, navigate = false) {
     if (!path) return;
+    // 本地也仅接受当前请求路径：异步操作完成后按旧路径调用刷新不得挤掉用户新选的目录
+    if (!navigate && localRequestedPath.current !== path) return;
+    const request = ++localRequest.current;
+    localRequestedPath.current = path;
+    localReadyPath.current = "";
+    // 与远端一致：发起即切换路径，加载中不保留旧目录；失败后可按新路径手动刷新恢复
+    setLocalPath(path);
+    setLocalLoading(true);
+    setLocalEntries([]);
+    setMenu((old) => old?.side === "local" ? null : old);
+    if (navigate) setLocalSelection("");
     try {
       const entries = await invoke<Entry[]>("local_list", { path });
+      if (request !== localRequest.current) return;
+      localReadyPath.current = path;
       setLocalEntries(entries);
-      setLocalPath(path);
       setLocalError("");
     } catch (error) {
+      if (request !== localRequest.current) return;
       setLocalError(String(error));
       setLocalEntries([]);
+      setLocalSelection("");
+    } finally {
+      if (request === localRequest.current) setLocalLoading(false);
     }
   }
 
@@ -393,6 +446,7 @@ export default function SftpPanel({
 
   async function goRemoteHome() {
     const request = ++remoteRequest.current;
+    setRemoteSelection("");
     let home = "/";
     try {
       const out = await remoteCall({ op: "realpath", path: "." });
@@ -413,12 +467,12 @@ export default function SftpPanel({
 
   function openLocal(target: string) {
     localBackRef.current.push(localPath);
-    void refreshLocal(target);
+    void refreshLocal(target, true);
   }
 
   function backLocal() {
     const last = localBackRef.current.pop();
-    if (last) void refreshLocal(last);
+    if (last) void refreshLocal(last, true);
   }
 
   async function localAction(action: "mkdir" | "rename" | "remove", payload: Record<string, unknown>) {
@@ -618,6 +672,10 @@ export default function SftpPanel({
   }
 
   async function downloadEntry(entry: Entry, panePath = remotePath) {
+    if (!remoteReady() || !localReady()) {
+      onToast("info", t("sftp.remoteNotReady"));
+      return;
+    }
     const fullRemote = remoteJoin(panePath, entry.name);
     const fullLocal = localJoin(localPath, entry.name);
     if (entry.isDir) {
@@ -682,7 +740,7 @@ export default function SftpPanel({
   // 页内拖动固定来源条目与路径，松手时按目标栏的当前目录派发。
   async function dispatchDrop(target: PaneSide, drag: PaneDrag) {
     if (!visible || drag.panelToken !== panelToken) return;
-    if (!remoteReady() || !localPath) {
+    if (!remoteReady() || (target === "local" && !localReady())) {
       onToast("info", t("sftp.remoteNotReady"));
       return;
     }
@@ -1098,8 +1156,8 @@ export default function SftpPanel({
           panelToken={panelToken}
           panelVisible={visible}
           path={localPath}
-          entries={localEntries}
-          loading={false}
+          entries={localVisible}
+          loading={localLoading}
           error={localError}
           showHidden={showHiddenLocal}
           onToggleHidden={setShowHiddenLocal}
@@ -1107,8 +1165,8 @@ export default function SftpPanel({
           showDate={settings.showMtime}
           showMode={false}
           useHiddenFlag
-          selection={selection?.side === "local" ? selection.name : null}
-          onSelect={(name) => setSelection({ side: "local", name })}
+          selection={localSelection}
+          onSelect={(entry) => setLocalSelection(localJoin(localPath, entry.name))}
           onOpen={(target) => openLocal(target)}
           join={(name) => localJoin(localPath, name)}
           onBack={backLocal}
@@ -1145,7 +1203,7 @@ export default function SftpPanel({
           panelVisible={visible}
           key={remotePath}
           path={remotePath}
-          entries={remoteEntries}
+          entries={remoteVisible}
           loading={remoteLoading}
           error={remoteError}
           showHidden={showHiddenRemote}
@@ -1155,8 +1213,8 @@ export default function SftpPanel({
           showMode
           useHiddenFlag={false}
           dirtyNames={dirtyRemoteNames}
-          selection={selection?.side === "remote" ? selection.name : null}
-          onSelect={(name) => setSelection({ side: "remote", name })}
+          selection={remoteSelection}
+          onSelect={(entry) => setRemoteSelection(remoteJoin(remotePath, entry.name))}
           onOpen={(target) => openRemote(target)}
           join={(name) => remoteJoin(remotePath, name)}
           onBack={backRemote}
@@ -1201,9 +1259,9 @@ export default function SftpPanel({
               </button>
             ) : (
               <button
-                disabled={!remoteReady()}
+                disabled={!remoteReady() || (menu.side === "remote" && !localReady())}
                 onClick={() => {
-                  if (!remoteReady()) return;
+                  if (!remoteReady() || (menu.side === "remote" && !localReady())) return;
                   if (menu.side === "local") void uploadEntry(menu.entry, localPath);
                   else void downloadEntry(menu.entry);
                   setMenu(null);
@@ -1468,8 +1526,9 @@ function FilePane({
   useHiddenFlag: boolean;
   /// 远程面板：有未回传修改的文件名集合（行首警示圆点）
   dirtyNames?: Set<string>;
-  selection: string | null;
-  onSelect: (name: string) => void;
+  /// 选中完整路径（与父层两侧各自的完整路径一致）
+  selection: string;
+  onSelect: (entry: Entry) => void;
   onOpen: (target: string) => void;
   join: (name: string) => string;
   onBack: () => void;
@@ -1487,15 +1546,91 @@ function FilePane({
   onMenu: (entry: Entry, x: number, y: number) => void;
 }) {
   const t = useT();
-  const visible = useMemo(
-    () =>
-      showHidden
-        ? entries
-        : entries.filter(
-            (entry) => !entry.name.startsWith(".") && !(useHiddenFlag && entry.hidden),
-          ),
-    [entries, showHidden, useHiddenFlag],
-  );
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  /// 实测面板/列表内宽与滚动条宽度，表头与行共用同一列宽来源
+  const [metrics, setMetrics] = useState({ paneWidth: 0, listWidth: 0, scrollbar: 0 });
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    const pane = paneRef.current;
+    const list = listRef.current;
+    if (!pane || !list) return;
+    const measure = () => {
+      const next = {
+        paneWidth: pane.clientWidth,
+        listWidth: list.clientWidth,
+        scrollbar: Math.max(0, list.offsetWidth - list.clientWidth),
+      };
+      setMetrics((old) =>
+        old.paneWidth === next.paneWidth &&
+        old.listWidth === next.listWidth &&
+        old.scrollbar === next.scrollbar
+          ? old
+          : next,
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
+
+  // 条目或显示列变化后重测一次（滚动条出现/消失会改变列表可用宽）
+  useEffect(() => {
+    const pane = paneRef.current;
+    const list = listRef.current;
+    if (!pane || !list) return;
+    const next = {
+      paneWidth: pane.clientWidth,
+      listWidth: list.clientWidth,
+      scrollbar: Math.max(0, list.offsetWidth - list.clientWidth),
+    };
+    setMetrics((old) =>
+      old.paneWidth === next.paneWidth &&
+      old.listWidth === next.listWidth &&
+      old.scrollbar === next.scrollbar
+        ? old
+        : next,
+    );
+  }, [entries.length, loading, error, showSize, showDate, showMode]);
+
+  useEffect(() => {
+    setDetailOpen(false);
+    setCopied(false);
+  }, [selection]);
+
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [path]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (event: PointerEvent) => {
+      if (!moreRef.current?.contains(event.target as Node)) setMoreOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMoreOpen(false);
+        moreButtonRef.current?.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [moreOpen]);
   const [dragOver, setDragOver] = useState(false);
   const ownSide = side;
   /// 页内拖拽自实现（dragDropEnabled 开启后 HTML5 dragstart 被原生拖放拦截）：
@@ -1573,57 +1708,154 @@ function FilePane({
     };
   }, [ownSide, panelVisible, panelToken]);
 
+  const compact = metrics.paneWidth > 0 && metrics.paneWidth < 420;
+  /// 列表内宽先扣内边距(8)与行内边距(24)，得到表头/行共用的列宽预算
+  const columnBudget = metrics.listWidth > 0 ? metrics.listWidth - 32 : 500;
+  const columns = planColumns(columnBudget, showSize, showDate, showMode);
+  const selectedEntry = selection
+    ? entries.find((entry) => join(entry.name) === selection) ?? null
+    : null;
+  const detailCopyText = selectedEntry
+    ? [
+        `${t("sftp.col.name")}: ${selectedEntry.name}`,
+        `${t("sftp.detail.path")}: ${selection}`,
+        `${t("sftp.col.size")}: ${selectedEntry.isDir ? "-" : formatSize(selectedEntry.size)}`,
+        `${t("sftp.col.mtime")}: ${formatDate(selectedEntry.mtime)}`,
+        ...(showMode ? [`${t("sftp.col.mode")}: ${formatMode(selectedEntry.permissions)}`] : []),
+      ].join("\n")
+    : "";
+  const copyValue = (text: string) => {
+    if (!text) return;
+    const task = navigator.clipboard?.writeText(text);
+    if (!task) return;
+    void task
+      .then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      })
+      .catch(() => {});
+  };
+  const paneStyle = {
+    "--sftp-scrollbar": `${metrics.scrollbar}px`,
+    "--sftp-col-size": `${COL_SIZE}px`,
+    "--sftp-col-date": `${columns.showDate === "short" ? COL_DATE_SHORT : COL_DATE_FULL}px`,
+    "--sftp-col-mode": `${COL_MODE}px`,
+  } as CSSProperties;
+
   return (
     <div
+      ref={paneRef}
       className={`sftp-pane ${dragOver ? "drag-over" : ""}`}
       data-side={ownSide}
       data-panel-token={panelToken}
+      style={paneStyle}
     >
       <div className="sftp-nav">
         <span className="sftp-cap">{title}</span>
-        <button onClick={onBack}>‹</button>
-        <button onClick={onUp} disabled={path === "/" || path === localParent(path)}>
+        <button onClick={onBack} title={t("sftp.toolbar.back")} aria-label={t("sftp.toolbar.back")}>
+          ‹
+        </button>
+        <button
+          onClick={onUp}
+          disabled={path === "/" || path === localParent(path)}
+          title={t("sftp.toolbar.up")}
+          aria-label={t("sftp.toolbar.up")}
+        >
           ↑
         </button>
-        <button onClick={onHome}>{t("sftp.toolbar.home")}</button>
-        <button onClick={onMkdir}>{t("sftp.toolbar.mkdir")}</button>
+        {!compact && (
+          <>
+            <button onClick={onHome}>{t("sftp.toolbar.home")}</button>
+            <button onClick={onMkdir}>{t("sftp.toolbar.mkdir")}</button>
+          </>
+        )}
         <button onClick={onRefresh}>{t("sftp.toolbar.refresh")}</button>
         <span className="sftp-path" title={path}>
           {path}
         </span>
-        <input
-          className="toggle"
-          type="checkbox"
-          title={t("sftp.toolbar.hidden")}
-          checked={showHidden}
-          onChange={(event) => onToggleHidden(event.target.checked)}
-        />
+        {!compact && (
+          <input
+            className="toggle"
+            type="checkbox"
+            title={t("sftp.toolbar.hidden")}
+            aria-label={t("sftp.toolbar.hidden")}
+            checked={showHidden}
+            onChange={(event) => onToggleHidden(event.target.checked)}
+          />
+        )}
+        {compact && (
+          <div className="sftp-more" ref={moreRef}>
+            <button
+              ref={moreButtonRef}
+              onClick={() => setMoreOpen((open) => !open)}
+              title={t("sftp.toolbar.more")}
+              aria-label={t("sftp.toolbar.more")}
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+            >
+              ⋯
+            </button>
+            {moreOpen && (
+              <div className="sftp-more-menu" role="menu">
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onHome();
+                  }}
+                >
+                  {t("sftp.toolbar.home")}
+                </button>
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onMkdir();
+                  }}
+                >
+                  {t("sftp.toolbar.mkdir")}
+                </button>
+                <button
+                  role="menuitemcheckbox"
+                  aria-checked={showHidden}
+                  className={showHidden ? "sftp-more-state" : ""}
+                  onClick={() => {
+                    onToggleHidden(!showHidden);
+                    setMoreOpen(false);
+                  }}
+                >
+                  {showHidden ? `✓ ${t("sftp.toolbar.hiddenShown")}` : t("sftp.toolbar.hiddenHidden")}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="sftp-head">
         <span className="sftp-col-name">{t("sftp.col.name")}</span>
-        {showSize && <span className="sftp-col-size">{t("sftp.col.size")}</span>}
-        {showDate && <span className="sftp-col-date">{t("sftp.col.mtime")}</span>}
-        {showMode && <span className="sftp-col-mode">{t("sftp.col.mode")}</span>}
+        {columns.showSize && <span className="sftp-col-size">{t("sftp.col.size")}</span>}
+        {columns.showDate && <span className="sftp-col-date">{t("sftp.col.mtime")}</span>}
+        {columns.showMode && <span className="sftp-col-mode">{t("sftp.col.mode")}</span>}
       </div>
 
       {error && <div className="sftp-error">{error}</div>}
       {loading && <div className="sftp-hint">{t("sftp.loading")}</div>}
-      {!loading && visible.length === 0 && <div className="sftp-hint">{t("sftp.emptyDir")}</div>}
+      {!loading && entries.length === 0 && <div className="sftp-hint">{t("sftp.emptyDir")}</div>}
 
-      <div className="sftp-list">
-        {visible.map((entry) => (
+      <div className="sftp-list" ref={listRef}>
+        {entries.map((entry) => (
           <div
             key={entry.name}
-            className={`sftp-row ${selection === entry.name ? "selected" : ""}`}
-            onClick={() => onSelect(entry.name)}
+            className={`sftp-row ${selection && selection === join(entry.name) ? "selected" : ""}`}
+            onClick={() => onSelect(entry)}
             onDoubleClick={() => {
               if (entry.isDir) onOpen(join(entry.name));
               else if (dblClickTransfer) onTransfer(entry);
             }}
             onContextMenu={(event) => {
               event.preventDefault();
-              onSelect(entry.name);
+              onSelect(entry);
               onMenu(entry, event.clientX, event.clientY);
             }}
             onPointerDown={(event) => {
@@ -1648,14 +1880,89 @@ function FilePane({
               {entry.name}
               {entry.isSymlink ? " ↗" : ""}
             </span>
-            {showSize && (
+            {columns.showSize && (
               <span className="sftp-size">{entry.isDir ? "-" : formatSize(entry.size)}</span>
             )}
-            {showDate && <span className="sftp-date">{formatDate(entry.mtime)}</span>}
-            {showMode && <span className="sftp-mode">{formatMode(entry.permissions)}</span>}
+            {columns.showDate && (
+              <span className="sftp-date" title={formatDate(entry.mtime)}>
+                {columns.showDate === "short" ? formatDateShort(entry.mtime) : formatDate(entry.mtime)}
+              </span>
+            )}
+            {columns.showMode && <span className="sftp-mode">{formatMode(entry.permissions)}</span>}
           </div>
         ))}
       </div>
+
+      {selectedEntry && (
+        <div className="sftp-detail">
+          <div className="sftp-detail-main">
+            <span className="sftp-detail-name" title={selectedEntry.name}>
+              {selectedEntry.name}
+            </span>
+            <span className="sftp-detail-meta">
+              {selectedEntry.isDir ? "-" : formatSize(selectedEntry.size)}
+            </span>
+            <span className="sftp-detail-meta" title={formatDate(selectedEntry.mtime)}>
+              {formatDate(selectedEntry.mtime)}
+            </span>
+            {showMode && (
+              <span className="sftp-detail-meta">{formatMode(selectedEntry.permissions)}</span>
+            )}
+          </div>
+          <div className="sftp-detail-actions">
+            <button
+              onClick={() => copyValue(detailCopyText)}
+              title={t("sftp.detail.copy")}
+              aria-label={t("sftp.detail.copy")}
+            >
+              {copied ? t("sftp.detail.copied") : t("sftp.detail.copy")}
+            </button>
+            <button
+              onClick={() => setDetailOpen((open) => !open)}
+              aria-expanded={detailOpen}
+              title={detailOpen ? t("sftp.detail.collapse") : t("sftp.detail.expand")}
+            >
+              {detailOpen ? t("sftp.detail.collapse") : t("sftp.detail.expand")}
+            </button>
+          </div>
+          {detailOpen && (
+            <div className="sftp-detail-full">
+              <div className="sftp-detail-line">
+                <b>{t("sftp.col.name")}</b>
+                <span>{selectedEntry.name}</span>
+              </div>
+              <div className="sftp-detail-line">
+                <b>{t("sftp.detail.path")}</b>
+                <span>{selection}</span>
+              </div>
+              <div className="sftp-detail-line">
+                <b>{t("sftp.col.size")}</b>
+                <span>
+                  {selectedEntry.isDir
+                    ? "-"
+                    : `${formatSize(selectedEntry.size)} (${selectedEntry.size})`}
+                </span>
+              </div>
+              <div className="sftp-detail-line">
+                <b>{t("sftp.col.mtime")}</b>
+                <span>{formatDate(selectedEntry.mtime)}</span>
+              </div>
+              {showMode && (
+                <div className="sftp-detail-line">
+                  <b>{t("sftp.col.mode")}</b>
+                  <span>{formatMode(selectedEntry.permissions)}</span>
+                </div>
+              )}
+              {useHiddenFlag && (
+                <div className="sftp-detail-line">
+                  <b>{t("sftp.detail.hiddenFlag")}</b>
+                  <span>{selectedEntry.hidden ? t("sftp.detail.yes") : t("sftp.detail.no")}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
     </div>
   );
@@ -1818,6 +2125,64 @@ function PermissionDialog({
 
 // MARK: 工具函数
 
+
+/// 列宽常量（CSS 逻辑像素）：文件名优先预留 120，其余按大小、时间、远端权限分配
+const COL_NAME_MIN = 120;
+const COL_SIZE = 80;
+const COL_DATE_FULL = 120;
+// 短时间「MM-DD HH:mm」11 字符：11px 等宽实测约 73px，加左内边距 10px 共 83px，留余量避免省略
+const COL_DATE_SHORT = 86;
+const COL_MODE = 78;
+
+type ColumnPlan = {
+  showSize: boolean;
+  showDate: "full" | "short" | null;
+  showMode: boolean;
+};
+
+/// 按列表实际可用列宽决定显示列：空间不足依次移权限到详情、缩短时间、移时间与大小到详情；
+/// 用户主动关闭的列（wantSize/wantDate 为 false）不会自动回显
+function planColumns(
+  budget: number,
+  wantSize: boolean,
+  wantDate: boolean,
+  wantMode: boolean,
+): ColumnPlan {
+  const remaining = budget - COL_NAME_MIN;
+  let showSize = false;
+  let showDate: ColumnPlan["showDate"] = null;
+  let showMode = false;
+  if (wantDate) {
+    const sizeCost = wantSize ? COL_SIZE : 0;
+    if (remaining >= sizeCost + COL_DATE_FULL) {
+      showDate = "full";
+      showSize = wantSize;
+      if (wantMode && remaining >= sizeCost + COL_DATE_FULL + COL_MODE) showMode = true;
+    } else if (remaining >= sizeCost + COL_DATE_SHORT) {
+      showDate = "short";
+      showSize = wantSize;
+    }
+  } else {
+    if (wantSize && remaining >= COL_SIZE) showSize = true;
+    if (wantMode && remaining >= (showSize ? COL_SIZE : 0) + COL_MODE) showMode = true;
+    // 大小列优先级高于权限：大小放不下时权限同样移入详情
+    if (wantSize && !showSize) showMode = false;
+  }
+  return { showSize, showDate, showMode };
+}
+
+/// 两侧共用的可见条目过滤：本地面板额外按 Windows 隐藏属性
+function filterVisibleEntries(
+  entries: Entry[],
+  showHidden: boolean,
+  useHiddenFlag: boolean,
+): Entry[] {
+  return showHidden
+    ? entries
+    : entries.filter(
+        (entry) => !entry.name.startsWith(".") && !(useHiddenFlag && entry.hidden),
+      );
+}
 function mapEntry(raw: Record<string, unknown>): Entry {
   return {
     name: String(raw.name ?? ""),
@@ -1902,6 +2267,16 @@ function formatDate(mtime: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
     date.getHours(),
   )}:${pad(date.getMinutes())}`;
+}
+
+/// 窄列时间格式：仅保留月-日 时:分，完整时间在标题和详情中查看
+function formatDateShort(mtime: number): string {
+  if (!mtime) return "-";
+  const date = new Date(mtime * 1000);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
+    date.getMinutes(),
+  )}`;
 }
 
 function formatMode(perm: number): string {

@@ -20,7 +20,7 @@ function useEscClose(onClose: () => void) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 }
-// MARK: - 快速命令侧栏（1.3.0 条目四：右停靠 300px 挤压式列 + 终端区右上 FAB）
+// 快速命令侧栏在终端右侧停靠，展开时占用 300 像素。
 
 const LEGACY_KEY = "quickCommands";
 const EXPANDED_KEY = "quickCmdExpandedFolders";
@@ -82,31 +82,23 @@ export async function migrateLegacyQuickCommands(): Promise<boolean> {
   }
 }
 
-// MARK: - 终端区右上悬浮钮（窗口级一颗，不随分屏；常态 40% 透明，hover 高亮）
-
-export function QuickCommandFab({ onOpen }: { onOpen: () => void }) {
-  const t = useT();
-  return (
-    <button
-      className="qcmd-fab"
-      title={t("quickcmd.title")}
-      aria-label={t("quickcmd.title")}
-      onClick={onOpen}
-    >
-      {">_"}
-    </button>
-  );
-}
 
 type SidebarProps = {
   data: QuickData;
-  /// 广播模式：命令发往当前 tab 全窗格
+  /// 范围：true = 广播，false = 当前窗格（由 App 绑定活动标签后下发）
   broadcast: boolean;
+  /// 当前所示目标签名：按下发送区时暂存，click 时交 App 与最新状态比较
+  targetKey: string;
+  /// 当前范围可发送目标数量（广播时显示计数；与禁用、点击校验共用同一规则）
+  targetCount: number;
+  /// 当前范围无可用目标时禁用发送区；管理操作不受影响
+  sendDisabled: boolean;
   expanded: Set<string>;
   onToggleFolder: (id: string) => void;
-  /// 发送（appendNL = 行内勾选：发送后自动回车）
-  onSend: (text: string, appendNL: boolean) => void;
-  onToggleBroadcast: () => void;
+  /// 发送（appendNL = 行内勾选：发送后只追加一次回车；pressedKey = 按下时所示目标）
+  onSend: (text: string, appendNL: boolean, pressedKey: string) => void;
+  /// 显式设置范围（重复选择幂等，不翻转）
+  onSetBroadcast: (broadcast: boolean) => void;
   onClose: () => void;
   onEditCommand: (command: QuickCommand | null, presetFolderId: string | null) => void;
   onEditFolder: (folder: QuickCommandFolder | null) => void;
@@ -115,15 +107,18 @@ type SidebarProps = {
   onDeleteCommand: (command: QuickCommand) => void;
 };
 
-/// 右停靠全高列：头部（标题/广播徽标/关闭）+ 工具行（搜索/新增）+ 列表（文件夹 + 命令行两行式）。
+/// 右停靠全高列：头部（标题/关闭、范围选择、广播计数）+ 工具行（搜索/新增）+ 列表（文件夹 + 命令行两行式）。
 /// 布局语义：由外层 flex 行挤压终端让位（不进分屏布局树，契约 21 零改动），内容零遮挡。
 export default function QuickCommandSidebar({
   data,
   broadcast,
+  targetKey,
+  targetCount,
+  sendDisabled,
   expanded,
   onToggleFolder,
   onSend,
-  onToggleBroadcast,
+  onSetBroadcast,
   onClose,
   onEditCommand,
   onEditFolder,
@@ -133,7 +128,8 @@ export default function QuickCommandSidebar({
 }: SidebarProps) {
   const t = useT();
   const [search, setSearch] = useState("");
-
+  /// 按下发送区时所示的目标签名：覆盖按下到 click 之间会话变化（含同数替换）
+  const pressedTargetKeyRef = useRef<string | null>(null);
   const keyword = search.trim().toLowerCase();
   const searching = keyword !== "";
   // 搜索命中：名称 + 命令内容 contains；过滤态拍平，不分文件夹
@@ -149,14 +145,37 @@ export default function QuickCommandSidebar({
   const rootCommands = data.commands.filter((item) => item.folderId === null);
   const isEmpty = data.commands.length === 0 && data.folders.length === 0;
 
+  const sendHint = sendDisabled
+    ? t("quickcmd.noTarget")
+    : broadcast ? t("quickcmd.broadcastCount", targetCount) : t("quickcmd.sendHint");
   function commandRow(item: QuickCommand, child: boolean) {
     return (
       <div className={`qcmd-row ${child ? "child" : ""}`} key={item.id}>
         {/* 三个平级按钮：发送区 / 回车勾选框 / 操作组；行容器不挂点击（1.3.0 R2） */}
         <button
           className="qcmd-send"
-          title={t("quickcmd.sendHint")}
-          onClick={() => onSend(item.command, item.appendNL)}
+          title={sendHint}
+          disabled={sendDisabled}
+          onPointerDown={() => {
+            pressedTargetKeyRef.current = targetKey;
+          }}
+          onPointerCancel={() => {
+            pressedTargetKeyRef.current = null;
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            // 长按空格时保留首次按下的目标，长按回车时阻止重复激活。
+            if (event.repeat) {
+              event.preventDefault();
+              return;
+            }
+            pressedTargetKeyRef.current = targetKey;
+          }}
+          onClick={() => {
+            const pressedKey = pressedTargetKeyRef.current ?? targetKey;
+            pressedTargetKeyRef.current = null;
+            onSend(item.command, item.appendNL, pressedKey);
+          }}
         >
           <span className="qcmd-name">{item.name}</span>
           <span className="qcmd-text">{item.command}</span>
@@ -169,6 +188,7 @@ export default function QuickCommandSidebar({
           onClick={() => onUpdateCommand({ ...item, appendNL: !item.appendNL })}
         >
           <span className="qcmd-nl-box">{item.appendNL ? "✓" : ""}</span>
+          <span className="qcmd-nl-label">{t("quickcmd.enter")}</span>
         </button>
         <div className="qcmd-row-ops">
           <button title={t("quickcmd.edit")} onClick={() => onEditCommand(item, null)}>
@@ -185,18 +205,40 @@ export default function QuickCommandSidebar({
   return (
     <aside className="qcmd-sidebar">
       <div className="qcmd-head">
-        <span className="qcmd-title">{t("quickcmd.title")}</span>
-        <button
-          className={`qcmd-badge ${broadcast ? "on" : ""}`}
-          onClick={onToggleBroadcast}
-          title={t("quickcmd.broadcastOn")}
-        >
-          {broadcast ? t("quickcmd.broadcastOn") : t("quickcmd.broadcastOff")}
-        </button>
-        <span className="qcmd-spacer" />
-        <button className="qcmd-close" onClick={onClose} aria-label={t("common.close")}>
-          ×
-        </button>
+        <div className="qcmd-head-top">
+          <span className="qcmd-title">{t("quickcmd.title")}</span>
+          <span className="qcmd-spacer" />
+          <button
+            className="qcmd-close"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            title={t("common.close")}
+          >
+            ×
+          </button>
+        </div>
+        {/* 范围显式选择：当前窗格 / 广播；重复选择幂等，仅切换范围不发送 */}
+        <div className="qcmd-scope" role="group" aria-label={t("quickcmd.scopeLabel")}>
+          <button
+            className={`qcmd-scope-btn ${!broadcast ? "active" : ""}`}
+            aria-pressed={!broadcast}
+            onClick={() => onSetBroadcast(false)}
+          >
+            {t("quickcmd.scope.current")}
+          </button>
+          <button
+            className={`qcmd-scope-btn ${broadcast ? "active" : ""}`}
+            aria-pressed={broadcast}
+            onClick={() => onSetBroadcast(true)}
+          >
+            {t("quickcmd.scope.broadcast")}
+          </button>
+        </div>
+        {broadcast && (
+          <div className={`qcmd-target ${targetCount === 0 ? "alert" : ""}`}>
+            {t("quickcmd.broadcastCount", targetCount)}
+          </div>
+        )}
       </div>
 
       <div className="qcmd-tools">

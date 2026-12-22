@@ -11,12 +11,12 @@ type Props = {
   onDraft: (bookmark: Bookmark) => void;
   onPassword: (password: string) => void;
   onSave: (bookmark: Bookmark) => Promise<boolean>;
-  onDelete: (id: string) => void;
+  onDelete: (id: string) => Promise<DeleteOutcome>;
   onEdit: (bookmark: Bookmark) => void;
   onConnect: (bookmark: Bookmark) => void;
   onAddFolder: (name: string) => Promise<void>;
-  onRemoveFolder: (name: string) => Promise<void>;
-  onDeleteFolder: (name: string) => Promise<void>;
+  onRemoveFolder: (name: string) => Promise<DeleteOutcome>;
+  onDeleteFolder: (name: string) => Promise<DeleteOutcome>;
   onNewHost: (category?: string) => void;
   onExport: () => void;
   onImport: () => void;
@@ -25,6 +25,12 @@ type Props = {
   onClose: () => void;
   /// 从「新建主机」入口打开时直接进表单
   startInNewMode?: boolean;
+  /// 删除后未能重新核对的主机
+  verificationFailed?: boolean;
+  frozenIds?: string[];
+  onRetryRefresh: () => Promise<DeleteOutcome>;
+  /// 取消编辑/切换表单时让旧口令读取失效
+  onCancelEdit: () => void;
 };
 
 type Selection =
@@ -35,7 +41,22 @@ type Selection =
 type DeleteRequest =
   | { kind: "host"; bookmark: Bookmark }
   | { kind: "folder"; name: string; count: number };
+export type DeleteOutcome = {
+  ok: boolean;
+  error?: string;
+  removedIds?: string[];
+  refreshFailed?: boolean;
+};
 
+/// 保活输入解析：空为跟随全局，仅 1..4294967295 的十进制正整数有效
+function parseKeepalive(text: string): { kind: "global" } | { kind: "valid"; value: number } | { kind: "invalid" } {
+  const trimmed = text.trim();
+  if (!trimmed) return { kind: "global" };
+  if (!/^\d+$/.test(trimmed)) return { kind: "invalid" };
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < 1 || value > 4294967295) return { kind: "invalid" };
+  return { kind: "valid", value };
+}
 type MenuState = { x: number; y: number; folder: string } | null;
 
 const AUTH_OPTIONS: { key: Bookmark["authKind"]; labelKey: string }[] = [
@@ -80,9 +101,18 @@ export default function ManagerView({
   onClose,
   startInNewMode = false,
   escSuspended = false,
+  frozenIds = [],
+  verificationFailed = false,
+  onRetryRefresh,
+  onCancelEdit,
 }: Props) {
   const t = useT();
   const [search, setSearch] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const [deleteRetry, setDeleteRetry] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [retryingRefresh, setRetryingRefresh] = useState(false);
   const [selected, setSelected] = useState<Selection>(null);
   const [formOpen, setFormOpen] = useState(false);
   /// 表单实例序号：每次新建/编辑都换 key，清空本地输入残留
@@ -94,6 +124,12 @@ export default function ManagerView({
   const [menu, setMenu] = useState<MenuState>(null);
   const [newCategoryOpen, setNewCategoryOpen] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
+  const frozen = useMemo(() => new Set(frozenIds), [frozenIds]);
+  const staleEdit = !!draft.id && !bookmarks.some((item) => item.id === draft.id);
+  const deleteTargetMissing = deleteRequest?.kind === "host"
+    ? !bookmarks.some((item) => item.id === deleteRequest.bookmark.id)
+    : deleteRequest?.kind === "folder" && deleteRequest.count > 0 &&
+      !bookmarks.some((item) => item.category === deleteRequest.name);
 
   useEffect(() => {
     // 首页「新建主机」入口：挂载即进新建表单
@@ -115,12 +151,12 @@ export default function ManagerView({
         return;
       }
       if (escSuspended) return;
-      if (deleteRequest || newFolderOpen || newCategoryOpen) return;
+      if (deleteRequest || newFolderOpen || newCategoryOpen || saving || retryingRefresh) return;
       onClose();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [menu, deleteRequest, newFolderOpen, newCategoryOpen, escSuspended, onClose]);
+  }, [menu, deleteRequest, newFolderOpen, newCategoryOpen, saving, retryingRefresh, escSuspended, onClose]);
   const allCategories = useMemo(() => {
     const names = new Set<string>(folders);
     for (const bookmark of bookmarks) {
@@ -128,6 +164,21 @@ export default function ManagerView({
     }
     return [...names].sort((a, b) => a.localeCompare(b));
   }, [bookmarks, folders]);
+  // 删除或刷新后清理已不存在的选择与折叠项
+  useEffect(() => {
+    setSelected((prev) => {
+      if (!prev) return prev;
+      if (prev.kind === "host" && !bookmarks.some((item) => item.id === prev.id)) return null;
+      if (prev.kind === "folder" && !allCategories.includes(prev.name)) return null;
+      return prev;
+    });
+    setCollapsed((prev) => {
+      const next = new Set([...prev].filter((name) => allCategories.includes(name)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [bookmarks, allCategories]);
+  const keyword = search.trim().toLowerCase();
+  const searching = keyword.length > 0;
 
   const groups = useMemo(() => {
     const keyword = search.trim().toLowerCase();
@@ -170,6 +221,7 @@ export default function ManagerView({
   }
 
   function openEdit(bookmark: Bookmark) {
+    if (frozen.has(bookmark.id)) return;
     onEdit(bookmark);
     setFormSeq((value) => value + 1);
     setFormOpen(true);
@@ -177,8 +229,16 @@ export default function ManagerView({
   }
 
   function closeForm() {
+    onCancelEdit();
     setFormOpen(false);
     setSelected(null);
+  }
+
+  /// 点击行选择时关闭表单但不改变已选行
+  function dismissForm() {
+    if (!formOpen) return;
+    onCancelEdit();
+    setFormOpen(false);
   }
 
   function toggleFolder(name: string) {
@@ -192,7 +252,8 @@ export default function ManagerView({
 
   function selectFolder(name: string) {
     setSelected({ kind: "folder", name });
-    toggleFolder(name);
+    // 搜索时命中组强制展开，点击只选择，不改折叠状态
+    if (!searching) toggleFolder(name);
   }
 
   async function confirmNewFolder() {
@@ -208,17 +269,87 @@ export default function ManagerView({
     });
   }
 
-  async function confirmDelete() {
-    if (!deleteRequest) return;
-    if (deleteRequest.kind === "host") {
-      onDelete(deleteRequest.bookmark.id);
-      if (draft.id === deleteRequest.bookmark.id) closeForm();
-    } else if (deleteRequest.count > 0) {
-      await onDeleteFolder(deleteRequest.name);
-    } else {
-      await onRemoveFolder(deleteRequest.name);
-    }
+  function requestDelete(request: DeleteRequest) {
+    if (saving || deleting || retryingRefresh || frozen.size > 0) return;
+    setDeleteError("");
+    setDeleteRetry(false);
+    setDeleteRequest(request);
+  }
+
+  function dismissDelete() {
+    if (deleting || retryingRefresh) return;
     setDeleteRequest(null);
+    setDeleteError("");
+    setDeleteRetry(false);
+  }
+
+  function finishDelete(removedIds: string[], request: DeleteRequest, editingId: string) {
+    const removed = new Set(removedIds);
+    if (request.kind === "host") removed.add(request.bookmark.id);
+    setDeleteRequest(null);
+    setDeleteError("");
+    setDeleteRetry(false);
+    if (editingId && removed.has(editingId)) {
+      closeForm();
+      return;
+    }
+    if (selected?.kind === "host" && removed.has(selected.id)) setSelected(null);
+    if (request.kind === "folder") {
+      setCollapsed((prev) => {
+        if (!prev.has(request.name)) return prev;
+        const next = new Set(prev);
+        next.delete(request.name);
+        return next;
+      });
+      setSelected((prev) => (prev?.kind === "folder" && prev.name === request.name ? null : prev));
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleteRequest || deleteTargetMissing || saving || deleting || retryingRefresh || frozen.size > 0) return;
+    const request = deleteRequest;
+    const editingId = draft.id;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      let result: DeleteOutcome;
+      if (request.kind === "host") {
+        result = await onDelete(request.bookmark.id);
+      } else if (request.count > 0) {
+        result = await onDeleteFolder(request.name);
+      } else {
+        result = await onRemoveFolder(request.name);
+      }
+      if (!result.ok) {
+        setDeleteRetry(!!result.refreshFailed);
+        setDeleteError(result.error || t("manager.deleteFailed"));
+        return;
+      }
+      finishDelete(result.removedIds ?? [], request, editingId);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  async function retryRefresh() {
+    if (deleting || retryingRefresh) return;
+    const editingId = draft.id;
+    setRetryingRefresh(true);
+    setDeleteError("");
+    try {
+      const result = await onRetryRefresh();
+      if (!result.ok) {
+        setDeleteError(result.error || t("manager.refreshFailed"));
+        return;
+      }
+      const removed = new Set(result.removedIds ?? []);
+      setDeleteRequest(null);
+      setDeleteRetry(false);
+      if (editingId && removed.has(editingId)) closeForm();
+      else if (selected?.kind === "host" && removed.has(selected.id)) setSelected(null);
+    } finally {
+      setRetryingRefresh(false);
+    }
   }
 
   async function confirmNewCategory() {
@@ -230,12 +361,64 @@ export default function ManagerView({
     setNewCategoryName("");
   }
 
+  function hostRow(bookmark: Bookmark) {
+    const active = selected?.kind === "host" && selected.id === bookmark.id;
+    return (
+      <div key={bookmark.id} className={`manager-host ${active ? "selected" : ""}`}>
+        <button
+          className="manager-row-main"
+          disabled={frozen.has(bookmark.id)}
+          onClick={() => {
+            setSelected({ kind: "host", id: bookmark.id });
+            dismissForm();
+          }}
+          onDoubleClick={() => onConnect(bookmark)}
+        >
+          <span className="manager-host-caret" />
+          <HostIcon />
+          <span className="manager-host-name" title={bookmark.title}>
+            {highlight(bookmark.title, search)}
+          </span>
+          <span className="manager-host-user" title={bookmark.username}>
+            {bookmark.username}
+          </span>
+        </button>
+        <span className="row-actions">
+          <button
+            className="row-action"
+            disabled={frozen.has(bookmark.id)}
+            title={frozen.has(bookmark.id) ? t("manager.frozenEdit") : undefined}
+            onClick={() => openEdit(bookmark)}
+          >
+            {t("common.edit")}
+          </button>
+          <button
+            className="row-action danger"
+            disabled={frozen.size > 0}
+            onClick={() => requestDelete({ kind: "host", bookmark })}
+            aria-label={t("manager.deleteHost", bookmark.title)}
+          >
+            {t("common.delete")}
+          </button>
+        </span>
+      </div>
+    );
+  }
   return (
     <div className="manager-overlay">
-      <div className="manager-panel">
+      <div className="manager-panel" inert={!!deleteRequest || saving || retryingRefresh}>
         <div className="manager-toolbar">
-          <button className="manager-tool" onClick={() => openNewHost()}>
-            + 主机
+          <button
+            className="manager-tool"
+            onClick={() => {
+              const category =
+                selected?.kind === "folder" && allCategories.includes(selected.name)
+                  ? selected.name
+                  : undefined;
+              openNewHost(category);
+            }}
+          >
+            {t("manager.newHostBtn")}
           </button>
           <button
             className="manager-tool"
@@ -254,6 +437,7 @@ export default function ManagerView({
           </button>
           <input
             className="manager-search"
+            aria-label={t("manager.searchHost")}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             placeholder={t("manager.searchHost")}
@@ -282,121 +466,44 @@ export default function ManagerView({
                   const items = groups.map.get(name) ?? [];
                   // 删除按未过滤集合计数：搜索态命中数不等于文件夹实际条目数
                   const total = bookmarks.filter((item) => item.category === name).length;
-                  const isCollapsed = collapsed.has(name);
+                  const isCollapsed = !searching && collapsed.has(name);
                   const isSelected = selected?.kind === "folder" && selected.name === name;
                   return (
                     <div className="manager-group" key={name}>
-                      <div
-                        className={`manager-folder ${isSelected ? "selected" : ""}`}
-                        onClick={() => selectFolder(name)}
-                        onContextMenu={(event) => {
-                          event.preventDefault();
-                          setMenu({ x: event.clientX, y: event.clientY, folder: name });
-                        }}
-                      >
-                        <span className={`manager-caret ${isCollapsed ? "" : "open"}`}>▸</span>
-                        <FolderIcon />
-                        <span className="manager-folder-name">{highlight(name, search)}</span>
-                        <span className="manager-folder-count">{items.length}</span>
+                      <div className={`manager-folder ${isSelected ? "selected" : ""}`}>
                         <button
-                          className="row-action danger"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setDeleteRequest({ kind: "folder", name, count: total });
+                          className="manager-row-main"
+                          aria-expanded={!isCollapsed}
+                          onClick={() => selectFolder(name)}
+                          onContextMenu={(event) => {
+                            event.preventDefault();
+                            setMenu({ x: event.clientX, y: event.clientY, folder: name });
                           }}
+                        >
+                          <span className={`manager-caret ${isCollapsed ? "" : "open"}`}>▸</span>
+                          <FolderIcon />
+                          <span className="manager-folder-name" title={name}>
+                            {highlight(name, search)}
+                          </span>
+                          <span className="manager-folder-count">
+                            {searching ? `${items.length}/${total}` : items.length}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="row-action danger"
+                          disabled={frozen.size > 0}
+                          onClick={() => requestDelete({ kind: "folder", name, count: total })}
                           aria-label={t("manager.deleteFolder", name)}
                         >
-                          ×
+                          {t("common.delete")}
                         </button>
                       </div>
-                      {!isCollapsed &&
-                        [...items]
-                          .sort(hostOrder)
-                          .map((bookmark) => (
-                            <div
-                              key={bookmark.id}
-                              className={`manager-host ${
-                                selected?.kind === "host" && selected.id === bookmark.id
-                                  ? "selected"
-                                  : ""
-                              }`}
-                              onClick={() => {
-                                setSelected({ kind: "host", id: bookmark.id });
-                                setFormOpen(false);
-                              }}
-                              onDoubleClick={() => onConnect(bookmark)}
-                            >
-                              <span className="manager-host-caret" />
-                              <HostIcon />
-                              <span className="manager-host-name">
-                                {highlight(bookmark.title, search)}
-                              </span>
-                              <span className="row-actions">
-                                <button
-                                  className="row-action"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    openEdit(bookmark);
-                                  }}
-                                >
-                                  {t("common.edit")}
-                                </button>
-                                <button
-                                  className="row-action danger"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    setDeleteRequest({ kind: "host", bookmark });
-                                  }}
-                                  aria-label={t("manager.deleteHost", bookmark.title)}
-                                >
-                                  ×
-                                </button>
-                              </span>
-                              <span className="manager-host-user">{bookmark.username}</span>
-                            </div>
-                          ))}
+                      {!isCollapsed && [...items].sort(hostOrder).map(hostRow)}
                     </div>
                   );
                 })}
-                {groups.ungrouped.map((bookmark) => (
-                  <div
-                    key={bookmark.id}
-                    className={`manager-host ${
-                      selected?.kind === "host" && selected.id === bookmark.id ? "selected" : ""
-                    }`}
-                    onClick={() => {
-                      setSelected({ kind: "host", id: bookmark.id });
-                      setFormOpen(false);
-                    }}
-                    onDoubleClick={() => onConnect(bookmark)}
-                  >
-                    <span className="manager-host-caret" />
-                    <HostIcon />
-                    <span className="manager-host-name">{highlight(bookmark.title, search)}</span>
-                    <span className="row-actions">
-                      <button
-                        className="row-action"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          openEdit(bookmark);
-                        }}
-                      >
-                        {t("common.edit")}
-                      </button>
-                      <button
-                        className="row-action danger"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setDeleteRequest({ kind: "host", bookmark });
-                        }}
-                        aria-label={t("manager.deleteHost", bookmark.title)}
-                      >
-                        ×
-                      </button>
-                    </span>
-                    <span className="manager-host-user">{bookmark.username}</span>
-                  </div>
-                ))}
+                {groups.ungrouped.map(hostRow)}
               </>
             )}
           </div>
@@ -407,7 +514,8 @@ export default function ManagerView({
               draft={draft}
               password={password}
               categories={allCategories}
-              error={error}
+              error={staleEdit ? t("manager.staleEdit") : error}
+              busy={saving || !!deleteRequest || retryingRefresh || frozen.has(draft.id) || staleEdit}
               onDraft={onDraft}
               onPassword={onPassword}
               bookmarks={bookmarks}
@@ -417,15 +525,33 @@ export default function ManagerView({
                 setNewCategoryOpen(true);
               }}
               onSave={async (bookmark) => {
-                const ok = await onSave(bookmark);
-                if (ok) closeForm();
+                if (staleEdit || saving || deleteRequest || retryingRefresh || frozen.has(bookmark.id)) return;
+                setSaving(true);
+                try {
+                  if (await onSave(bookmark)) closeForm();
+                } finally {
+                  setSaving(false);
+                }
               }}
             />
           )}
         </div>
 
         <div className="manager-foot">
-          {!isEmpty && <span>{t("manager.doubleClickHint")}</span>}
+          {frozen.size > 0 ? (
+            <>
+              <span className="manager-refresh-error">{t(verificationFailed ? "manager.verifyFailed" : "manager.refreshFailed")}</span>
+              <button
+                className="hint-btn"
+                disabled={retryingRefresh || deleting}
+                onClick={() => void retryRefresh()}
+              >
+                {t("manager.retryRefresh")}
+              </button>
+            </>
+          ) : (
+            !isEmpty && <span>{t("manager.doubleClickHint")}</span>
+          )}
         </div>
       </div>
 
@@ -492,7 +618,7 @@ export default function ManagerView({
       {deleteRequest && (
         <Modal
           title={deleteRequest.kind === "host" ? t("manager.deleteHostTitle") : t("manager.deleteFolderTitle")}
-          onDismiss={() => setDeleteRequest(null)}
+          onDismiss={dismissDelete}
           width={380}
         >
           <p className="dialog-text">
@@ -502,11 +628,28 @@ export default function ManagerView({
                 ? t("manager.deleteFolderConfirm", deleteRequest.name, deleteRequest.count)
                 : t("manager.deleteEmptyFolderConfirm", deleteRequest.name)}
           </p>
+          {deleteError && <div className="modal-error">{deleteError}</div>}
           <div className="dialog-actions">
-            <button onClick={() => setDeleteRequest(null)}>{t("common.cancel")}</button>
-            <button className="primary danger" onClick={() => void confirmDelete()}>
-              {t("common.delete")}
+            <button onClick={dismissDelete} disabled={deleting || retryingRefresh}>
+              {t("common.cancel")}
             </button>
+            {deleteRetry ? (
+              <button
+                className="primary"
+                disabled={deleting || retryingRefresh}
+                onClick={() => void retryRefresh()}
+              >
+                {t("manager.retryRefresh")}
+              </button>
+            ) : (
+              <button
+                className="primary danger"
+                disabled={deleting || deleteTargetMissing}
+                onClick={() => void confirmDelete()}
+              >
+                {t("common.delete")}
+              </button>
+            )}
           </div>
         </Modal>
       )}
@@ -521,6 +664,7 @@ function ManagerForm({
   password,
   categories,
   error,
+  busy,
   onDraft,
   onPassword,
   onCancel,
@@ -532,6 +676,7 @@ function ManagerForm({
   password: string;
   categories: string[];
   error: string;
+  busy: boolean;
   onDraft: (bookmark: Bookmark) => void;
   onPassword: (password: string) => void;
   onCancel: () => void;
@@ -546,6 +691,9 @@ function ManagerForm({
     draft.keepaliveInterval ? String(draft.keepaliveInterval) : "",
   );
   const draftIdRef = useRef(draft.id);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const hopsBodyRef = useRef<HTMLDivElement | null>(null);
+  const advancedBodyRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     // 切换到另一条书签时重置本地输入
@@ -557,6 +705,33 @@ function ManagerForm({
       setAdvancedOpen(false);
     }
   }, [draft.id, draft.port, draft.keepaliveInterval]);
+
+  // 展开后仅在首个新增操作被底部遮挡时最小滚动，长列表不强滚到底
+  useEffect(() => {
+    if (!hopsOpen) return;
+    const target = hopsBodyRef.current?.querySelector<HTMLElement>(".hop-row select, .text-button");
+    const container = scrollRef.current;
+    if (!target || !container) return;
+    const targetRect = target.getBoundingClientRect();
+    const containerRect = container.getBoundingClientRect();
+    if (targetRect.bottom > containerRect.bottom) {
+      container.scrollTop += targetRect.bottom - containerRect.bottom + 8;
+    }
+  }, [hopsOpen]);
+
+  useEffect(() => {
+    if (!advancedOpen) return;
+    const target = advancedBodyRef.current?.querySelector<HTMLElement>("input");
+    const container = scrollRef.current;
+    if (!target || !container) return;
+    const targetRect = target.getBoundingClientRect();
+    const containerRect = container.getBoundingClientRect();
+    if (targetRect.bottom > containerRect.bottom) {
+      container.scrollTop += targetRect.bottom - containerRect.bottom + 8;
+    }
+  }, [advancedOpen]);
+
+  const keepalive = parseKeepalive(keepaliveText);
 
   const categoryValue = draft.category || t("manager.uncategorized");
 
@@ -575,14 +750,16 @@ function ManagerForm({
   }
 
   async function save() {
+    if (busy) return;
     const port = Math.min(65535, Math.max(1, Number(portText.trim()) || 22));
-    const keepalive = Number(keepaliveText.trim());
+    // 展示与提交共用解析结果：无效或空白不写入秒数
+    const keepaliveResult = parseKeepalive(keepaliveText);
     // 显式组装最终书签：不依赖父组件状态传播时序
     const finalDraft: Bookmark = {
       ...draft,
       port,
       hops: draft.hops.filter((id) => id),
-      keepaliveInterval: keepalive > 0 ? keepalive : undefined,
+      keepaliveInterval: keepaliveResult.kind === "valid" ? keepaliveResult.value : undefined,
       category: draft.category.trim(),
     };
     await onSave(finalDraft);
@@ -590,7 +767,7 @@ function ManagerForm({
 
   return (
     <div className="manager-form">
-      <div className="manager-form-scroll">
+      <div className="manager-form-scroll" ref={scrollRef}>
 
       <Field label={t("manager.field.title")}>
         <input
@@ -688,7 +865,7 @@ function ManagerForm({
           {t("manager.hopsTitle")}
         </button>
         {hopsOpen && (
-          <div className="form-collapse-body">
+          <div className="form-collapse-body" ref={hopsBodyRef}>
             <div className="form-hint">{t("manager.hopsHint")}</div>
             {draft.hops.length === 0 && <div className="form-hint">{t("manager.hopsEmpty")}</div>}
             {draft.hops.map((hopId, index) => (
@@ -696,6 +873,7 @@ function ManagerForm({
                 <span className="hop-index">{index + 1}</span>
                 <select
                   value={hopId}
+                  aria-label={t("manager.hopsPick")}
                   onChange={(event) => {
                     const next = [...draft.hops];
                     next[index] = event.target.value;
@@ -740,16 +918,22 @@ function ManagerForm({
           {t("manager.advanced")}
         </button>
         {advancedOpen && (
-          <div className="form-collapse-body">
+          <div className="form-collapse-body" ref={advancedBodyRef}>
             <Field label={t("manager.keepalive")}>
-              <div className="field-inline">
-                <input
-                  value={keepaliveText}
-                  placeholder={t("manager.keepaliveGlobal")}
-                  inputMode="numeric"
-                  onChange={(event) => setKeepaliveText(event.target.value)}
-                />
-                <span className="form-hint">{t("manager.seconds")}</span>
+              <div className="field-keepalive">
+                <div className="field-inline">
+                  <input
+                    value={keepaliveText}
+                    inputMode="numeric"
+                    aria-invalid={keepalive.kind === "invalid"}
+                    onChange={(event) => setKeepaliveText(event.target.value)}
+                  />
+                  {keepalive.kind === "global" && <span className="form-hint">{t("manager.keepaliveGlobal")}</span>}
+                  {keepalive.kind === "valid" && <span className="form-hint">{t("manager.seconds")}</span>}
+                </div>
+                {keepalive.kind === "invalid" && (
+                  <div className="form-hint field-warn">{t("manager.keepaliveInvalid")}</div>
+                )}
               </div>
             </Field>
           </div>
@@ -763,7 +947,7 @@ function ManagerForm({
       <div className="manager-actions">
         <span className="spacer" />
         <button onClick={onCancel}>{t("common.cancel")}</button>
-        <button className="primary" onClick={() => void save()}>
+        <button className="primary" disabled={busy} onClick={() => void save()}>
           {t("common.save")}
         </button>
       </div>

@@ -177,8 +177,8 @@ export default function TelemetryRail({ sessionId, clientKey }: Props) {
     <>
       <div className="rail-block">
         <div className="rail-caption">TREND</div>
-        {error && !latest && <div className="rail-error">{t(friendlyError(error))}</div>}
-        {!error && !latest && <div className="rail-empty">{t("telemetry.waiting")}</div>}
+        {error && !latest && <div className="rail-error rail-telemetry-state">{t(friendlyError(error))}</div>}
+        {!error && !latest && <div className="rail-empty rail-telemetry-state">{t("telemetry.waiting")}</div>}
         <div className="rail-metrics">
           <span style={{ color: "#f5a623" }}>CPU</span>
           <b style={{ color: "#f5a623" }}>{cpu === null ? "--" : `${cpu.toFixed(0)}%`}</b>
@@ -194,7 +194,7 @@ export default function TelemetryRail({ sessionId, clientKey }: Props) {
           {cpuPoints && <polyline points={cpuPoints} fill="none" stroke="#f5a623" strokeWidth="1.2" />}
           {memPoints && <polyline points={memPoints} fill="none" stroke="#5aa9e6" strokeWidth="1.2" />}
         </svg>
-        {latest?.err && <div className="rail-error">{t(friendlyError(latest.err))}</div>}
+        {latest?.err && <div className="rail-error rail-telemetry-state">{t(friendlyError(latest.err))}</div>}
       </div>
 
       {disks && disks.items.length > 0 && (

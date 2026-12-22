@@ -1,10 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import RailView, { type RailTarget } from "./RailView";
 import HomeView from "./HomeView";
-import ManagerView from "./ManagerView";
+import ManagerView, { type DeleteOutcome } from "./ManagerView";
 import SettingsDrawer from "./SettingsDrawer";
 import { ExportDialog, ImportDialog } from "./BookmarkTransfer";
 import SftpPanel from "./SftpPanel";
@@ -15,7 +15,6 @@ import QuickCommandSidebar, {
   CommandEditorDialog,
   DeleteFolderDialog,
   FolderEditorDialog,
-  QuickCommandFab,
   loadExpandedFolders,
   migrateLegacyQuickCommands,
   saveExpandedFolders,
@@ -107,14 +106,60 @@ function sftpSessionReady(tab: Tab): boolean {
     && (tab.view !== "sftp" || tab.sftpSessionId === pane.sessionId);
 }
 
+/// 快速命令侧栏可发送窗格：会话号已返回且连接已就绪（空槽、建连、认证、重连中排除）
+function quickPaneSessionId(pane: Tab["panes"][number] | undefined): number | null {
+  if (!pane || pane.sessionId === null || pane.phase !== "connected") return null;
+  return pane.sessionId;
+}
+
+/// 快速命令侧栏目标会话快照：渲染计数、发送禁用与点击复核共用同一选择规则
+function quickTargetSessionIds(tab: Tab | null, broadcast: boolean): number[] {
+  if (!tab || tab.view !== "terminal") return [];
+  if (broadcast) {
+    const ids: number[] = [];
+    for (const pane of tab.panes) {
+      const id = quickPaneSessionId(pane);
+      if (id !== null) ids.push(id);
+    }
+    return ids;
+  }
+  const id = quickPaneSessionId(tab.panes[tab.focusedPane]);
+  return id === null ? [] : [id];
+}
+
+/// 目标签名：标签 + 范围 + 会话集合（含顺序），点击时与所示目标核对
+function quickTargetKeyOf(tab: Tab | null, broadcast: boolean, targets: number[]): string {
+  return `${tab?.id ?? ""}|${broadcast ? "b" : "p"}|${targets.join(",")}`;
+}
+
 /// 隧道终态：失败/关闭都从运行表移除
 function tunnelEnded(state: string): boolean {
   return state === "closed" || state === "failed";
 }
 
+/// 隧道运行归属：按会话号遍历全部标签窗格查主机（不借用当前焦点）
+function tunnelSessionHostsOf(tabs: Tab[], localLabel: string): Record<number, string> {
+  const hosts: Record<number, string> = {};
+  for (const tab of tabs) {
+    for (const pane of tab.panes) {
+      if (pane.sessionId === null) continue;
+      if (pane.connection?.kind === "ssh") {
+        const conn = pane.connection;
+        hosts[pane.sessionId] = `${conn.username ? `${conn.username}@` : ""}${conn.host}:${conn.port}`;
+      } else if (pane.connection?.kind === "local") {
+        hosts[pane.sessionId] = localLabel;
+      }
+    }
+  }
+  return hosts;
+}
+
+
 export default function App() {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  /// 各窗格待处理的连接提示（paneId -> 提示类型），供前台弹窗与后台窗格协调切换入口
+  const [pendingPrompts, setPendingPrompts] = useState<Record<string, "auth" | "hostKey">>({});
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   // 语言与翻译函数提前声明：railTarget 等渲染派生值需要 t（语言切换热生效）
@@ -127,6 +172,18 @@ export default function App() {
   const [managerError, setManagerError] = useState("");
   const [folders, setFolders] = useState<string[]>([]);
   const [managerStartNew, setManagerStartNew] = useState(false);
+  const [pendingManagerRefresh, setPendingManagerRefresh] = useState<{
+    ids: string[];
+    folder?: string;
+    failure?: string;
+  } | null>(null);
+  const frozenBookmarkIds = pendingManagerRefresh?.ids ?? [];
+  // 记录最新编辑草稿，供异步返回后核对。
+  const managerDraftRef = useRef(managerDraft);
+  useLayoutEffect(() => {
+    managerDraftRef.current = managerDraft;
+  }, [managerDraft]);
+  const passwordEdited = useRef(false);
   const [showExport, setShowExport] = useState(false);
   const [showImport, setShowImport] = useState(false);
   /// 窗口级传输队列：SFTP 各 tab 派发任务，浮窗跨 tab 常驻
@@ -134,13 +191,18 @@ export default function App() {
   /// 隧道：配置持久化在 tunnels.json，运行表按 (sessionId, tunnelId) 匹配事件
   const [tunnelConfigs, setTunnelConfigs] = useState<TunnelConfig[]>([]);
   const [tunnelRuns, setTunnelRuns] = useState<TunnelRun[]>([]);
+  /// 运行表同步镜像：异步停止/删除返回后核对最新实例，防止迟到结果误删
+  const tunnelRunsRef = useRef<TunnelRun[]>([]);
+  /// 创建中的配置 id（与 startingTunnels 同步，供面板禁用重入与删除）
+  const [startingTunnelIds, setStartingTunnelIds] = useState<string[]>([]);
   const startingTunnels = useRef(new Map<string, number>());
   /// tunnel_new 返回前到达的隧道状态，按 (sessionId, tunnelId) 暂存，创建结束后清理
   const earlyTunnelStates = useRef(new Map<string, { state: string; message: string }>());
   const [showTunnel, setShowTunnel] = useState(false);
   /// 快速命令侧栏（1.3.0：窗口级作用域，切 tab 保持，不跨启动记忆）
   const [quickSidebarOpen, setQuickSidebarOpen] = useState(false);
-  const [quickBroadcast, setQuickBroadcast] = useState(false);
+  /// 范围绑定的活动标签 ID：等于当前标签时为广播，否则按「当前窗格」；切标签首帧即排除旧标签广播
+  const [quickScopeTabId, setQuickScopeTabId] = useState<string | null>(null);
   const [quickData, setQuickData] = useState<QuickData>({ commands: [], folders: [] });
   const [quickExpanded, setQuickExpanded] = useState<Set<string>>(() => loadExpandedFolders());
   const [cmdEditorOpen, setCmdEditorOpen] = useState(false);
@@ -248,6 +310,8 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const fullscreenRef = useRef(false);
   const showToastRef = useRef<(kind: "ok" | "err" | "info", text: string) => void>(() => {});
+  const tRef = useRef(t);
+  tRef.current = t;
   const toastTimer = useRef<number | undefined>(undefined);
   /// 编辑装载序号：防止快速切换主机时旧密码回填到新表单
   const editSeq = useRef(0);
@@ -292,8 +356,34 @@ export default function App() {
   }, []);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const tabbarRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const bar = tabbarRef.current;
+    if (!bar) return;
+    // 按当前语言和字体的实际宽度逐级收起按钮，保留标签的滚动空间。
+    const fit = () => {
+      bar.dataset.compact = "";
+      for (const name of ["tunnel", "theme", "quick", "manager"]) {
+        if (bar.scrollWidth <= bar.clientWidth) break;
+        bar.dataset.compact += ` ${name}`;
+      }
+      bar.querySelector<HTMLElement>(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(bar);
+    document.fonts.addEventListener("loadingdone", fit);
+    return () => {
+      observer.disconnect();
+      document.fonts.removeEventListener("loadingdone", fit);
+    };
+  }, [activeId, tabs.length, lang, settings.theme, renamingId]);
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; id: string } | null>(null);
 
+  // 活动标签变化（进入首页、关闭标签、快捷切换）立即恢复「当前窗格」，切回旧标签不恢复广播
+  useEffect(() => {
+    setQuickScopeTabId(null);
+  }, [activeId]);
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
   /// 聚焦窗格（SFTP/遥测/发送以它为准）
   const activePane = activeTab?.panes[activeTab.focusedPane] ?? null;
@@ -302,6 +392,7 @@ export default function App() {
   const showSftp = activeTab?.view === "sftp";
   const railTarget: RailTarget | null = activeConnection
     ? {
+        id: activePane?.id ?? "",
         username: activeConnection.kind === "ssh" ? activeConnection.username : "local",
         host: activeConnection.kind === "ssh" ? activeConnection.host : t("rail.local"),
         port: activeConnection.kind === "ssh" ? activeConnection.port : 0,
@@ -336,6 +427,17 @@ export default function App() {
     return false;
   }
 
+  /// 同步更新运行表与镜像：早期事件、会话断开、启停共用，保证异步回包能核对最新实例
+  function updateTunnelRuns(update: (prev: TunnelRun[]) => TunnelRun[]) {
+    const next = update(tunnelRunsRef.current);
+    tunnelRunsRef.current = next;
+    setTunnelRuns(next);
+  }
+
+  function syncStartingTunnels() {
+    setStartingTunnelIds([...startingTunnels.current.keys()]);
+  }
+
   function clearEarlyTunnelStates(sessionId: number) {
     const prefix = `${sessionId}:`;
     for (const key of earlyTunnelStates.current.keys()) {
@@ -354,11 +456,16 @@ export default function App() {
   }
 
   function onSessionEnd(sessionId: number) {
+    let startingChanged = false;
     for (const [configId, owner] of startingTunnels.current) {
-      if (owner === sessionId) startingTunnels.current.delete(configId);
+      if (owner === sessionId) {
+        startingTunnels.current.delete(configId);
+        startingChanged = true;
+      }
     }
+    if (startingChanged) syncStartingTunnels();
     clearEarlyTunnelStates(sessionId);
-    setTunnelRuns((prev) => prev.filter((run) => run.sessionId !== sessionId));
+    updateTunnelRuns((prev) => prev.filter((run) => run.sessionId !== sessionId));
     transfers.dropSession(sessionId);
     clearEditSession(sessionId);
     void removeSessionStaging(sessionId);
@@ -424,13 +531,14 @@ export default function App() {
           const state = (payload.state as string) ?? "";
           const message = (payload.message as string) ?? "";
           const sessionId = event.payload.session_id;
-          setTunnelRuns((prev) => {
+          updateTunnelRuns((prev) => {
             const idx = prev.findIndex(
               (run) => run.tunnelId === tunnelId && run.sessionId === sessionId,
             );
             if (idx < 0) return prev;
             const next = [...prev];
             if (tunnelEnded(state)) {
+              if (state === "failed") showToastRef.current("err", tRef.current("tunnel.startFailed", message));
               next.splice(idx, 1);
             } else {
               next[idx] = { ...next[idx], state, message };
@@ -493,6 +601,27 @@ export default function App() {
     );
   }
 
+  /// 汇总窗口内各窗格的待处理提示，仅用于前台弹窗/后台等待入口的切换
+  function reportPromptPending(paneId: string, pending: "auth" | "hostKey" | null) {
+    setPendingPrompts((prev) => {
+      if (pending === null) {
+        if (!(paneId in prev)) return prev;
+        const next = { ...prev };
+        delete next[paneId];
+        return next;
+      }
+      if (prev[paneId] === pending) return prev;
+      return { ...prev, [paneId]: pending };
+    });
+  }
+
+  /// 切换标签内聚焦窗格（提示切换入口只改焦点，不代答也不取消原提示）
+  function focusPaneAt(tabId: string, index: number) {
+    setTabs((prev) =>
+      prev.map((item) => (item.id === tabId ? { ...item, focusedPane: index } : item)),
+    );
+  }
+
   function createLocal() {
     localSeq.current += 1;
     addTab({ kind: "local" }, t("ssh.form.localTab", localSeq.current));
@@ -507,16 +636,47 @@ export default function App() {
     );
   }
 
-  /// 快速命令：发送到当前聚焦窗格（拼接归属统一在发送函数，appendNL 来自行内勾选）
-  function sendToFocused(text: string, appendNL: boolean) {
-    const pane = activePane;
-    if (!pane || pane.sessionId === null) return; // 空槽静默忽略，不发送
-    void invoke("write_session", {
-      sessionId: pane.sessionId,
-      data: text + (appendNL ? "\n" : ""),
-    }).catch((error) => showToast("err", String(error)));
+  /// 快速命令侧栏范围切换（显式选择、重复点击幂等）：选择广播时绑定当前标签
+  function setQuickScope(broadcast: boolean) {
+    if (!activeTab || showSftp) return;
+    setQuickScopeTabId(broadcast ? activeTab.id : null);
   }
 
+  /// 快速命令侧栏关闭：工具栏、右键与侧栏关闭钮共用，关闭后恢复「当前窗格」
+  function closeQuickSidebar() {
+    setQuickSidebarOpen(false);
+    setQuickScopeTabId(null);
+  }
+
+  /// 快速命令侧栏开关：打开与关闭都复位范围，仅在终端页可用
+  function toggleQuickSidebar() {
+    if (!activeTab || showSftp) return;
+    if (quickSidebarOpen) {
+      closeQuickSidebar();
+      return;
+    }
+    setQuickScopeTabId(null);
+    setQuickSidebarOpen(true);
+  }
+
+  /// 侧栏发送：点击时按最新标签/范围/会话集合重算，与按下发送按钮时暂存的目标不一致则取消并提示；
+  /// 派发按本次会话号快照，appendNL 只拼接一次，不补发、不重试
+  function sendQuickCommand(text: string, appendNL: boolean, pressedKey: string) {
+    const broadcast = activeTab !== null && quickScopeTabId === activeTab.id;
+    const targets = quickTargetSessionIds(activeTab, broadcast);
+    const currentKey = quickTargetKeyOf(activeTab, broadcast, targets);
+    if (currentKey !== pressedKey) {
+      showToast("info", t("quickcmd.targetChanged"));
+      return;
+    }
+    if (targets.length === 0) return;
+    const payload = text + (appendNL ? "\n" : "");
+    for (const sessionId of targets) {
+      void invoke("write_session", { sessionId, data: payload }).catch((error) =>
+        showToast("err", String(error)),
+      );
+    }
+  }
   /// 广播输入：发送到当前 tab 全部已连接窗格（不跨 tab，对齐 macOS）
   function broadcastToTab(text: string, appendNL: boolean) {
     const tab = activeTab;
@@ -651,7 +811,10 @@ export default function App() {
         if (!tab.panes.some((pane) => pane.id === paneId)) return tab;
         const panes = tab.panes.map((pane) =>
           pane.id === paneId
-            ? { ...pane, connection: null, phase: "closed" as PanePhase, detail: undefined, sessionId: null }
+            ? {
+                ...pane, connection: null, phase: "closed" as PanePhase, sessionId: null,
+                detail: pane.connection?.kind === "ssh" && pane.phase === "closed" ? pane.detail : undefined,
+              }
             : pane,
         );
         return { ...tab, panes, phase: panes[0]?.phase ?? "closed" };
@@ -675,10 +838,22 @@ export default function App() {
   }
 
   async function saveBookmark(bookmark: Bookmark): Promise<boolean> {
+    // 对象已消失或刷新失败被冻结时阻止旧草稿写回
+    if (bookmark.id && !bookmarks.some((item) => item.id === bookmark.id)) {
+      setManagerError(t("manager.staleEdit"));
+      return false;
+    }
+    if (bookmark.id && frozenBookmarkIds.includes(bookmark.id)) {
+      setManagerError(t(pendingManagerRefresh?.failure !== undefined ? "manager.verifyFailed" : "manager.refreshFailed"));
+      return false;
+    }
     try {
       const saved = await invoke<Bookmark>("save_bookmark", {
         bookmark,
-        password: managerPassword,
+        // 未动过的旧口令交给宿主保留，只有主动清空或切换至代理认证才删除。
+        password: bookmark.authKind === "agent"
+          ? ""
+          : bookmark.id && !passwordEdited.current ? null : managerPassword,
       });
       setBookmarks((prev) => {
         const index = prev.findIndex((item) => item.id === saved.id);
@@ -687,6 +862,7 @@ export default function App() {
         next[index] = saved;
         return next;
       });
+      editSeq.current += 1;
       setManagerDraft(emptyBookmark());
       setManagerPassword("");
       setManagerError("");
@@ -697,19 +873,27 @@ export default function App() {
     }
   }
 
-  async function removeBookmark(id: string) {
+  async function removeBookmark(id: string): Promise<DeleteOutcome> {
     try {
       await invoke("delete_bookmark", { id });
       setBookmarks((prev) => prev.filter((item) => item.id !== id));
-      if (managerDraft.id === id) setManagerDraft(emptyBookmark());
+      // 仅命中当前编辑对象才清草稿、临时口令与错误，并使旧口令读取失效
+      if (managerDraftRef.current.id === id) {
+        editSeq.current += 1;
+        setManagerDraft(emptyBookmark());
+        setManagerPassword("");
+        setManagerError("");
+      }
+      return { ok: true, removedIds: [id] };
     } catch (error) {
-      setManagerError(String(error));
+      return reconcileDeletion([id], undefined, String(error));
     }
   }
 
   /// 编辑主机：装载草稿并读取已保存的密码/口令
   async function editBookmark(bookmark: Bookmark) {
     const seq = ++editSeq.current;
+    passwordEdited.current = false;
     setManagerDraft({ ...bookmark, tags: [...bookmark.tags], hops: [...bookmark.hops] });
     setManagerError("");
     setManagerPassword("");
@@ -718,7 +902,7 @@ export default function App() {
       const plain = await invoke<string>("get_bookmark_password", { id: bookmark.id });
       if (editSeq.current === seq) setManagerPassword(plain);
     } catch {
-      // 未保存密码/口令时保持空值，不打扰用户
+      // 读取失败时输入框留空，未编辑就保存仍保留原凭据。
       if (editSeq.current === seq) setManagerPassword("");
     }
   }
@@ -731,23 +915,65 @@ export default function App() {
     }
   }
 
-  async function removeFolder(name: string) {
+  async function removeFolder(name: string): Promise<DeleteOutcome> {
     try {
       setFolders(await invoke<string[]>("remove_folder", { name }));
+      const draft = managerDraftRef.current;
+      if (draft.category === name) setManagerDraft({ ...draft, category: "" });
+      return { ok: true, removedIds: [] };
     } catch (error) {
-      setManagerError(String(error));
+      return { ok: false, error: String(error) };
     }
   }
 
-  async function deleteFolderCascade(name: string) {
+  // 删除报错也须核对宿主内存列表。书签和文件夹分开落盘，失败时可能已有部分变更。
+  async function reconcileDeletion(ids: string[], folder?: string, failure?: string): Promise<DeleteOutcome> {
+    const failed = failure !== undefined;
+    try {
+      const nextFolders = folder === undefined ? undefined : await invoke<string[]>("list_folders");
+      const nextBookmarks = await invoke<Bookmark[]>("list_bookmarks");
+      const remaining = new Set(nextBookmarks.map((item) => item.id));
+      const removedIds = ids.filter((id) => !remaining.has(id));
+      if (nextFolders) setFolders(nextFolders);
+      setBookmarks(nextBookmarks);
+      setPendingManagerRefresh(null);
+      const draft = managerDraftRef.current;
+      if (draft.id && removedIds.includes(draft.id)) {
+        editSeq.current += 1;
+        if (!failed) {
+          setManagerDraft(emptyBookmark());
+          setManagerPassword("");
+          setManagerError("");
+        }
+      } else if (folder && draft.category === folder && !nextFolders?.includes(folder) &&
+                 !nextBookmarks.some((item) => item.category === folder)) {
+        setManagerDraft({ ...draft, category: "" });
+      }
+      return { ok: !failed, removedIds, error: failure };
+    } catch {
+      setPendingManagerRefresh({ ids, folder, failure });
+      const message = t(failed ? "manager.verifyFailed" : "manager.refreshFailed");
+      return { ok: false, refreshFailed: true, error: failure ? `${failure} ${message}` : message };
+    }
+  }
+
+  async function deleteFolderCascade(name: string): Promise<DeleteOutcome> {
+    const ids = bookmarks.filter((item) => item.category === name).map((item) => item.id);
     try {
       await invoke("delete_folder_cascade", { name });
-      setFolders(await invoke<string[]>("list_folders"));
-      setBookmarks(await invoke<Bookmark[]>("list_bookmarks"));
-      setManagerDraft(emptyBookmark());
     } catch (error) {
-      setManagerError(String(error));
+      return reconcileDeletion(ids, name, String(error));
     }
+    return reconcileDeletion(ids, name);
+  }
+
+  async function retryManagerRefresh(): Promise<DeleteOutcome> {
+    const pending = pendingManagerRefresh;
+    if (!pending) return { ok: true, removedIds: [] };
+    const result = await reconcileDeletion(pending.ids, pending.folder, pending.failure);
+    if (result.refreshFailed) return result;
+    // 命令失败时只完成核对，保留原草稿，已不存在的对象由表单禁止保存。
+    return { ok: true, removedIds: pending.failure !== undefined ? [] : result.removedIds };
   }
 
   function connectBookmark(bookmark: Bookmark) {
@@ -771,8 +997,7 @@ export default function App() {
     } else {
       addTab(connection, bookmark.title || bookmark.host, hopCount);
     }
-    setManagerError("");
-    setShowManager(false);
+    closeManager();
   }
 
 
@@ -785,8 +1010,10 @@ export default function App() {
     if (!pane || pane.connection?.kind !== "ssh" || pane.sessionId === null) return;
     const sessionId = pane.sessionId;
     const pending = startingTunnels.current;
-    if (pending.has(config.id) || tunnelRuns.some((run) => run.configId === config.id)) return;
+    // 窗口内同一配置只允许一个运行/创建实例（跨标签同样防重）
+    if (pending.has(config.id) || tunnelRunsRef.current.some((run) => run.configId === config.id)) return;
     pending.set(config.id, sessionId);
+    syncStartingTunnels();
     try {
       const tunnelId = await invoke<number>("tunnel_new", {
         sessionId,
@@ -803,8 +1030,9 @@ export default function App() {
       const early = earlyTunnelStates.current.get(key);
       earlyTunnelStates.current.delete(key);
       if (early?.state === "failed") showToast("err", t("tunnel.startFailed", early.message));
+      // 终态（failed/closed）不登记运行行，终态后迟到的激活事件也不会复活
       if (!early || !tunnelEnded(early.state)) {
-        setTunnelRuns((prev) => [
+        updateTunnelRuns((prev) => [
           ...prev,
           {
             configId: config.id,
@@ -820,26 +1048,46 @@ export default function App() {
     } finally {
       if (pending.get(config.id) === sessionId) {
         pending.delete(config.id);
+        syncStartingTunnels();
         if (!hasStartingTunnel(sessionId)) clearEarlyTunnelStates(sessionId);
       }
     }
   }
 
-  async function stopTunnel(run: TunnelRun) {
-    if (run.tunnelId <= 0) return;
-    await invoke("tunnel_close", { sessionId: run.sessionId, tunnelId: run.tunnelId }).catch((error) =>
-      showToast("err", t("tunnel.stopFailed", String(error))),
+  /// 停止指定运行实例：仅用该实例的 (sessionId, tunnelId) 双键，失败保留运行行
+  async function stopTunnel(run: TunnelRun): Promise<boolean> {
+    if (run.tunnelId <= 0) return false;
+    try {
+      await invoke("tunnel_close", { sessionId: run.sessionId, tunnelId: run.tunnelId });
+    } catch (error) {
+      showToast("err", t("tunnel.stopFailed", String(error)));
+      return false;
+    }
+    updateTunnelRuns((prev) =>
+      prev.filter((item) => item.sessionId !== run.sessionId || item.tunnelId !== run.tunnelId),
     );
-    setTunnelRuns((prev) => prev.filter((item) =>
-      item.sessionId !== run.sessionId || item.tunnelId !== run.tunnelId,
-    ));
+    return true;
   }
 
   async function removeTunnel(config: TunnelConfig) {
-    const run = tunnelRuns.find((item) => item.configId === config.id);
-    if (run) await stopTunnel(run);
-    const next = await invoke<TunnelConfig[]>("delete_tunnel", { id: config.id });
-    setTunnelConfigs(next);
+    if (startingTunnels.current.has(config.id)) return;
+    const run = tunnelRunsRef.current.find((item) => item.configId === config.id);
+    if (run) {
+      const stopped = await stopTunnel(run);
+      if (!stopped) return; // 停止失败：保留运行行并中止关联删除
+      // 停止返回后核对最新运行表：若同配置已有新实例，不得误删其配置
+      const remaining = tunnelRunsRef.current.find((item) => item.configId === config.id);
+      if (remaining) {
+        showToast("err", t("tunnel.deleteAborted"));
+        return;
+      }
+    }
+    try {
+      const next = await invoke<TunnelConfig[]>("delete_tunnel", { id: config.id });
+      setTunnelConfigs(next);
+    } catch (error) {
+      showToast("err", t("tunnel.deleteFailed", String(error)));
+    }
   }
 
 
@@ -847,6 +1095,10 @@ export default function App() {
 
   function closeManager() {
     pendingPaneRef.current = null;
+    editSeq.current += 1;
+    setManagerDraft(emptyBookmark());
+    setManagerPassword("");
+    setManagerError("");
     setShowManager(false);
   }
 
@@ -911,6 +1163,7 @@ export default function App() {
                 ...pane,
                 connection,
                 phase: "connecting" as PanePhase,
+                detail: undefined,
                 sessionId: null,
                 clientKey: crypto.randomUUID(),
               }
@@ -1079,6 +1332,7 @@ export default function App() {
         }
         if (key === "m") {
           event.preventDefault();
+          if (showManager) return;
           setManagerDraft(emptyBookmark());
           setManagerPassword("");
           setManagerError("");
@@ -1116,7 +1370,7 @@ export default function App() {
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [tabs, activeId, pendingSplit, cloneTabId]);
+  }, [tabs, activeId, pendingSplit, cloneTabId, showManager]);
 
   const pendingTab = pendingSplit
     ? tabs.find((tab) => tab.id === pendingSplit.tabId) ?? null
@@ -1133,13 +1387,38 @@ export default function App() {
   const clonePane = cloneTab ? cloneTab.panes[cloneTab.focusedPane] : null;
   const cloneHostLabel =
     clonePane?.connection?.kind === "ssh" ? clonePane.connection.host : cloneTab?.title ?? "";
-  /// 窗格数 > 1 时可见关闭钮，FAB 需下移避让（R4）
-  const activePaneCount = activeTab?.panes.length ?? 0;
-  const quickFabVisible = activeTab !== null && !showSftp && !quickSidebarOpen;
+  const themeAction = t(settings.theme === "light" ? "tab.theme.light" : "tab.theme.dark");
+  const quickVisible = !!activeTab && !showSftp && quickSidebarOpen;
+  /// 发送范围绑定当前标签：quickScopeTabId 等于活动标签即广播，否则为「当前窗格」
+  const quickBroadcastActive = activeTab !== null && quickScopeTabId === activeTab.id;
+  /// 当前范围的目标会话快照（计数、禁用与点击复核共用）
+  const quickTargets = quickTargetSessionIds(activeTab, quickBroadcastActive);
+  const quickTargetKey = quickTargetKeyOf(activeTab, quickBroadcastActive, quickTargets);
   /// 广播输入目标窗格数（当前 tab 已连接窗格）
   const broadcastPaneCount = activeTab
     ? activeTab.panes.filter((pane) => pane.sessionId !== null).length
     : 0;
+
+  /// 窗口级浮层打开状态：终端提示在浮层期间让出 Esc 与交互，避免与管理器/设置/隧道/弹窗抢占
+  const windowOverlayOpen =
+    showManager ||
+    showSettings ||
+    showExport ||
+    showImport ||
+    (showTunnel &&
+      activeTab !== null &&
+      activeConnection?.kind === "ssh" &&
+      activePane !== null &&
+      activePane.sessionId !== null) ||
+    cmdEditorOpen ||
+    folderEditorOpen ||
+    folderDeleting !== null ||
+    showBroadcast ||
+    cloneTabId !== null ||
+    pendingSplit !== null ||
+    (splitMenu && activeTab !== null) ||
+    tabMenu !== null ||
+    (renamingId !== null && tabs.some((tab) => tab.id === renamingId));
 
   return (
     <LanguageContext.Provider value={lang}>
@@ -1151,13 +1430,24 @@ export default function App() {
       </div>
 
       <div className="body">
-        <RailView target={railTarget} telemetry={telemetry} onOpenSettings={() => setShowSettings(true)} />
+        <RailView
+          target={railTarget}
+          telemetry={telemetry}
+          disconnected={!activeConnection && activePane?.detail ? activePane : null}
+          onDismissDetail={() => activePane && setPhase(activePane.id, "closed")}
+          onOpenSettings={() => setShowSettings(true)}
+        />
 
         <div className="main">
-          <div className="tabbar">
+          <div className="tabbar" ref={tabbarRef}>
             <button
               className="tabbar-btn manager-btn"
+              title={t("tab.manager")}
+              aria-label={t("tab.manager")}
+              disabled={showManager}
               onClick={() => {
+                // 管理器已打开时不重复初始化，保留当前编辑身份与草稿（工具栏未被遮罩覆盖）
+                if (showManager) return;
                 setManagerDraft(emptyBookmark());
                 setManagerPassword("");
                 setManagerError("");
@@ -1166,7 +1456,11 @@ export default function App() {
                 setShowManager(true);
               }}
             >
-              {t("tab.manager")}
+              <span className="manager-label">{t("tab.manager")}</span>
+              <svg className="manager-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+                <rect x="1.5" y="2" width="13" height="9" rx="1.5" />
+                <path d="M8 11v3M4 14h8" />
+              </svg>
             </button>
             <div className="tabs-strip">
               {tabs.map((tab) => (
@@ -1217,11 +1511,16 @@ export default function App() {
                       }}
                     />
                   ) : (
-                    <span className="tab-title">{tab.title}</span>
+                    <span className="tab-title" title={tab.title}>{tab.title}</span>
                   )}
-                  <span
+                  <button
                     className="tab-close"
-                    role="button"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                    }}
                     aria-label={t("common.closeTab")}
                     onClick={(event) => {
                       event.stopPropagation();
@@ -1229,7 +1528,7 @@ export default function App() {
                     }}
                   >
                     ×
-                  </span>
+                  </button>
                 </div>
               ))}
             </div>
@@ -1246,10 +1545,12 @@ export default function App() {
               }
               onClick={() => activeTab && toggleSftp(activeTab.id)}
             >
-              SFTP
+              {t("tab.sftp")}
             </button>
             <button
               className="tabbar-btn pill"
+              title={t("tab.tunnel")}
+              aria-label={t("tab.tunnel")}
               disabled={
                 activeConnection?.kind !== "ssh" ||
                 activePane?.sessionId == null ||
@@ -1257,15 +1558,8 @@ export default function App() {
               }
               onClick={() => setShowTunnel(true)}
             >
-              {t("tab.tunnel")}
-            </button>
-            <button
-              className={`tabbar-btn pill ${settings.theme === "light" ? "active" : ""}`}
-              onClick={() =>
-                updateSettings({ ...settings, theme: settings.theme === "light" ? "dark" : "light" })
-              }
-            >
-              {settings.theme === "light" ? t("tab.theme.light") : t("tab.theme.dark")}
+              <span className="tunnel-label">{t("tab.tunnel")}</span>
+              <span className="tunnel-short">{t("tab.tunnelShort")}</span>
             </button>
             <button
               className="tabbar-btn pill"
@@ -1273,6 +1567,32 @@ export default function App() {
               onClick={() => setSplitMenu((value) => !value)}
             >
               {t("tab.split")}
+            </button>
+            <button
+              className={`tabbar-btn quick-btn ${quickVisible ? "active" : ""}`}
+              title={t("quickcmd.title")}
+              aria-label={t("quickcmd.title")}
+              aria-expanded={quickVisible}
+              disabled={!activeTab || showSftp}
+              onClick={toggleQuickSidebar}
+            >
+              <span className="quick-prompt" aria-hidden="true">{">_"}</span>
+              <span className="quick-label">{t("quickcmd.title")}</span>
+            </button>
+            <button
+              className={`tabbar-btn pill ${settings.theme === "light" ? "active" : ""}`}
+              title={themeAction}
+              aria-label={themeAction}
+              onClick={() => updateSettings({ ...settings, theme: settings.theme === "light" ? "dark" : "light" })}
+            >
+              <span className="theme-label">{themeAction}</span>
+              <svg className="theme-icon" width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" fill="none" aria-hidden="true">
+                {settings.theme === "light" ? (
+                  <path d="M6 1.5A6.7 6.7 0 1 0 14.5 10 7 7 0 0 1 6 1.5Z" />
+                ) : (
+                  <><circle cx="8" cy="8" r="3" /><path d="M8 0v3m0 10v3M0 8h3m10 0h3M2 2l2 2m8 8 2 2M2 14l2-2m8-8 2-2" /></>
+                )}
+              </svg>
             </button>
           </div>
 
@@ -1300,30 +1620,58 @@ export default function App() {
                       renderPane={(index) => {
                         const pane = tab.panes[index];
                         if (!pane) return null;
+                        const otherPromptPane = (() => {
+                          for (let step = 1; step < tab.panes.length; step += 1) {
+                            const candidate = (index + step) % tab.panes.length;
+                            if (pendingPrompts[tab.panes[candidate].id]) return candidate;
+                          }
+                          return -1;
+                        })();
                         if (!pane.connection) {
                           // 空窗格引导页（对齐 macOS PaneGuideView）
                           return (
                             <div className="pane-guide">
-                              <p>{t("guide.title")}</p>
-                              <button
-                                className="primary"
-                                onClick={() => {
-                                  localSeq.current += 1;
-                                  fillPane(tab.id, pane.id, { kind: "local" }, t("ssh.form.localTab", localSeq.current));
-                                }}
-                              >
-                                {t("guide.local")}
-                              </button>
-                              <button onClick={() => openManagerForPane(tab.id, index)}>{t("guide.connect")}</button>
-                              {tab.panes.length > 1 && (
+                              <div className="guide-actions">
+                                <p>{t("guide.title")}</p>
                                 <button
-                                  className="danger-text"
-                                  onMouseDown={(event) => event.preventDefault()}
-                                  onClick={() => closePane(tab.id, index)}
+                                  className="primary"
+                                  title={t("guide.local")}
+                                  aria-label={t("guide.local")}
+                                  onClick={() => {
+                                    localSeq.current += 1;
+                                    fillPane(tab.id, pane.id, { kind: "local" }, t("ssh.form.localTab", localSeq.current));
+                                  }}
                                 >
-                                  {t("guide.closePane")}
+                                  <span>{t("guide.local")}</span>
+                                  <span className="guide-short">{t("guide.localShort")}</span>
+                                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m2 3 5 5-5 5m6 0h6" /></svg>
                                 </button>
-                              )}
+                                <button
+                                  title={t("guide.connect")}
+                                  aria-label={t("guide.connect")}
+                                  onClick={() => openManagerForPane(tab.id, index)}
+                                >
+                                  <span>{t("guide.connect")}</span>
+                                  <span className="guide-short">{t("guide.connectShort")}</span>
+                                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                                    <rect x="1" y="2" width="14" height="12" rx="2" />
+                                    <path d="M1 8h14M4 5h2m-2 6h2" />
+                                  </svg>
+                                </button>
+                                {tab.panes.length > 1 && (
+                                  <button
+                                    className="danger-text"
+                                    title={t("guide.closePane")}
+                                    aria-label={t("guide.closePane")}
+                                    onMouseDown={(event) => event.preventDefault()}
+                                    onClick={() => closePane(tab.id, index)}
+                                  >
+                                    <span>{t("guide.closePane")}</span>
+                                    <span className="guide-short">{t("common.close")}</span>
+                                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 3 10 10M3 13 13 3" /></svg>
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           );
                         }
@@ -1350,6 +1698,8 @@ export default function App() {
                                 tab.focusedPane === index
                               }
                               visible={tab.id === activeId && tab.view === "terminal"}
+                              overlayOpen={windowOverlayOpen}
+                              foregroundPrompt={!!activePane && !showSftp && !!pendingPrompts[activePane.id]}
                               fontSize={settings.fontSize}
                               scrollback={settings.scrollback}
                               cursorBlink={settings.cursorBlink}
@@ -1365,8 +1715,15 @@ export default function App() {
                               onSession={setSession}
                               onSessionEnd={onSessionEnd}
                               onAbandon={abandonPane}
+                              onFocusPane={() => focusPaneAt(tab.id, index)}
+                              onSwitchPromptPane={
+                                otherPromptPane >= 0
+                                  ? () => focusPaneAt(tab.id, otherPromptPane)
+                                  : undefined
+                              }
+                              onPromptPending={reportPromptPending}
                               onToast={showToast}
-                              onToggleQuickSidebar={() => setQuickSidebarOpen((value) => !value)}
+                              onToggleQuickSidebar={toggleQuickSidebar}
                               onOpenBroadcast={() => setShowBroadcast(true)}
                               onConnected={markBookmarkConnected}
                               theme={settings.theme}
@@ -1393,17 +1750,18 @@ export default function App() {
               ))}
             </div>
             {/* 快速命令侧栏：右停靠 300px 全高列，挤压终端让位（宽度变化触发 xterm fit + SIGWINCH） */}
-            {activeTab && quickSidebarOpen && (
+            {quickVisible && (
               <QuickCommandSidebar
                 data={quickData}
-                broadcast={quickBroadcast}
+                broadcast={quickBroadcastActive}
+                targetKey={quickTargetKey}
+                targetCount={quickTargets.length}
+                sendDisabled={quickTargets.length === 0}
                 expanded={quickExpanded}
                 onToggleFolder={toggleQuickFolder}
-                onSend={(text, appendNL) =>
-                  quickBroadcast ? broadcastToTab(text, appendNL) : sendToFocused(text, appendNL)
-                }
-                onToggleBroadcast={() => setQuickBroadcast((value) => !value)}
-                onClose={() => setQuickSidebarOpen(false)}
+                onSend={sendQuickCommand}
+                onSetBroadcast={setQuickScope}
+                onClose={closeQuickSidebar}
                 onEditCommand={(command, presetFolderId) => {
                   setCmdEditing(command);
                   setCmdPresetFolder(presetFolderId);
@@ -1419,15 +1777,6 @@ export default function App() {
               />
             )}
             </div>
-            {/* 终端区右上悬浮钮：窗口级一颗不随分屏走；分屏时下移避让窗格关闭钮（R3/R4） */}
-            {quickFabVisible && (
-              <div
-                className="qcmd-fab-slot"
-                style={{ top: activePaneCount > 1 ? 56 : 16 }}
-              >
-                <QuickCommandFab onOpen={() => setQuickSidebarOpen(true)} />
-              </div>
-            )}
 
             {splitMenu && activeTab && (
               <SplitPresetPicker
@@ -1445,15 +1794,8 @@ export default function App() {
                 bookmarks={bookmarks}
                 onConnect={connectBookmark}
                 onLocal={createLocal}
-                onOpenManager={() => {
-                  setManagerDraft(emptyBookmark());
-                  setManagerPassword("");
-                  setManagerError("");
-                  setManagerStartNew(false);
-                  pendingPaneRef.current = null;
-                  setShowManager(true);
-                }}
                 onNewHost={() => {
+                  editSeq.current += 1;
                   setManagerDraft(emptyBookmark());
                   setManagerPassword("");
                   setManagerError("");
@@ -1501,14 +1843,27 @@ export default function App() {
                   setManagerDraft(bookmark);
                   setManagerError("");
                 }}
-                onPassword={setManagerPassword}
+                onPassword={(value) => {
+                  editSeq.current += 1;
+                  passwordEdited.current = true;
+                  setManagerPassword(value);
+                }}
                 onSave={saveBookmark}
-                onDelete={(id) => void removeBookmark(id)}
+                onDelete={removeBookmark}
                 onEdit={(bookmark) => void editBookmark(bookmark)}
                 onConnect={(bookmark) => connectBookmark(bookmark)}
                 onAddFolder={addFolder}
                 onRemoveFolder={removeFolder}
                 onDeleteFolder={deleteFolderCascade}
+                frozenIds={frozenBookmarkIds}
+                verificationFailed={pendingManagerRefresh?.failure !== undefined}
+                onRetryRefresh={retryManagerRefresh}
+                onCancelEdit={() => {
+                  editSeq.current += 1;
+                  setManagerDraft(emptyBookmark());
+                  setManagerPassword("");
+                  setManagerError("");
+                }}
                 onNewHost={(category) => {
                   editSeq.current += 1;
                   setManagerDraft({ ...emptyBookmark(), category: category ?? "" });
@@ -1567,10 +1922,13 @@ export default function App() {
             sessionId={activePane.sessionId}
             configs={tunnelConfigs}
             runs={tunnelRuns}
+            sessionHosts={tunnelSessionHostsOf(tabs, t("rail.local"))}
+            startingConfigIds={startingTunnelIds}
             onStart={(config) => void startTunnel(config)}
             onStop={(run) => void stopTunnel(run)}
             onRemove={(config) => void removeTunnel(config)}
             onConfigs={setTunnelConfigs}
+            onToast={showToast}
             onClose={() => setShowTunnel(false)}
           />
         )}

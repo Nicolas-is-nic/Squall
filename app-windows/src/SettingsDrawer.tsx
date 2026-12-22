@@ -50,6 +50,18 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: (value: boo
   );
 }
 
+/// 路径字段：失焦显示末段（视觉头部省略），聚焦编辑与保存保留完整原值
+function PathField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <div className="settings-path" title={value || undefined}>
+      <input value={value} onChange={(event) => onChange(event.target.value)} />
+      <span className="settings-path-view" aria-hidden="true">
+        {value}
+      </span>
+    </div>
+  );
+}
+
 /// 设置抽屉：五组折叠字段，改完即时生效（对齐 macOS SettingsDrawer）
 export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
   const t = useT();
@@ -151,9 +163,9 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
             <h3>{t("settings.group.general")}</h3>
             <div className="settings-row">
               <span>{t("settings.localShell")}</span>
-              <input
+              <PathField
                 value={settings.localShell}
-                onChange={(event) => set("localShell", event.target.value)}
+                onChange={(value) => set("localShell", value)}
               />
             </div>
             <div className="settings-row settings-row-top">
@@ -195,9 +207,9 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
             <div className="settings-row settings-row-top">
               <span>{t("settings.externalEditor")}</span>
               <div className="settings-stack">
-                <input
+                <PathField
                   value={settings.externalEditor}
-                  onChange={(event) => set("externalEditor", event.target.value)}
+                  onChange={(value) => set("externalEditor", value)}
                 />
                 <em className="settings-hint">{t("sftp.edit.pick.hint")}</em>
                 <button
@@ -221,9 +233,9 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
             </div>
             <div className="settings-row">
               <span>{t("settings.startDirLocal")}</span>
-              <input
+              <PathField
                 value={settings.startDirectoryLocal}
-                onChange={(event) => set("startDirectoryLocal", event.target.value)}
+                onChange={(value) => set("startDirectoryLocal", value)}
               />
             </div>
             <div className="settings-row">
