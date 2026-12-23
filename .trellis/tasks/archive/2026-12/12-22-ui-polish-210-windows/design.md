@@ -1,6 +1,6 @@
 # 2.1.0 Windows 端界面与交互最终设计
 
-Windows 11，产品基线 2.0.0，代码基线 `023f8bb092377815749dccd02b4ef4dd42a593b6`。本文为评审后定稿；全部 5 批（M01 至 M14，M09 仅回归）已在当前环境实施并于同一最终 `app-windows/dist` 完成隔离 mock 复验，记录见[执行计划](implement.md)第五、六节，Windows 安装版尚未验收，任务保持 in_progress。范围见 [PRD](prd.md)，批次、用例和跨端清单见执行计划，证据冲突与取舍见[评审记录](review.md)。文件行号相对 `app-windows/src/`，均指基线。先读下列行为规则，再查后文的入口表和历史截图。Windows 取证优先于旧图，旧版样式不作为验收标准。
+Windows 11，产品基线 2.0.0，代码基线 `023f8bb092377815749dccd02b4ef4dd42a593b6`。本文为评审后的设计，文件行号相对 `app-windows/src/`，均指基线。五批开发已完成并归档。原设计中 M09 仅回归，实测发现问题后另行获准修复共享核心。范围见 [PRD](prd.md)，取舍见[评审记录](review.md)，双端清单和实际验证结果见[执行记录](implement.md)第九节。旧版样式图仅作参考。
 
 ## 实机依据
 
@@ -12,7 +12,7 @@ Windows 11，产品基线 2.0.0，代码基线 `023f8bb092377815749dccd02b4ef4dd
 | B | `win-ui-210-macmini/shots/` | 02a、02b、03 记录桥接异常时的建连失败、自动重试及取消。未覆盖已连接后断线恢复。 |
 | C | `win-ui-210-macmini/retry/shots/` | 06 遥测，08、09 文件列表和行选择，10 至 12 隧道空态与取消，13 返回文件页。没有传输、凭据交互或隧道启停。 |
 
-本版采用 Windows 现有主题令牌、灰蓝底色、琥珀强调和等宽技术信息。所有尺寸为 CSS 逻辑像素。新增文案通过 `L10n.ts` 成对提供中英文，App 使用 `makeT`，子组件使用 `useT`。状态用枚举和对象标识判断。控件有键盘焦点、可访问名称及提示，处理异步动作时同时禁用控件并在回调入口防重。保留 WebView2 原生文件拖入、页内指针拖动、菜单关闭回焦和单次粘贴。约束见 [Windows React 规范](../../spec/windows/react-ui.md)。
+本版采用 Windows 现有主题令牌、灰蓝底色、琥珀强调和等宽技术信息。所有尺寸为 CSS 逻辑像素。新增文案通过 `L10n.ts` 成对提供中英文，App 使用 `makeT`，子组件使用 `useT`。状态用枚举和对象标识判断。控件有键盘焦点、可访问名称及提示，处理异步动作时同时禁用控件并在回调入口防重。保留 WebView2 原生文件拖入、页内指针拖动、菜单关闭回焦和单次粘贴。约束见 [Windows React 规范](../../../../spec/windows/react-ui.md)。
 
 ## 评审后行为规则
 
@@ -136,7 +136,7 @@ Windows 的 `styles.css:2957-2996` 已定义 26 × 26 的半透明悬浮入口�
 
 | 对照内容 | 可复用资料 | 适用范围 |
 |---|---|---|
-| 文字按钮及 `>_` 入口 | 仓库根目录下 `agent_docs/2.1.0-Mac端-界面细节对照.html` 的「2.1.0 建议」前两组，另见 `ui-polish-preview/quick-r2.png` | 设计示意，参考文字、图标、边框和展开配色。广播数量按最终行为设计。 |
+| 文字按钮及 `>_` 入口 | 仓库根目录下 `agent_docs/archive/2.1.0-Mac端-界面细节对照.html` 的「2.1.0 建议」前两组，另见 `ui-polish-preview/quick-r2.png` | 设计示意，参考文字、图标、边框和展开配色。广播数量按最终行为设计。 |
 | 管理器与搜索 | `ui-polish-210-acceptance-r5/ui/` 中的 `manager-hover.png`、`search.png`、`clear.png`、`folder-confirm.png` | 参考行高、账号对齐、搜索和删除范围。旧操作符号已被替换。 |
 | 工具栏与侧栏 | 同目录的 `quick-closed.png`、`quick-open.png`、`quick-restored.png` | 参考侧栏对工作区的影响。Mac 同一终端列数依次为 76、41、76，Windows 无需复刻列数。 |
 | 首页、表单、设置、分屏 | `ui-polish-210/r1/ui/` 的 `01-home.png`、`06-settings-sftp.png`、`25-manager-form-hops.png`，以及 `ui-polish-210-acceptance/ui/` 的 `split-menu.png`、`narrow-three.png`、`quick-broadcast.png` | 前一组是旧版问题背景，后一组是中间版本的布局示例。 |

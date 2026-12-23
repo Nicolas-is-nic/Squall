@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 4
-- **Last Active**: 2026-12-21
+- **Total Sessions**: 5
+- **Last Active**: 2026-12-23
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~162 | Active |
+| `journal-1.md` | ~196 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 5 | 2026-12-23 | Squall 2.1.0 双端界面与交互改造归档 | `023f8bb`, `03dd635`, `c73a771`, `3e5040d` | `main` |
 | 4 | 2026-12-21 | Squall 2.0.0 全项目评审、修复与升版 | `4aa94a3`, `bb10e61`, `ef1e3fd`, `f5d5405` | `main` |
 | 3 | 2026-12-10 | 归档 Windows 终端粘贴修复任务 | `dd9fd5c`, `eacb493`, `bdaae47` | `main` |
 | 2 | 2026-12-09 | 1.3.2 两端终端粘贴与输出乱序修复 | `dd9fd5c`, `eacb493`, `bdaae47`, `6f4d2e0`, `ce7e51e` | `main` |

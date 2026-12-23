@@ -28,8 +28,8 @@
 
 ## 边界
 
-本任务进入 Mac 客户端实施阶段，范围仅限 `app/` 下的 SwiftUI、AppKit 集成、Mac 测试和 Mac 方案记录。Windows 不在本任务内修改，待 Mac 完成验收后另开任务，对照本任务的行为规则和布局证据逐项判断是否同步。保留真实会话、书签、凭据和偏好隔离边界，不修改 Rust、事件协议、存储格式或产品版本。
+Mac 阶段仅涉及 `app/` 下的 SwiftUI、AppKit 集成、Mac 测试和方案记录。保留真实会话、书签、凭据和偏好隔离边界。Windows 改造、共享核心修复与升版随后分别完成，见[双端归档记录](../12-22-ui-polish-210-windows/implement.md)第九节。
 
 ## 走查交付
 
-[走查依据](research/Mac界面走查.md) 保留 M01 至 M14 原始证据。[技术设计](design.md) 记录评审后的行为规则，[执行与验收清单](implement.md) 逐项记录验证情况。本地方案见 `agent_docs/2.1.0-Mac端-界面细节改造方案.md`。`agent_docs/2.1.0-Mac端-界面细节对照.html` 保留评审前的四组排版示意和六张实拍，交互以评审后的技术设计为准。
+[走查依据](research/Mac界面走查.md) 保留 M01 至 M14 原始证据。[技术设计](design.md) 记录评审后的行为规则，[执行与验收清单](implement.md) 逐项记录验证情况。本地方案见 `agent_docs/archive/2.1.0-Mac端-界面细节改造方案.md`。`agent_docs/archive/2.1.0-Mac端-界面细节对照.html` 保留评审前的四组排版示意和六张实拍，交互以评审后的技术设计为准。

@@ -160,3 +160,37 @@ Windows 端修复右键菜单关闭后终端失焦、Ctrl+Shift+V 重复粘贴�
 ### Next Steps
 
 - R08、D04、C03、F04、M02 暂缓。未测边界保留在归档任务中。本次不打标签、不发布。
+
+
+## Session 5: Squall 2.1.0 双端界面与交互改造归档
+<!-- trellis-session: v=2 fp=2270b33e0b3488d9 -->
+
+**Date**: 2026-12-23
+**Task**: Squall 2.1.0 双端界面与交互改造归档
+**Branch**: `main`
+
+### Summary
+
+M01 至 M14 功能已同步。双端源码已升至 2.1.0，Mac 已安装。两端任务按用户决定归档，未覆盖场景不再补测。
+
+### Main Changes
+
+- 双端清单及证据边界见 .trellis/tasks/archive/2026-12/12-22-ui-polish-210-windows/implement.md 第九节。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `023f8bb` | [FEAT]:优化 macOS 界面与交互细节 |
+| `03dd635` | [FEAT]:优化 Windows 界面与交互细节 |
+| `c73a771` | [FIX]:修复 Windows 本地命令回车和 SFTP 上传暂停回执过早的问题 |
+| `3e5040d` | [FEAT]:统一双端产品版本至2.1.0 |
+
+### Testing
+
+- [OK] Windows 2.0.0 修复包通过快速命令双入口、上传暂停续传及排队取消专项。运行中直接取消未取得回执时间，用户决定不再追查。
+- [OK] Mac 同源核心回环 SFTP 20 项断言通过，未操作对应 GUI。Mac 2.1.0 安装包签名及文件一致性检查通过。
+
+### Status
+
+[OK] **Completed**

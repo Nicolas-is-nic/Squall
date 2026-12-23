@@ -1,4 +1,4 @@
 {"file":".trellis/spec/windows/index.md","reason":"界定 Windows 页面和宿主边界。"}
 {"file":".trellis/spec/windows/react-ui.md","reason":"保留键盘焦点、拖放、分屏及状态管理约定。"}
 {"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"定位两端功能对应关系。"}
-{"file":".trellis/tasks/12-21-ui-polish/design.md","reason":"查阅 Mac 最终样式和交互语义。"}
+{"file":".trellis/tasks/archive/2026-12/12-21-ui-polish/design.md","reason":"查阅 Mac 最终样式和交互语义。"}
