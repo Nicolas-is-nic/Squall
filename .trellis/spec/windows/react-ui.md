@@ -44,6 +44,14 @@
 - 拒绝主机和取消交互认证共用 `cancelAuthRef`，按会话编号关闭并清除重试。迟到的关闭事件不得触发重连。正常网络中断仍按原策略重试。`confirm_host_key` 保存失败的 6002 用独立提示显示，避免连接成功覆盖状态栏明细。见 [核心确认约定](../core/ffi-and-session.md#主机密钥确认与保存)。
 - `App.startTunnel` 等待 `tunnel_new` 时，同会话的 `tunnel_state` 可能先到。按 `${sessionId}:${tunnelId}` 暂存，返回时消费一次。`active` 直接登记，`failed`、`closed` 不留运行行，终态后迟到的激活无效。会话结束或该会话最后一个创建请求结束时清理。测试要覆盖同号跨会话、同会话并发创建及 React 批量更新。
 
+## 快速命令回车与双入口
+
+| 约束 | 依据 |
+|---|---|
+| 侧栏勾选「回车」才追加一次，未勾选不追加；独立右键「广播输入」固定追加一次。追加时本地连接用 CR `\r`，SSH 用 LF `\n`，混合广播按每个目标自身的 `connection.kind` 选择字节，不能按焦点窗格统一处理 | `app-windows/src/App.tsx` 的 `enterBytes`、`sendQuickCommand`、`broadcastToTab` |
+| 侧栏目标快照包含 `sessionId` 与 `kind`，只取当前标签已就绪窗格；点击前复核标签、范围和目标签名。独立右键「广播输入」按当前标签全部已有 `sessionId` 的窗格发送，不复用侧栏范围状态；两入口关闭或取消均不发送 | `App.tsx` 的 `quickTargetsOf`、`quickTargetKeyOf`、`closeQuickSidebar`；`TerminalPane.tsx` 的右键广播菜单 |
+| 验证必须同时覆盖侧栏发送和独立右键广播：记录每次 `write_session` 的次数和十六进制尾部，断言取消为 0 次、后台标签为 0 次、关闭后焦点回到原终端 `textarea`。隔离 mock 只验证字节和调用；真实 Windows ConPTY 本地 cmd 必须确认命令自动执行，真实或回环 SSH 保留 LF，不能用 mock 或人工补 Enter 代替 | `App.tsx` 的两条发送路径；M04 实机复现与隔离回归 |
+
 ## 终端输入与剪贴板
 
 | 约束 | 依据 |

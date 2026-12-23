@@ -491,7 +491,7 @@ async fn run_upload(
     let mut buffer = vec![0u8; 256 * 1024];
     loop {
         if should_stop(session, flag) {
-            return Err(cancelled_err());
+            break;
         }
         let n = local_file
             .read(&mut buffer)
@@ -507,10 +507,24 @@ async fn run_upload(
         transferred += n as u64;
         throttle.tick(session, session_task_id(task), offset + transferred, total_local);
     }
-    remote_file
-        .flush()
-        .await
-        .map_err(|e| ScError::new(codes::SFTP_OP_FAILED, format!("SFTP 刷盘失败: {e}")))?;
+    // 取消时已派发写入须等服务器确认后才能结束；未派发写入或会话已断开则直接取消。
+    // 与正常结束共用末尾 flush，写入确认失败仍按传输错误上报。
+    let stopped = should_stop(session, flag);
+    if stopped && (transferred == 0 || session.is_closed()) {
+        return Err(cancelled_err());
+    }
+    if let Err(e) = remote_file.flush().await {
+        if session.is_closed() {
+            return Err(cancelled_err());
+        }
+        return Err(ScError::new(
+            codes::SFTP_OP_FAILED,
+            format!("SFTP 刷盘失败: {e}"),
+        ));
+    }
+    if stopped || should_stop(session, flag) {
+        return Err(cancelled_err());
+    }
     // 最后一跳进度补齐（终值 100%）
     session.emit_event(
         "sftp_task_progress",
@@ -758,6 +772,9 @@ mod tests {
     use std::io::Write as _;
     use std::path::PathBuf;
 
+    /// 等待上限，避免服务端写入屏障或回调异常时测试挂死
+    const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
     /// 虚拟路径 -> 临时根目录映射的进程内服务器
     struct FsServer {
         root: PathBuf,
@@ -766,6 +783,7 @@ mod tests {
         next: u32,
         omit_time: bool,
         probe: Option<ReadProbe>,
+        write_barrier: Option<WriteBarrier>,
     }
 
     /// 服务端读取探针：按偏移注入任务取消、读取失败或阻塞点，并记录实际读取位置
@@ -822,6 +840,13 @@ mod tests {
         fn clear_seen(&self) {
             self.state.lock().unwrap().seen.clear();
         }
+    }
+
+    /// 服务端一次性写入屏障：首次写入时通知并等待释放，可选返回失败
+    struct WriteBarrier {
+        started: tokio::sync::oneshot::Sender<()>,
+        release: tokio::sync::oneshot::Receiver<()>,
+        fail: bool,
     }
 
     fn io_err(e: std::io::Error) -> StatusReply {
@@ -991,6 +1016,13 @@ mod tests {
             offset: u64,
             data: Vec<u8>,
         ) -> Result<Status, Self::Error> {
+            if let Some(barrier) = self.write_barrier.take() {
+                let _ = barrier.started.send(());
+                let _ = barrier.release.await;
+                if barrier.fail {
+                    return Err(StatusCode::Failure.with_message("注入写入失败"));
+                }
+            }
             let file = self
                 .files
                 .get_mut(&handle)
@@ -1115,14 +1147,37 @@ mod tests {
     }
 
     async fn make_pair_with_attrs(omit_time: bool) -> (SftpSession, PathBuf) {
-        make_pair_impl(omit_time, None).await
+        make_pair_impl(omit_time, None, None).await
     }
 
     async fn make_pair_with_probe(omit_time: bool, probe: ReadProbe) -> (SftpSession, PathBuf) {
-        make_pair_impl(omit_time, Some(probe)).await
+        make_pair_impl(omit_time, Some(probe), None).await
     }
 
-    async fn make_pair_impl(omit_time: bool, probe: Option<ReadProbe>) -> (SftpSession, PathBuf) {
+    async fn make_pair_with_write_barrier(
+        fail: bool,
+    ) -> (
+        SftpSession,
+        PathBuf,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let (client, root) = make_pair_impl(
+            false,
+            None,
+            Some(WriteBarrier { started: started_tx, release: release_rx, fail }),
+        )
+        .await;
+        (client, root, started_rx, release_tx)
+    }
+
+    async fn make_pair_impl(
+        omit_time: bool,
+        probe: Option<ReadProbe>,
+        write_barrier: Option<WriteBarrier>,
+    ) -> (SftpSession, PathBuf) {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
         let root = std::env::temp_dir().join(format!("squall-sftp-test-{}-{}", std::process::id(), n));
@@ -1138,6 +1193,7 @@ mod tests {
                 next: 0,
                 omit_time,
                 probe,
+                write_barrier,
             })
             .await;
         });
@@ -1732,5 +1788,193 @@ mod tests {
         assert_eq!(part_files(&root), vec!["down.bin.1.part".to_string(), "down.bin.part".to_string()]);
         session.close();
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 首个进度事件同步标记会话断开：回调持有回调锁，改用不取该锁的 mark_closed
+    struct CloseOnFirstEvent<'a>(&'a Arc<Session>);
+
+    extern "C" fn close_on_first_event(user: *mut std::ffi::c_void, _: *const std::ffi::c_char, _: usize) {
+        // 安全：回调注册期间栈上的宿主与所引用会话有效，清理后不再触发。
+        unsafe { &*user.cast::<CloseOnFirstEvent>() }.0.mark_closed();
+    }
+
+    /// 超过单块（256 KiB）的确定性上传内容，测试期间不改写源文件
+    fn upload_payload() -> Vec<u8> {
+        (0..600_000u32).map(|i| (i % 251) as u8).collect()
+    }
+
+    #[tokio::test]
+    async fn 上传取消等待已派发写入确认并保留续传前缀() {
+        let payload = upload_payload();
+        let first_chunk = 256 * 1024;
+        let (client, root, mut started_rx, release_tx) = make_pair_with_write_barrier(false).await;
+        let session = Session::new_shell_state(80, 24);
+        let local = root.join("local-cancel.bin");
+        std::fs::write(&local, &payload).unwrap();
+        let flag = Arc::new(TaskFlag::new());
+        // 首个进度事件在客户端同步置取消：此时只派发了首块（9 个写包）
+        let pause = PauseAfter { flag: Arc::clone(&flag), remaining: AtomicU64::new(1) };
+        session.set_event_cb(pause_after_event, std::ptr::from_ref(&pause).cast_mut().cast());
+        let task = serde_json::json!({
+            "kind": "upload", "local": local.to_str().unwrap(),
+            "remote": "/cancel.bin", "__task_id": 21
+        });
+        let run = run_upload(&session, &client, &flag, &task);
+        tokio::pin!(run);
+        tokio::select! {
+            biased;
+            res = &mut run => panic!("写入屏障释放前取消不得返回: {res:?}"),
+            started = &mut started_rx => started.expect("服务端应进入写入屏障"),
+            _ = tokio::time::sleep(WAIT_LIMIT) => panic!("等待服务端写入屏障超时"),
+        }
+        // 屏障未释放：旧实现会在 should_stop 直接返回 4004；新实现须等已派发写入确认
+        tokio::select! {
+            biased;
+            res = &mut run => panic!("写入屏障释放前取消不得返回: {res:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        release_tx.send(()).unwrap();
+        let err = tokio::time::timeout(WAIT_LIMIT, run.as_mut())
+            .await
+            .expect("释放写入屏障后上传应返回")
+            .expect_err("取消应返回错误");
+        assert_eq!(err.code, codes::SFTP_CANCELLED);
+        session.set_event_cb(ignore_event, std::ptr::null_mut());
+        let remote = root.join("cancel.bin");
+        let partial = std::fs::read(&remote).unwrap();
+        assert!(!partial.is_empty() && partial.len() < payload.len(), "取消回执应停在部分前缀");
+        assert_eq!(partial.len(), first_chunk, "首个进度取消前只应派发首块");
+        assert_eq!(partial, payload[..first_chunk], "远端应为源文件的逐字节前缀");
+        assert_eq!(std::fs::read(&local).unwrap(), payload, "测试未改写源文件");
+
+        // 同一份未改动源文件按远端实际大小续传，最终逐字节一致
+        let resume = serde_json::json!({
+            "kind": "upload", "local": local.to_str().unwrap(),
+            "remote": "/cancel.bin", "offset": partial.len(), "__task_id": 22
+        });
+        tokio::time::timeout(
+            WAIT_LIMIT,
+            run_upload(&session, &client, &TaskFlag::new(), &resume),
+        )
+        .await
+        .expect("续传应在限时内完成")
+        .unwrap();
+        assert_eq!(std::fs::read(&remote).unwrap(), payload, "续传结果应与完整内容逐字节一致");
+        session.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn 上传取消等待确认时慢写失败保留错误上报() {
+        let payload = upload_payload();
+        let (client, root, mut started_rx, release_tx) = make_pair_with_write_barrier(true).await;
+        let session = Session::new_shell_state(80, 24);
+        let local = root.join("local-slowfail.bin");
+        std::fs::write(&local, &payload).unwrap();
+        let flag = Arc::new(TaskFlag::new());
+        let pause = PauseAfter { flag: Arc::clone(&flag), remaining: AtomicU64::new(1) };
+        session.set_event_cb(pause_after_event, std::ptr::from_ref(&pause).cast_mut().cast());
+        let task = serde_json::json!({
+            "kind": "upload", "local": local.to_str().unwrap(),
+            "remote": "/slowfail.bin", "__task_id": 51
+        });
+        let run = run_upload(&session, &client, &flag, &task);
+        tokio::pin!(run);
+        tokio::select! {
+            biased;
+            res = &mut run => panic!("取消不得在写入确认前返回: {res:?}"),
+            started = &mut started_rx => started.expect("服务端应进入写入屏障"),
+            _ = tokio::time::sleep(WAIT_LIMIT) => panic!("等待服务端写入屏障超时"),
+        }
+        tokio::select! {
+            biased;
+            res = &mut run => panic!("写入屏障未释放前不得返回: {res:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        release_tx.send(()).unwrap();
+        let err = tokio::time::timeout(WAIT_LIMIT, run.as_mut())
+            .await
+            .expect("释放写入屏障后上传应返回")
+            .expect_err("慢写失败应返回错误");
+        session.set_event_cb(ignore_event, std::ptr::null_mut());
+        assert_eq!(err.code, codes::SFTP_OP_FAILED, "等待确认期间写入失败应保留错误上报");
+        assert!(err.message.contains("注入写入失败"), "错误信息应包含写入失败原因: {}", err.message);
+        assert_ne!(err.code, codes::SFTP_CANCELLED, "写入失败不得被取消或成功掩盖");
+        session.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn 上传取消时会话已断开不等待写入确认() {
+        let payload = upload_payload();
+        let (client, root, mut started_rx, release_tx) = make_pair_with_write_barrier(false).await;
+        let session = Session::new_shell_state(80, 24);
+        let local = root.join("local-closed.bin");
+        std::fs::write(&local, &payload).unwrap();
+        let closed = CloseOnFirstEvent(&session);
+        session.set_event_cb(close_on_first_event, std::ptr::from_ref(&closed).cast_mut().cast());
+        let task = serde_json::json!({
+            "kind": "upload", "local": local.to_str().unwrap(),
+            "remote": "/closed.bin", "__task_id": 61
+        });
+        let err = tokio::time::timeout(
+            WAIT_LIMIT,
+            run_upload(&session, &client, &TaskFlag::new(), &task),
+        )
+        .await
+        .expect("会话已断开时取消不得等待写入确认")
+        .expect_err("会话已断开应返回取消");
+        assert_eq!(err.code, codes::SFTP_CANCELLED);
+        session.set_event_cb(ignore_event, std::ptr::null_mut());
+        // 首块写入已到达服务端屏障；释放后收尾
+        tokio::time::timeout(WAIT_LIMIT, &mut started_rx)
+            .await
+            .expect("等待服务端写入屏障超时")
+            .expect("服务端应进入写入屏障");
+        release_tx.send(()).unwrap();
+        session.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn 上传末尾刷盘等待中取消不报成功() {
+        let payload: Vec<u8> = (0..(256 * 1024) as u32).map(|i| (i % 227) as u8).collect();
+        let (client, root, mut started_rx, release_tx) = make_pair_with_write_barrier(false).await;
+        let session = Session::new_shell_state(80, 24);
+        let local = root.join("local-flush.bin");
+        std::fs::write(&local, &payload).unwrap();
+        let flag = TaskFlag::new();
+        let task = serde_json::json!({
+            "kind": "upload", "local": local.to_str().unwrap(),
+            "remote": "/flush.bin", "__task_id": 41
+        });
+        let run = run_upload(&session, &client, &flag, &task);
+        tokio::pin!(run);
+        tokio::select! {
+            biased;
+            res = &mut run => panic!("写入屏障释放前上传不得结束: {res:?}"),
+            started = &mut started_rx => started.expect("服务端应进入写入屏障"),
+            _ = tokio::time::sleep(WAIT_LIMIT) => panic!("等待服务端写入屏障超时"),
+        }
+        // 唯一一块已派发，末尾 flush 等待确认；此时取消不得跳过确认或报成功
+        flag.cancel();
+        tokio::select! {
+            biased;
+            res = &mut run => panic!("末尾 flush 等待确认时取消不得跳过确认: {res:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        release_tx.send(()).unwrap();
+        let err = tokio::time::timeout(WAIT_LIMIT, run.as_mut())
+            .await
+            .expect("释放写入屏障后上传应返回")
+            .expect_err("末尾刷盘期间取消不应报成功");
+        assert_eq!(err.code, codes::SFTP_CANCELLED);
+        assert_eq!(
+            std::fs::read(root.join("flush.bin")).unwrap(),
+            payload,
+            "取消前已发完的数据应全部落盘"
+        );
+        session.close();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

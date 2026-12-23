@@ -106,30 +106,42 @@ function sftpSessionReady(tab: Tab): boolean {
     && (tab.view !== "sftp" || tab.sftpSessionId === pane.sessionId);
 }
 
-/// 快速命令侧栏可发送窗格：会话号已返回且连接已就绪（空槽、建连、认证、重连中排除）
-function quickPaneSessionId(pane: Tab["panes"][number] | undefined): number | null {
-  if (!pane || pane.sessionId === null || pane.phase !== "connected") return null;
-  return pane.sessionId;
+/// 快速命令目标：同一快照携带会话号与连接类型
+type QuickTarget = { sessionId: number; kind: Connection["kind"] };
+
+/// 快速命令可发送窗格：会话号已返回且连接已就绪（空槽、建连、认证、重连中排除）
+function quickPaneTargetOf(pane: Tab["panes"][number] | undefined): QuickTarget | null {
+  if (!pane || pane.sessionId === null || pane.phase !== "connected" || !pane.connection) {
+    return null;
+  }
+  return { sessionId: pane.sessionId, kind: pane.connection.kind };
 }
 
-/// 快速命令侧栏目标会话快照：渲染计数、发送禁用与点击复核共用同一选择规则
-function quickTargetSessionIds(tab: Tab | null, broadcast: boolean): number[] {
+/// 快速命令目标快照：渲染计数、发送禁用与点击复核共用同一选择规则
+function quickTargetsOf(tab: Tab | null, broadcast: boolean): QuickTarget[] {
   if (!tab || tab.view !== "terminal") return [];
   if (broadcast) {
-    const ids: number[] = [];
+    const targets: QuickTarget[] = [];
     for (const pane of tab.panes) {
-      const id = quickPaneSessionId(pane);
-      if (id !== null) ids.push(id);
+      const target = quickPaneTargetOf(pane);
+      if (target !== null) targets.push(target);
     }
-    return ids;
+    return targets;
   }
-  const id = quickPaneSessionId(tab.panes[tab.focusedPane]);
-  return id === null ? [] : [id];
+  const target = quickPaneTargetOf(tab.panes[tab.focusedPane]);
+  return target === null ? [] : [target];
 }
 
-/// 目标签名：标签 + 范围 + 会话集合（含顺序），点击时与所示目标核对
-function quickTargetKeyOf(tab: Tab | null, broadcast: boolean, targets: number[]): string {
-  return `${tab?.id ?? ""}|${broadcast ? "b" : "p"}|${targets.join(",")}`;
+/// 目标签名：标签 + 范围 + 目标集合（含类型与顺序），点击时与所示目标核对
+function quickTargetKeyOf(tab: Tab | null, broadcast: boolean, targets: QuickTarget[]): string {
+  const keys = targets.map((target) => `${target.kind}:${target.sessionId}`).join(",");
+  return `${tab?.id ?? ""}|${broadcast ? "b" : "p"}|${keys}`;
+}
+
+/// 回车字节：未勾选不追加，本地 cmd 追加 CR，SSH 追加 LF
+function enterBytes(kind: Connection["kind"] | undefined, appendNL: boolean): string {
+  if (!appendNL) return "";
+  return kind === "local" ? "\r" : "\n";
 }
 
 /// 隧道终态：失败/关闭都从运行表移除
@@ -659,20 +671,21 @@ export default function App() {
     setQuickSidebarOpen(true);
   }
 
-  /// 侧栏发送：点击时按最新标签/范围/会话集合重算，与按下发送按钮时暂存的目标不一致则取消并提示；
-  /// 派发按本次会话号快照，appendNL 只拼接一次，不补发、不重试
+  /// 侧栏发送：点击时按最新标签/范围/目标快照复核，与按下发送按钮时暂存的目标不一致则取消并提示；
+  /// 派发按本次目标快照，不补发、不重试
   function sendQuickCommand(text: string, appendNL: boolean, pressedKey: string) {
     const broadcast = activeTab !== null && quickScopeTabId === activeTab.id;
-    const targets = quickTargetSessionIds(activeTab, broadcast);
+    const targets = quickTargetsOf(activeTab, broadcast);
     const currentKey = quickTargetKeyOf(activeTab, broadcast, targets);
     if (currentKey !== pressedKey) {
       showToast("info", t("quickcmd.targetChanged"));
       return;
     }
     if (targets.length === 0) return;
-    const payload = text + (appendNL ? "\n" : "");
-    for (const sessionId of targets) {
-      void invoke("write_session", { sessionId, data: payload }).catch((error) =>
+    for (const target of targets) {
+      // 混合广播按目标自身类型追加回车，不按焦点窗格统一处理
+      const payload = text + enterBytes(target.kind, appendNL);
+      void invoke("write_session", { sessionId: target.sessionId, data: payload }).catch((error) =>
         showToast("err", String(error)),
       );
     }
@@ -681,9 +694,9 @@ export default function App() {
   function broadcastToTab(text: string, appendNL: boolean) {
     const tab = activeTab;
     if (!tab) return;
-    const payload = text + (appendNL ? "\n" : "");
     for (const pane of tab.panes) {
       if (pane.sessionId === null) continue;
+      const payload = text + enterBytes(pane.connection?.kind, appendNL);
       void invoke("write_session", { sessionId: pane.sessionId, data: payload }).catch(() => {});
     }
   }
@@ -1391,8 +1404,8 @@ export default function App() {
   const quickVisible = !!activeTab && !showSftp && quickSidebarOpen;
   /// 发送范围绑定当前标签：quickScopeTabId 等于活动标签即广播，否则为「当前窗格」
   const quickBroadcastActive = activeTab !== null && quickScopeTabId === activeTab.id;
-  /// 当前范围的目标会话快照（计数、禁用与点击复核共用）
-  const quickTargets = quickTargetSessionIds(activeTab, quickBroadcastActive);
+  /// 当前范围的目标快照（计数、禁用与点击复核共用）
+  const quickTargets = quickTargetsOf(activeTab, quickBroadcastActive);
   const quickTargetKey = quickTargetKeyOf(activeTab, quickBroadcastActive, quickTargets);
   /// 广播输入目标窗格数（当前 tab 已连接窗格）
   const broadcastPaneCount = activeTab
