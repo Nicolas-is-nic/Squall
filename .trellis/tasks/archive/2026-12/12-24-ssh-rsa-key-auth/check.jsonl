@@ -1,0 +1,6 @@
+{"file":".trellis/spec/core/testing.md","reason":"离线认证用例与构建校验"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"错误传播、双端协议一致性"}
+{"file":".trellis/spec/macos/storage.md","reason":"书签测试和凭据隔离"}
+{"file":".trellis/spec/macos/l10n-and-theme.md","reason":"提示语双语一致"}
+{"file":".trellis/spec/windows/tauri-host.md","reason":"创建会话前拦截无效配置"}
+{"file":".trellis/spec/windows/react-ui.md","reason":"错误可见性与重试终止"}

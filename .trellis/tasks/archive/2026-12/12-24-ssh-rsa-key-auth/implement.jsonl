@@ -1,0 +1,6 @@
+{"file":".trellis/spec/core/ffi-and-session.md","reason":"维持认证等待、连接和关闭契约"}
+{"file":".trellis/spec/core/errors-and-events.md","reason":"认证和超时错误分段"}
+{"file":".trellis/spec/macos/storage.md","reason":"书签路径、口令与隔离数据"}
+{"file":".trellis/spec/macos/l10n-and-theme.md","reason":"中英文错误提示"}
+{"file":".trellis/spec/windows/persistence-and-types.md","reason":"宿主书签配置与凭据边界"}
+{"file":".trellis/spec/windows/react-ui.md","reason":"前端建连失败和重连处理"}

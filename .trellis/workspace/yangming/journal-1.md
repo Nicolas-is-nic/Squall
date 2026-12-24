@@ -226,3 +226,40 @@ M02 及本地 PTY 关闭阻塞已修复。双端版本统一至 2.1.1，Mac 已�
 ### Status
 
 [OK] **Completed**
+
+
+## Session 7: Squall 2.1.2 RSA 签名协商与私钥路径修复
+<!-- trellis-session: v=2 fp=e6555982340bb478 -->
+
+**Date**: 2026-12-24
+**Task**: Squall 2.1.2 RSA 签名协商与私钥路径修复
+**Branch**: `main`
+
+### Summary
+
+RSA 私钥和 ssh-agent 按服务器能力选择 SHA-2 签名，私钥路径支持主目录简写，读取失败即停止连接并提示。双端版本统一至 2.1.2，Mac 已安装，用户确认 RSA 登录通过。
+
+### Main Changes
+
+- 核心按连接查询 RSA 能力并选择 SHA-512 或 SHA-256，仅旧版 RSA 时拒绝该身份。详见归档任务 implement.md。
+- Mac 和 Windows 在建连前提示私钥路径错误，不再回退代理；Windows 重连遇该错误即停止。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a0ca71d` | [FIX]:修复 RSA 签名协商与私钥路径处理 |
+| `2ab504a` | [CHORE]:统一双端产品版本至2.1.2 |
+
+### Testing
+
+- [OK] Rust 专项 3 项和 Clippy 通过。Mac 书签及文案测试 11 项，Windows 宿主 2 项和前端映射检查 32 项通过。
+- [OK] Mac 安装版签名、版本和文件一致性核验通过，用户确认原书签 RSA 登录成功。未测断开重连、Windows 实机和 PEM 私钥。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- PEM 等私钥格式另行立项，核心目前只接受 OpenSSH 格式。
