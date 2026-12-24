@@ -1,5 +1,5 @@
 import { message, open } from "@tauri-apps/plugin-dialog";
-import { type Translate, useT } from "./L10n";
+import { useT } from "./L10n";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { FitAddon } from "@xterm/addon-fit";
@@ -8,6 +8,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AuthPrompt, Connection, Envelope, HostKeyPrompt, PanePhase } from "./types";
+import { handleSessionClosed, keyErrorText } from "./SshSessionEvents";
 import "@xterm/xterm/css/xterm.css";
 
 /// 终端主题两套（取值对齐 macOS TerminalTheme：琥珀暗 / 纸白，勿手改数值）
@@ -74,13 +75,6 @@ const MAX_ATTEMPTS = 5;
 const RETRY_DELAYS = [1, 2, 4, 8, 16];
 /// 事件信封版本：不匹配只记日志，不硬拒（契约 2）
 const CONTRACT_VER = 4;
-
-// 宿主配置错误只有角色与原因。核心的 2001 还包含其他认证失败，须精确匹配消息。
-function keyErrorText(error: string, t: Translate): string | undefined {
-  if (error === "2001: 服务器不支持 RSA SHA-2 签名") return t("ssh.rsaSha2Unsupported");
-  const match = /^6002: private_key:(target|hop):(empty|directory|notFound|permission|unreadable)$/.exec(error);
-  if (match) return t(`ssh.privateKey.${match[2]}`, t(`ssh.privateKey.${match[1]}`));
-}
 
 type Props = {
   tabId: string;
@@ -583,58 +577,29 @@ export default function TerminalPane({
             const reason = String(payload.reason ?? envelope.reason ?? "");
             const code = Number(payload.code ?? envelope.code ?? 0);
             const message = String(payload.message ?? envelope.message ?? "");
-            const keyError = reason !== "normal" && connection.kind === "ssh"
-              ? keyErrorText(`${code}: ${message}`, tRef.current)
-              : undefined;
-            const detail = reason === "normal"
-              ? undefined
-              : message
-                ? tRef.current("pane.closedWith", reason, message)
-                : reason ? tRef.current("pane.closed", reason) : undefined;
-            reportPhase("closed", keyError ?? detail);
-            sessionRef.current = null;
-            onSession(tabId, null);
-            void invoke("close_session", { sessionId }).catch(() => {});
-            onSessionEndRef.current(sessionId);
-            if (keyError) {
-              abandon(keyError);
-              return;
-            }
-
-            const retryable = ["error", "peer_closed", "buffer_overflow"].includes(reason);
-            // normal 下 code 是远端退出码（exit 2001 不是认证失败）
-            const authFailed = reason !== "normal" && code >= 2000 && code < 3000;
-            const inFlight = reconPhaseRef.current !== null;
-            if (inFlight) {
-              // 这次断开的是「重连尝试新建的会话」：推进下一次
-              if (authFailed) {
-                abandon(tRef.current("ssh.reconnect.authFailed"));
-                return;
-              }
-              if (retryable && latestRef.current.autoReconnect) {
-                scheduleReconnect(attemptsRef.current + 1);
-              } else {
-                abandon(reason === "normal" ? undefined : tRef.current("ssh.reconnect.failed"));
-              }
-              return;
-            }
-            if (
-              reason !== "normal" &&
-              retryable &&
-              !authFailed &&
-              connectionRef.current.kind === "ssh" &&
-              latestRef.current.autoReconnect
-            ) {
-              attemptsRef.current = 0;
-              scheduleReconnect(1);
-              return;
-            }
-            abandon(
-              authFailed
-                ? tRef.current("ssh.reconnect.authFailed")
-                : reason === "error"
-                  ? message || undefined
-                  : undefined,
+            handleSessionClosed(
+              {
+                reason,
+                code,
+                message,
+                keyConnectionKind: connection.kind,
+                retryConnectionKind: connectionRef.current.kind,
+                autoReconnect: latestRef.current.autoReconnect,
+                inFlight: reconPhaseRef.current !== null,
+                attempt: attemptsRef.current,
+                t: tRef.current,
+              },
+              {
+                reportClosed: (detail) => reportPhase("closed", detail),
+                cleanup: () => {
+                  sessionRef.current = null;
+                  onSession(tabId, null);
+                  void invoke("close_session", { sessionId }).catch(() => {});
+                  onSessionEndRef.current(sessionId);
+                },
+                abandon,
+                scheduleReconnect,
+              },
             );
           } else if (envelope.type === "session_unstable") {
             setUnstable(payload.unstable === true);

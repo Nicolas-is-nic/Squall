@@ -115,6 +115,18 @@ const zh: Dict = {
     "无法读取{0}的私钥。请在书签中指定可读取的私钥文件。",
     "Could not read the private key for the {0}. Specify a readable key file in its bookmark.",
   ],
+  "ssh.privateKey.formatUnsupported": [
+    "私钥格式不受支持或文件已损坏",
+    "The private key format is unsupported or the file is damaged.",
+  ],
+  "ssh.privateKey.passphraseRequired": [
+    "请输入私钥口令",
+    "Enter the private key passphrase.",
+  ],
+  "ssh.privateKey.decryptFailed": [
+    "私钥解密失败，请检查口令和文件",
+    "Could not decrypt the private key. Check the passphrase and file.",
+  ],
   "ssh.rsaSha2Unsupported": [
     "服务器不支持 RSA SHA-2 签名。请改用服务器支持的其他密钥或认证方式。",
     "The server does not support RSA SHA-2 signatures. Use another supported key or authentication method.",

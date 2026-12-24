@@ -447,6 +447,117 @@ async fn signature_hash(
     }
 }
 
+fn key_format_invalid() -> ScError {
+    ScError::new(codes::KEY_FORMAT_INVALID, "私钥格式不受支持或文件已损坏")
+}
+
+fn key_passphrase_required() -> ScError {
+    ScError::new(codes::KEY_PASSPHRASE_REQUIRED, "请输入私钥口令")
+}
+
+fn key_decrypt_failed() -> ScError {
+    ScError::new(codes::KEY_DECRYPT_FAILED, "私钥解密失败，请检查口令和文件")
+}
+
+fn has_prefix_ignore_ascii_case(text: &str, prefix: &str) -> bool {
+    text.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+/// 仅接受有匹配首尾的单个受支持 PEM 块，并校验正文只含 Base64 字符（兼容 LF/CRLF）。
+fn single_pem_block(secret: &str) -> Result<(&str, &str), ScError> {
+    let text = secret.trim();
+    let mut lines = text.lines();
+    let header = lines.next().ok_or_else(key_format_invalid)?;
+    let label = header
+        .strip_prefix("-----BEGIN ")
+        .and_then(|line| line.strip_suffix("-----"))
+        .filter(|label| {
+            matches!(
+                *label,
+                "OPENSSH PRIVATE KEY"
+                    | "RSA PRIVATE KEY"
+                    | "PRIVATE KEY"
+                    | "EC PRIVATE KEY"
+                    | "ENCRYPTED PRIVATE KEY"
+            )
+        })
+        .ok_or_else(key_format_invalid)?;
+    let footer = lines.next_back().ok_or_else(key_format_invalid)?;
+    let footer_label = footer
+        .strip_prefix("-----END ")
+        .and_then(|line| line.strip_suffix("-----"));
+    if footer_label != Some(label) {
+        return Err(key_format_invalid());
+    }
+    let mut total_chars = 0usize;
+    let mut padding = 0usize;
+    let mut seen_padding = false;
+    let mut has_body = false;
+    for line in lines {
+        let trimmed = line.trim_start();
+        if has_prefix_ignore_ascii_case(trimmed, "Proc-Type:")
+            || has_prefix_ignore_ascii_case(trimmed, "DEK-Info:")
+        {
+            return Err(key_format_invalid());
+        }
+        if line.is_empty() || line.starts_with("-----") {
+            return Err(key_format_invalid());
+        }
+        has_body = true;
+        for byte in line.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => {
+                    if seen_padding {
+                        return Err(key_format_invalid());
+                    }
+                    total_chars += 1;
+                }
+                b'=' => {
+                    seen_padding = true;
+                    padding += 1;
+                    total_chars += 1;
+                }
+                _ => return Err(key_format_invalid()),
+            }
+        }
+    }
+    if !has_body || total_chars == 0 || !total_chars.is_multiple_of(4) || padding > 2 {
+        return Err(key_format_invalid());
+    }
+    Ok((label, text))
+}
+
+/// 按 PEM 标签选择保守的解码路径；借用输入，错误消息不包含密钥、口令或库内部细节。
+fn parse_private_key(secret: &str, passphrase: Option<&str>) -> Result<PrivateKey, ScError> {
+    let (label, block) = single_pem_block(secret)?;
+    match label {
+        "OPENSSH PRIVATE KEY" => {
+            let key = PrivateKey::from_openssh(block).map_err(|_| key_format_invalid())?;
+            if key.is_encrypted() {
+                let passphrase = passphrase
+                    .filter(|pass| !pass.is_empty())
+                    .ok_or_else(key_passphrase_required)?;
+                key.decrypt(passphrase).map_err(|_| key_decrypt_failed())
+            } else {
+                Ok(key)
+            }
+        }
+        "ENCRYPTED PRIVATE KEY" => {
+            let passphrase = passphrase
+                .filter(|pass| !pass.is_empty())
+                .ok_or_else(key_passphrase_required)?;
+            russh::keys::decode_secret_key(block, Some(passphrase))
+                .map_err(|_| key_decrypt_failed())
+        }
+        "RSA PRIVATE KEY" | "PRIVATE KEY" | "EC PRIVATE KEY" => {
+            russh::keys::decode_secret_key(block, None).map_err(|_| key_format_invalid())
+        }
+        _ => Err(key_format_invalid()),
+    }
+}
+
 /// 对已建立的连接执行认证（密码/私钥/agent；密码被拒自动转键盘交互）。
 async fn authenticate(
     handle: &mut Handle<SquallHandler>,
@@ -474,16 +585,7 @@ async fn authenticate(
             crate::zeroize::zeroize_string(&mut pw);
         }
         SshAuth::Key { private_key, passphrase } => {
-            let mut pk_material = private_key.clone();
-            let mut key = PrivateKey::from_openssh(&pk_material)
-                .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("私钥解析失败: {e}")))?;
-            if key.is_encrypted() {
-                let pp = passphrase.clone().unwrap_or_default();
-                key = key
-                    .decrypt(&pp)
-                    .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("私钥解密失败: {e}")))?;
-            }
-            crate::zeroize::zeroize_string(&mut pk_material);
+            let key = parse_private_key(private_key, passphrase.as_deref())?;
             let step = tokio::time::timeout(ready_timeout, async {
                 let hash = signature_hash(key.algorithm(), &mut None, handle.best_supported_rsa_hash()).await?;
                 let with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
@@ -757,6 +859,202 @@ fn known_hosts_path(_host: &str, _port: u16, path: Option<&str>) -> PathBuf {
     path.map(PathBuf::from).unwrap_or_else(|| {
         crate::platform::home_dir().unwrap_or_default().join(".ssh/known_hosts")
     })
+}
+
+#[cfg(test)]
+mod pem_auth {
+    use super::*;
+
+    // 以下均为仓库专用合成样本，不含真实凭据。
+    const PASS: &str = "pem-test-pass";
+    const SPACE_PASS: &str = " pem-test-pass ";
+    const WRONG_PASS: &str = "wrong-pem-pass";
+
+    const PKCS1: &str = include_str!("ssh_pem_samples/rsa_pkcs1.pem");
+    const PKCS8_RSA: &str = include_str!("ssh_pem_samples/rsa_pkcs8.pem");
+    const PKCS8_RSA_ENC: &str = include_str!("ssh_pem_samples/rsa_pkcs8_enc.pem");
+    const PKCS8_ED25519: &str = include_str!("ssh_pem_samples/ed25519_pkcs8.pem");
+    const PKCS8_ED25519_ENC: &str = include_str!("ssh_pem_samples/ed25519_pkcs8_enc.pem");
+    const SEC1_EC: &str = include_str!("ssh_pem_samples/ec_sec1.pem");
+    const OPENSSH_PLAIN: &str = include_str!("ssh_pem_samples/openssh_plain.pem");
+    const OPENSSH_ENC: &str = include_str!("ssh_pem_samples/openssh_enc.pem");
+    const RSA_PUB: &str = include_str!("ssh_pem_samples/rsa_pub.txt");
+    const EC_PUB: &str = include_str!("ssh_pem_samples/ec_pub.txt");
+    const ED25519_PUB: &str = include_str!("ssh_pem_samples/ed25519_pub.txt");
+
+    const FORMAT_MESSAGE: &str = "私钥格式不受支持或文件已损坏";
+    const PASSPHRASE_MESSAGE: &str = "请输入私钥口令";
+    const DECRYPT_MESSAGE: &str = "私钥解密失败，请检查口令和文件";
+
+    fn crlf(text: &str) -> String {
+        text.replace('\n', "\r\n")
+    }
+
+    fn assert_public_key(key: &PrivateKey, expected: &str) {
+        let actual = key.public_key().to_openssh().expect("公钥编码失败");
+        assert!(actual == expected.trim(), "解析出的公钥与独立预期不一致");
+    }
+
+    fn assert_error(result: Result<PrivateKey, ScError>, code: i32, message: &str) {
+        let error = match result {
+            Err(error) => error,
+            Ok(_) => panic!("应返回私钥错误"),
+        };
+        assert_eq!(error.code, code);
+        assert_eq!(error.message.as_str(), message);
+        assert!(!error.message.contains(PASS));
+        assert!(!error.message.contains(SPACE_PASS));
+    }
+
+    fn corrupt_first_body_char(sample: &str) -> String {
+        let mut lines: Vec<String> = sample.lines().map(str::to_owned).collect();
+        let mut chars: Vec<char> = lines[1].chars().collect();
+        chars[0] = if chars[0] == 'A' { 'B' } else { 'A' };
+        lines[1] = chars.into_iter().collect();
+        lines.join("\n")
+    }
+
+    #[test]
+    fn 明文样本忽略残留口令并兼容两类换行() {
+        for (sample, expected) in [
+            (PKCS1, RSA_PUB),
+            (PKCS8_RSA, RSA_PUB),
+            (PKCS8_ED25519, ED25519_PUB),
+            (SEC1_EC, EC_PUB),
+            (OPENSSH_PLAIN, RSA_PUB),
+        ] {
+            for line_ending in [sample.to_string(), crlf(sample)] {
+                for pass in [None, Some(""), Some("残留口令")] {
+                    let key = parse_private_key(line_ending.as_str(), pass)
+                        .expect("明文私钥应可解析");
+                    assert_public_key(&key, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 加密样本正确口令解析并兼容两类换行() {
+        for (sample, pass, expected) in [
+            (PKCS8_RSA_ENC, SPACE_PASS, RSA_PUB),
+            (PKCS8_ED25519_ENC, PASS, ED25519_PUB),
+            (OPENSSH_ENC, PASS, RSA_PUB),
+        ] {
+            for line_ending in [sample.to_string(), crlf(sample)] {
+                let key = parse_private_key(line_ending.as_str(), Some(pass))
+                    .expect("加密私钥应可用正确口令解密");
+                assert_public_key(&key, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn 加密私钥缺少或空口令返回2003() {
+        for sample in [PKCS8_RSA_ENC, PKCS8_ED25519_ENC, OPENSSH_ENC] {
+            for pass in [None, Some("")] {
+                assert_error(
+                    parse_private_key(sample, pass),
+                    codes::KEY_PASSPHRASE_REQUIRED,
+                    PASSPHRASE_MESSAGE,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 错误口令与口令空白不裁剪返回2004() {
+        for sample in [PKCS8_RSA_ENC, PKCS8_ED25519_ENC, OPENSSH_ENC] {
+            assert_error(
+                parse_private_key(sample, Some(WRONG_PASS)),
+                codes::KEY_DECRYPT_FAILED,
+                DECRYPT_MESSAGE,
+            );
+        }
+        assert_error(
+            parse_private_key(PKCS8_RSA_ENC, Some(PASS)),
+            codes::KEY_DECRYPT_FAILED,
+            DECRYPT_MESSAGE,
+        );
+        assert_error(
+            parse_private_key(PKCS8_RSA_ENC, Some("   ")),
+            codes::KEY_DECRYPT_FAILED,
+            DECRYPT_MESSAGE,
+        );
+    }
+
+    #[test]
+    fn 加密密文损坏在提供口令后返回2004() {
+        let damaged = corrupt_first_body_char(PKCS8_RSA_ENC);
+        assert_error(
+            parse_private_key(damaged.as_str(), Some(SPACE_PASS)),
+            codes::KEY_DECRYPT_FAILED,
+            DECRYPT_MESSAGE,
+        );
+    }
+
+    #[test]
+    fn 损坏混合与不支持格式均返回2002() {
+        let invalid = [
+            "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----".to_string(),
+            "-----BEGIN RSA PRIVATE KEY-----\n!!!!\n-----END RSA PRIVATE KEY-----".to_string(),
+            "-----BEGIN DSA PRIVATE KEY-----\nAAAA\n-----END DSA PRIVATE KEY-----".to_string(),
+            "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----".to_string(),
+            "-----BEGIN RSA PRIVATE KEY-----\nAAAA".to_string(),
+            format!("{PKCS1}\n{OPENSSH_PLAIN}"),
+            format!("{PKCS1}\n{PKCS1}"),
+            format!("说明文字\n{PKCS1}"),
+            format!("{PKCS1}\n多余内容"),
+            "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: test\nPublic-Lines: 1\nAAAA\nPrivate-Lines: 1\nAAAA\nPrivate-MAC: 0000".to_string(),
+        ];
+        for sample in invalid {
+            for pass in [None, Some(PASS)] {
+                assert_error(
+                    parse_private_key(sample.as_str(), pass),
+                    codes::KEY_FORMAT_INVALID,
+                    FORMAT_MESSAGE,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 传统加密头即使有口令也返回2002() {
+        let body = PKCS1.lines().skip(1).collect::<Vec<_>>().join("\n");
+        for header in [
+            "Proc-Type: 4,ENCRYPTED",
+            "DEK-Info: AES-256-CBC,00000000000000000000000000000000",
+        ] {
+            let sample = format!("-----BEGIN RSA PRIVATE KEY-----\n{header}\n{body}");
+            assert_error(
+                parse_private_key(sample.as_str(), Some(PASS)),
+                codes::KEY_FORMAT_INVALID,
+                FORMAT_MESSAGE,
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn 私钥解析后沿用安全哈希协商() {
+        for (sample, pass) in [
+            (PKCS1, None),
+            (PKCS8_RSA, None),
+            (PKCS8_RSA_ENC, Some(SPACE_PASS)),
+            (OPENSSH_PLAIN, None),
+            (OPENSSH_ENC, Some(PASS)),
+        ] {
+            let key = parse_private_key(sample, pass).expect("RSA 私钥应可解析");
+            assert!(key.algorithm().is_rsa());
+            let mut cache = None;
+            let hash = signature_hash(
+                key.algorithm(),
+                &mut cache,
+                async { Ok::<Option<Option<HashAlg>>, russh::Error>(Some(Some(HashAlg::Sha256))) },
+            )
+            .await
+            .expect("RSA 应沿用 SHA-2 协商");
+            assert_eq!(hash, Some(HashAlg::Sha256));
+        }
+    }
 }
 
 #[cfg(test)]

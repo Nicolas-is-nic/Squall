@@ -111,6 +111,12 @@ pub mod codes {
     // 2xxx 认证失败（2026-11-14 落地：此前该段只写在文档里，实际全部落到 3001）
     /// 认证被拒：密码/公钥被拒、无可用认证方式、agent 无可用身份
     pub const AUTH_FAILED: i32 = 2001;
+    /// 私钥格式不受支持或文件已损坏
+    pub const KEY_FORMAT_INVALID: i32 = 2002;
+    /// 请输入私钥口令
+    pub const KEY_PASSPHRASE_REQUIRED: i32 = 2003;
+    /// 私钥解密失败，请检查口令和文件
+    pub const KEY_DECRYPT_FAILED: i32 = 2004;
     // 3xxx 网络与传输层
     pub const CONNECT_FAILED: i32 = 3001;
     pub const TIMEOUT: i32 = 3002;
