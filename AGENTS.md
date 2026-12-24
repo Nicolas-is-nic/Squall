@@ -81,7 +81,7 @@ Squall/
 - **方案必写**：先写 `agent_docs/<版本号>-<Mac端|Windows端>-<主题>改造方案.md`，经用户确认后再动代码。必含：版本、平台、基线 commit、范围（含不改动项）、问题认定（带真实文件行号）、按条对照表（跨端同步时）、待拍板决策点、验收清单、另一端同步清单。
 - **跨端闭环**：一端改完，另一端在对应方案文档的同步清单里逐条回填「已同步」；只改代码不留记录视为未完成。
 - **文档归档**：`agent_docs/` 根目录只放进行中方案与长期真相源；已完结方案移入 `agent_docs/archive/`（平铺，文件名不改）。归档条件三条全满足：①两端均已实施；②用户明确验收通过；③同步清单逐条「已同步」。归档前把文档内过时状态收口（未勾项补勾或注明结论），避免后续会话误读。归档时方案 md + 样式预览 html + 评审报告整版移动，AGENTS.md 引用同步改路径。
-- **当前版本 v2.1.2**（2026-12-24）。macOS 和 Windows 产品元数据及页脚已统一为 2.1.2。Mac 已安装并验证签名和文件一致性。共享 Rust crate 仍为 0.1.0，事件信封仍为第 4 版。
+- **当前版本 v2.1.3**（2026-12-24）。macOS 和 Windows 产品元数据及页脚已统一为 2.1.3。Mac 已安装并验证签名和文件一致性。共享 Rust crate 仍为 0.1.0，事件信封仍为第 4 版。
 - **2.1.0 功能与验证范围**。Mac `023f8bb`、Windows `03dd635` 完成界面改造，`c73a771` 修复 Windows 命令回车和共享核心上传暂停回执。M01 至 M14 按实现范围已同步。Mac 已安装 2.1.0，Windows 专项使用升版前的 2.0.0 修复包。用户决定按现有证据归档，保留未测项。
 - **2.0.0 验收基线**为升版前的 1.3.2 修复版。全项目评审处理 54 项，第 10 批追加 8 项，第 11 批处理 7 项安装验收问题，共 69 项。第 11 批自动化回归 246 项通过、2 项忽略。Mac 和 Windows 11 ARM64 安装版均完成定向复验。升版与安装包发布分开记录。
 - **历史版本**中，1.3.2 修复了 Mac 终端输出顺序以及 Windows 粘贴和回焦。1.3.1 的 Windows 全屏尝试已回退并暂停，见契约 29d。更早方案按版本号在 `agent_docs/archive/` 查找。
@@ -131,7 +131,8 @@ Squall/
 
 - **设计真相源**：`agent_docs/2026-10-29-Squall原生macOS-SSH客户端设计方案.md`（v3，C ABI 函数表/功能对照/决策记录）
 - **凭据方案 B**：`agent_docs/2026-11-04-Squall凭据存储方案B.md`
-- **2.1.2 已归档**。[执行记录](.trellis/tasks/archive/2026-12/12-24-ssh-rsa-key-auth/implement.md)记录 RSA SHA-2 签名协商、私钥路径主目录简写和读取失败即停止的实现与验证范围。两端方案在 `agent_docs/archive/`，按 `2.1.2-` 前缀查找。用户在 Mac 安装版确认 RSA 私钥登录通过；断开重连、Windows 实机和加密私钥未测。核心私钥解析仍只接受 OpenSSH 格式，PEM 等格式待另行立项。认证约定见 `.trellis/spec/core/ffi-and-session.md`。
+- **2.1.2 已归档**。[执行记录](.trellis/tasks/archive/2026-12/12-24-ssh-rsa-key-auth/implement.md)记录 RSA SHA-2 签名协商、私钥路径主目录简写和读取失败即停止的实现与验证范围。两端方案在 `agent_docs/archive/`，按 `2.1.2-` 前缀查找。用户在 Mac 安装版确认 RSA 私钥登录通过；断开重连、Windows 实机和加密私钥未测。PEM 后续支持见 2.1.3 私钥任务。认证约定见 `.trellis/spec/core/ffi-and-session.md`。
+- **2.1.3 PEM 私钥任务已验收，按用户要求归档**。[执行记录](.trellis/tasks/archive/2026-12/12-24-ssh-pem-key-auth/implement.md)记录常见 PEM 私钥支持、2002 至 2004 停止重试、40 项离线专项及测试隔离修复。用户确认正确密钥文件可在 Mac 安装版登录腾讯云；Windows 实机、真实多跳和加密私钥真实登录未测。验收包为升版前 2.1.2，源码对齐 main 已有 2.1.3，不另升版。双端方案在 `agent_docs/archive/`，按 `2.1.3-` 前缀查找。
 - **2.1.1 已归档**。[执行记录](.trellis/tasks/archive/2026-12/12-23-mac-session-reclamation/implement.md)第 6、7 节记录 M02 会话回收、本地 PTY 关闭阻塞、验证边界及安装结果。[本地方案](agent_docs/archive/2.1.1-Mac端-会话内存回收改造方案.md)已归档。Windows 共用核心修复，未做实机验证。
 - **2.1.0 已归档**。[Mac 执行记录](.trellis/tasks/archive/2026-12/12-21-ui-polish/implement.md)保留界面走查和用户确认结果。[Windows 执行记录](.trellis/tasks/archive/2026-12/12-22-ui-polish-210-windows/implement.md)第九节列出双端功能同步清单、安装版专项、Mac 核心复验和升版结果。两端方案、走查及 HTML 对照页在 `agent_docs/archive/`，按 `2.1.0-` 前缀查找。
 - **进行中方案**已清空。2.0.0 的评审、修复和验收记录见 [归档任务](.trellis/tasks/archive/2026-12/12-19-squall-2-0-0-project-review/implement.md)。第 14.2 节记录测试隔离，第 18 节记录双端复验，第 19 节记录升版。
