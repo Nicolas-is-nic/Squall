@@ -5,7 +5,7 @@ members = ["crates/core", "crates/zmodem", "crates/trzsz"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license-file = "../LICENSE"
 
 # lint 统一在 workspace 层配置，各 crate 经 [lints] workspace = true 继承
 [workspace.lints.rust]

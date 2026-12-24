@@ -4,6 +4,7 @@ version = "2.1.1"
 description = "Squall 疾风终端 Windows 前端"
 edition = "2021"
 rust-version = "1.85"
+license-file = "../../LICENSE"
 
 [lib]
 name = "squall_windows_lib"
