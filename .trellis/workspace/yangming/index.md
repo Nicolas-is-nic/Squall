@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 5
-- **Last Active**: 2026-12-23
+- **Total Sessions**: 6
+- **Last Active**: 2026-12-24
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~196 | Active |
+| `journal-1.md` | ~228 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 6 | 2026-12-24 | Squall 2.1.1 会话回收与本地终端关闭修复 | `96def9b`, `3b1b113` | `main` |
 | 5 | 2026-12-23 | Squall 2.1.0 双端界面与交互改造归档 | `023f8bb`, `03dd635`, `c73a771`, `3e5040d` | `main` |
 | 4 | 2026-12-21 | Squall 2.0.0 全项目评审、修复与升版 | `4aa94a3`, `bb10e61`, `ef1e3fd`, `f5d5405` | `main` |
 | 3 | 2026-12-10 | 归档 Windows 终端粘贴修复任务 | `dd9fd5c`, `eacb493`, `bdaae47` | `main` |

@@ -1,0 +1,5 @@
+{"file":".trellis/spec/macos/c-abi-bridge.md","reason":"复核任务链、迟到投递、补投和断线收尾"}
+{"file":".trellis/spec/core/ffi-and-session.md","reason":"核查关闭、回调指针以及既有核心保活约定"}
+{"file":".trellis/spec/macos/storage.md","reason":"核对测试与用户数据、凭据的隔离"}
+{"file":".trellis/tasks/archive/2026-12/12-23-mac-session-reclamation/research/Swift会话释放路径.md","reason":"逐项检查两类对象释放和业务触发路径"}
+{"file":".trellis/tasks/archive/2026-12/12-23-mac-session-reclamation/research/Rust回调生命周期.md","reason":"复核上下文释放的时序依据"}

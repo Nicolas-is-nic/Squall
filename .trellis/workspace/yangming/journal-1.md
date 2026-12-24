@@ -194,3 +194,35 @@ M01 至 M14 功能已同步。双端源码已升至 2.1.0，Mac 已安装。两�
 ### Status
 
 [OK] **Completed**
+
+
+## Session 6: Squall 2.1.1 会话回收与本地终端关闭修复
+<!-- trellis-session: v=2 fp=258cedf422214fbf -->
+
+**Date**: 2026-12-24
+**Task**: Squall 2.1.1 会话回收与本地终端关闭修复
+**Branch**: `main`
+
+### Summary
+
+M02 及本地 PTY 关闭阻塞已修复。双端版本统一至 2.1.1，Mac 已安装。用户确认按现有证据归档。
+
+### Main Changes
+
+- 回调上下文只释放一次，本地读泵在清理前释放读端。详见 .trellis/tasks/archive/2026-12/12-23-mac-session-reclamation/implement.md 第 6、7 节。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `96def9b` | [FIX]:修复 Mac 会话回收和本地终端关闭阻塞 |
+| `3b1b113` | [CHORE]:统一双端产品版本至2.1.1 |
+
+### Testing
+
+- [OK] Swift 专项 24 项通过，100 次会话回收无残留。Rust 工作区 121 项通过、2 项忽略，Clippy 零告警。
+- [OK] Mac 安装版签名、版本和文件一致性核验通过。Windows 前端构建和宿主检查、12 项测试在 Mac 上通过。未测 Windows 实机和安装版界面。
+
+### Status
+
+[OK] **Completed**

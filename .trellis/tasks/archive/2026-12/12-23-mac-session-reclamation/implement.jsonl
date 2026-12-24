@@ -1,0 +1,5 @@
+{"file":".trellis/spec/macos/index.md","reason":"Mac 客户端范围和构建要求"}
+{"file":".trellis/spec/macos/c-abi-bridge.md","reason":"回调入口、订阅补投、任务顺序和旁路流终止"}
+{"file":".trellis/spec/core/ffi-and-session.md","reason":"句柄保活、断开通知和回调约束"}
+{"file":".trellis/tasks/archive/2026-12/12-23-mac-session-reclamation/research/Swift会话释放路径.md","reason":"核对 Swift 持有关系、关闭入口与现有回归用例"}
+{"file":".trellis/tasks/archive/2026-12/12-23-mac-session-reclamation/research/Rust回调生命周期.md","reason":"确认借用回调上下文的最后访问时机"}
