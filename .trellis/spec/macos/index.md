@@ -14,7 +14,7 @@
 | 文件 | 何时读 |
 |---|---|
 | [directory-structure.md](./directory-structure.md) | 新建文件、找某类代码该放哪 |
-| [c-abi-bridge.md](./c-abi-bridge.md) | 调用 Rust 核心、加桥接方法、订阅事件 |
+| [c-abi-bridge.md](./c-abi-bridge.md) | 调用 Rust 核心、加桥接方法、订阅事件、关闭会话或释放回调上下文 |
 | [swiftui-and-state.md](./swiftui-and-state.md) | 新建视图、Store、浮层，取色与公共控件 |
 | [l10n-and-theme.md](./l10n-and-theme.md) | 加文案、改主题或字体 |
 | [storage.md](./storage.md) | 加持久化字段、写日志、定位资源文件 |

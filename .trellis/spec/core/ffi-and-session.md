@@ -40,6 +40,18 @@
 | 回调未注册期间数据进 `BoundedBuffer`、事件进 `pending_events`，注册后先事件后数据补投 | `rust/crates/core/src/session.rs` 的 `set_data_cb`、`set_event_cb`、`rust/crates/core/src/ringbuf.rs` |
 | 回调内不调用 `sc_*`、不阻塞；传入指针仅回调期间有效 | `rust/crates/core/include/squall_core.h` 文件头 |
 
+## 本地 PTY 关闭顺序
+
+`Session::new_local` 为 `run_pump` 克隆独立读端。`mark_closed` 持有 `cleanup` 锁等待子进程退出。持续输出时，读泵如果停止读取却仍持有主端副本等锁，子进程可能无法退出。读泵结束读取时必须显式 `drop(reader)`，不能等函数返回再析构。
+
+| 触发条件 | 读泵收尾 | 验证 |
+| --- | --- | --- |
+| 正常 EOF | 释放读端，处理剩余尾缀，再清理 | 普通退出只发一次 `peer_closed`，代码为 0，晚注册仍能收到积压 |
+| 分发时缓冲溢出 | 释放读端，再调用 `finish_with_overflow` | 只发一次 `buffer_overflow`，代码为 `BUFFER_OVERFLOW` |
+| 宿主主动关闭 | 先在 `callbacks` 锁内停止回调。读泵退出循环后先释放读端，再竞争清理锁 | 显式关闭返回后不再访问回调上下文。高速和分批输出中关闭均能返回 |
+
+`session::lifecycle_tests::读泵先释放读端再清理且终态正确` 持有清理锁，要求在解锁前收到读端析构通知，随后核对终态次数、原因和代码。Mac 的 `SessionReclamationTests` 使用真实本地进程，要求关闭和数据流结束均在 5 秒内完成，并检查 [Swift 回调上下文回收](../macos/c-abi-bridge.md#断线处理)。
+
 ## 主机密钥确认与保存
 
 ### 1. 适用范围

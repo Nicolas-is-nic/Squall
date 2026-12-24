@@ -38,4 +38,15 @@
 
 ## 断线处理
 
-断线不调 `close()`：收到 `session_closed` 时由 `deliver` 主动结束各旁路事件流，让消费者退出并清理队列。规则见 AGENTS.md 契约 19，代码在 `app/Sources/Squall/Session/TerminalSession.swift` 的 `deliver`。
+`TerminalSession.deliver` 收到 `session_closed` 时立即结束 SFTP、传输、隧道和遥测旁路流。`TerminalTabView` 将终态转交 `SessionStore.handleSessionClosed`，由宿主安排 `close()`。不能在事件投递任务内等待包含自身的事件链。
+
+`start()` 在 `Relay.queue` 上执行一次 `passRetained`，事件与数据回调借用同一上下文。`close()` 在首次挂起前完成 `sc_session_close` 并清空句柄。Rust 在关闭时等待在途回调并阻止下一次调用，Swift 再向同一队列提交清理，确保先前排队的注册、补投和数据复制已完成。取出两条任务链尾，清空闭包与链尾，配对释放已登记的上下文一次。只弱化会话引用仍会留下 Relay 自身的闭包环。
+
+| 时序 | 必须保留的行为 |
+| --- | --- |
+| 未启动或多次关闭 | 未登记时不释放上下文，同一句柄只传给 `sc_session_close` 一次 |
+| 启动后注册尚在排队 | 即使核心拒绝迟到注册，仍在注册之后清理该次持有 |
+| 主动关闭 | 抑制迟到投递，允许消费先前已入流的数据 |
+| 自然结束 | 队列外等待数据和事件链完成，再结束主流，保证尾块可读 |
+
+`SessionReclamationTests` 在外部引用解除后，分别检查会话和 Relay 的弱引用。`SessionLifecycleTests` 和 `TerminalSessionE2ETests` 的本地会话用例验证输出顺序、终态及流结束。Rust 的 `关闭等待在途` 两项测试覆盖回调返回前不得释放上下文。

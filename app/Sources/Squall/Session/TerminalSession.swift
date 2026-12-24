@@ -9,7 +9,7 @@ import SquallCoreLib
 actor TerminalSession: Identifiable {
     nonisolated let id = UUID()
 
-    /// C 回调上下文盒：Rust 线程写入，经队列串行消费
+    /// 回调中转对象，所有可变状态均由串行队列管理。
     private final class Relay: @unchecked Sendable {
         let queue = DispatchQueue(label: "squall.session.relay")
         var onData: ((Data) -> Void)?
@@ -17,11 +17,19 @@ actor TerminalSession: Identifiable {
         /// 投递任务链尾：只在 queue 上读写，用来把逐块投递串行化
         var dataTail: Task<Void, Never>?
         var eventTail: Task<Void, Never>?
+        /// 仅在串行队列上登记和释放回调上下文。
+        var retainedContext: Unmanaged<Relay>?
     }
 
     /// nonisolated(unsafe)：init 写一次、close 清空；Rust 侧墓园保证清空后调用安全
     nonisolated(unsafe) private var handle: sc_handle?
     private let relay = Relay()
+
+#if DEBUG
+    /// 测试中观察中转对象的存活状态并控制回调注册时序。
+    nonisolated var relayForTesting: AnyObject { relay }
+    nonisolated var relayQueueForTesting: DispatchQueue { relay.queue }
+#endif
 
     private var dataContinuation: AsyncStream<Data>.Continuation?
     private var eventContinuation: AsyncStream<ScEvent>.Continuation?
@@ -162,8 +170,10 @@ actor TerminalSession: Identifiable {
                 }
             }
             // 与安装闭包处于同一串行队列；同步补投只会排在接收端就绪之后。
-            // 保留既有 Relay 保留关系，生命周期回收由 M02 单独处理。
-            let user = Unmanaged.passRetained(relay).toOpaque()
+            // 事件和数据共用一次持有，即使核心拒绝迟到注册也要在关闭时释放。
+            let context = Unmanaged.passRetained(relay)
+            relay.retainedContext = context
+            let user = context.toOpaque()
             sc_set_event_cb(handle, { user, json, len in
                 TerminalSession.relayEvent(user, json, len)
             }, user)
@@ -190,8 +200,7 @@ actor TerminalSession: Identifiable {
         }
         if event.type == "session_closed" {
             closed = true
-            // 断线不走 close()：主动结束各旁路事件流，让 SftpStore 等消费者退出并清理队列
-            // （否则传输队列里的 running 条目永远等不到 done，整个窗口的 pump 被卡死）
+            // 先结束旁路流，让传输队列及时清理。宿主收到终态后再调用 close() 排空主流。
             sftpContinuation?.finish()
             sftpContinuation = nil
             xferContinuation?.finish()
@@ -284,13 +293,24 @@ actor TerminalSession: Identifiable {
         closed = true
         sc_session_close(h)
         handle = nil
-        if !explicitlyClosed {
-            let relay = self.relay
-            let tails: (Task<Void, Never>?, Task<Void, Never>?) = await withCheckedContinuation { continuation in
-                relay.queue.async {
-                    continuation.resume(returning: (relay.dataTail, relay.eventTail))
+        let relay = self.relay
+        // 核心已等在途回调返回。清理排在注册和已入队的投递之后，覆盖启动后立即关闭的情况。
+        let tails: (Task<Void, Never>?, Task<Void, Never>?) = await withCheckedContinuation { continuation in
+            relay.queue.async {
+                let tails = (relay.dataTail, relay.eventTail)
+                relay.onData = nil
+                relay.onEvent = nil
+                relay.dataTail = nil
+                relay.eventTail = nil
+                if let context = relay.retainedContext {
+                    relay.retainedContext = nil
+                    context.release()
                 }
+                continuation.resume(returning: tails)
             }
+        }
+        // 只有自然终态才等两条投递链排空。
+        if !explicitlyClosed {
             await tails.0?.value
             await tails.1?.value
         }

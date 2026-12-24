@@ -757,10 +757,14 @@ impl Session {
             let bytes = &chunk[..n];
             self.dispatch_bytes(bytes);
             if self.state.lock().unwrap().overflowed {
+                // 溢出也要先关闭读端，避免子进程等待读取剩余输出。
+                drop(reader);
                 self.finish_with_overflow();
                 return;
             }
         }
+        // 关闭线程可能持有清理锁等待子进程退出。读泵停止读取后，先释放主端副本再竞争该锁。
+        drop(reader);
         // 正常 EOF 或 close 触发退出（与看门狗竞争时只发一次）
         self.flush_pending_suffix();
         let reason = if self.state.lock().unwrap().overflowed { "buffer_overflow" } else { "peer_closed" };
@@ -858,6 +862,54 @@ mod lifecycle_tests {
                 session.close();
                 assert!(*session.cleanup.lock().unwrap());
             }
+        }
+    }
+
+    #[test]
+    fn 读泵先释放读端再清理且终态正确() {
+        use std::io::{Cursor, Read};
+        struct NotifyReader {
+            inner: Cursor<Vec<u8>>,
+            dropped: std::sync::mpsc::Sender<()>,
+        }
+        impl Read for NotifyReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.inner.read(buf)
+            }
+        }
+        impl Drop for NotifyReader {
+            fn drop(&mut self) {
+                let _ = self.dropped.send(());
+            }
+        }
+
+        let cases: [(&[u8], Option<usize>, &str, u32); 2] = [
+            (&b""[..], None, "peer_closed", 0),
+            (&b"hello overflow"[..], Some(1), "buffer_overflow", codes::BUFFER_OVERFLOW as u32),
+        ];
+        for (input, cap, reason, code) in cases {
+            let session = Session::new_shell_state(80, 24);
+            if let Some(cap) = cap {
+                session.state.lock().unwrap().buffer = crate::ringbuf::BoundedBuffer::new(cap);
+            }
+            let (drop_tx, drop_rx) = std::sync::mpsc::channel();
+            let reader = Box::new(NotifyReader { inner: Cursor::new(input.to_vec()), dropped: drop_tx });
+            let cleanup = session.cleanup.lock().unwrap();
+            let pump_session = Arc::clone(&session);
+            let pump = std::thread::spawn(move || pump_session.run_pump(reader));
+            let dropped_while_locked = drop_rx.recv_timeout(Duration::from_secs(1)).is_ok();
+            drop(cleanup);
+            pump.join().unwrap();
+            assert!(dropped_while_locked, "读端须在清理锁释放前 Drop: {reason}");
+            let closed: Vec<serde_json::Value> = session
+                .test_pending_events()
+                .iter()
+                .filter_map(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                .filter(|event| event["type"] == "session_closed")
+                .collect();
+            assert_eq!(closed.len(), 1, "{reason}");
+            assert_eq!(closed[0]["payload"]["reason"], reason);
+            assert_eq!(closed[0]["payload"]["code"], code);
         }
     }
 
