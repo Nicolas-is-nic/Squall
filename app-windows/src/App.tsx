@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import RailView, { type RailTarget } from "./RailView";
 import HomeView from "./HomeView";
 import ManagerView, { type DeleteOutcome } from "./ManagerView";
@@ -26,6 +26,7 @@ import { useTransferQueue } from "./useTransferQueue";
 import SplitLayout, { updateRatio } from "./SplitLayout";
 import { LanguageContext, makeT, resolveLanguage } from "./L10n";
 import { SplitCloseMarks, SplitPresetPicker, presetCount, presetNode } from "./SplitChrome";
+import { colorModes } from "./types";
 import type {
   AppSettings,
   Bookmark,
@@ -44,7 +45,9 @@ import "./styles.css";
 const DEFAULT_SETTINGS: AppSettings = {
   fontSize: 14,
   scrollback: 3000,
-  theme: "dark",
+  theme: "system",
+  lightTerminalTheme: "paperLight",
+  darkTerminalTheme: "amberDark",
   cursorStyle: "block",
   cursorBlink: false,
   terminalType: "xterm-256color",
@@ -167,13 +170,34 @@ function tunnelSessionHostsOf(tabs: Tab[], localLabel: string): Record<number, s
 }
 
 
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+
+function subscribeAppearance(refresh: () => void) {
+  systemDark.addEventListener("change", refresh);
+  return () => systemDark.removeEventListener("change", refresh);
+}
+
 export default function App() {
+  const dark = useSyncExternalStore(subscribeAppearance, () => systemDark.matches);
+  const [initial, setInitial] = useState<AppSettings | null>(null);
+  useEffect(() => {
+    void invoke<AppSettings>("load_settings").then(setInitial).catch(() => setInitial(DEFAULT_SETTINGS));
+  }, []);
+  if (!initial) return null;
+  return <SquallWindow initial={initial} systemTheme={dark ? "dark" : "light"} />;
+}
+
+function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTheme: "light" | "dark" }) {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   /// 各窗格待处理的连接提示（paneId -> 提示类型），供前台弹窗与后台窗格协调切换入口
   const [pendingPrompts, setPendingPrompts] = useState<Record<string, "auth" | "hostKey">>({});
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState(initial);
+  const effectiveTheme = settings.theme === "system" ? systemTheme : settings.theme;
+  const terminalTheme = effectiveTheme === "light" ? settings.lightTerminalTheme : settings.darkTerminalTheme;
+  const [themeMenu, setThemeMenu] = useState(false);
+  const themeButton = useRef<HTMLButtonElement>(null);
   // 语言与翻译函数提前声明：railTarget 等渲染派生值需要 t（语言切换热生效）
   const lang = resolveLanguage(settings.language);
   const t = useMemo(() => makeT(lang), [lang]);
@@ -486,7 +510,6 @@ export default function App() {
   onSessionEndRef.current = onSessionEnd;
   useEffect(() => {
     void invoke<Bookmark[]>("list_bookmarks").then(setBookmarks).catch(() => {});
-    void invoke<AppSettings>("load_settings").then(setSettings).catch(() => {});
     void invoke<string[]>("list_folders").then(setFolders).catch(() => {});
   }, []);
   useEffect(() => {
@@ -506,9 +529,9 @@ export default function App() {
 
 
   // 主题令牌挂到根元素：styles.css 变量按 data-theme 切换
-  useEffect(() => {
-    document.documentElement.dataset.theme = settings.theme === "light" ? "light" : "dark";
-  }, [settings.theme]);
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = effectiveTheme;
+  }, [effectiveTheme]);
   // 窗口标题随界面语言（main.tsx 的系统语言占位在设置加载后被覆盖）
   useEffect(() => {
     document.title = t("app.title");
@@ -1314,7 +1337,7 @@ export default function App() {
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       // 收缩/克隆确认层是模态：确认期间不响应全局快捷键，避免切标签后标记错位
-      if (pendingSplit || cloneTabId) return;
+      if (pendingSplit || cloneTabId || themeMenu) return;
       // F11 全屏切换（Windows 无绿钮，键盘为唯一全屏入口）
       if (event.key === "F11") {
         event.preventDefault();
@@ -1383,7 +1406,7 @@ export default function App() {
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [tabs, activeId, pendingSplit, cloneTabId, showManager]);
+  }, [tabs, activeId, pendingSplit, cloneTabId, showManager, themeMenu]);
 
   const pendingTab = pendingSplit
     ? tabs.find((tab) => tab.id === pendingSplit.tabId) ?? null
@@ -1400,7 +1423,12 @@ export default function App() {
   const clonePane = cloneTab ? cloneTab.panes[cloneTab.focusedPane] : null;
   const cloneHostLabel =
     clonePane?.connection?.kind === "ssh" ? clonePane.connection.host : cloneTab?.title ?? "";
-  const themeAction = t(settings.theme === "light" ? "tab.theme.light" : "tab.theme.dark");
+  function closeThemeMenu() {
+    setThemeMenu(false);
+    themeButton.current?.focus();
+  }
+  const themeTitle = t("theme." + settings.theme);
+  const themeHint = settings.theme === "system" ? t("theme.current", t("theme." + systemTheme)) : themeTitle;
   const quickVisible = !!activeTab && !showSftp && quickSidebarOpen;
   /// 发送范围绑定当前标签：quickScopeTabId 等于活动标签即广播，否则为「当前窗格」
   const quickBroadcastActive = activeTab !== null && quickScopeTabId === activeTab.id;
@@ -1414,6 +1442,7 @@ export default function App() {
 
   /// 窗口级浮层打开状态：终端提示在浮层期间让出 Esc 与交互，避免与管理器/设置/隧道/弹窗抢占
   const windowOverlayOpen =
+    themeMenu ||
     showManager ||
     showSettings ||
     showExport ||
@@ -1593,14 +1622,18 @@ export default function App() {
               <span className="quick-label">{t("quickcmd.title")}</span>
             </button>
             <button
-              className={`tabbar-btn pill ${settings.theme === "light" ? "active" : ""}`}
-              title={themeAction}
-              aria-label={themeAction}
-              onClick={() => updateSettings({ ...settings, theme: settings.theme === "light" ? "dark" : "light" })}
+              ref={themeButton}
+              className={`tabbar-btn pill ${themeMenu ? "active" : ""}`}
+              title={themeHint}
+              aria-label={themeHint}
+              aria-haspopup="menu"
+              aria-expanded={themeMenu}
+              disabled={windowOverlayOpen && !themeMenu}
+              onClick={() => { if (!windowOverlayOpen) setThemeMenu(true); }}
             >
-              <span className="theme-label">{themeAction}</span>
+              <span className="theme-label">{themeTitle}</span>
               <svg className="theme-icon" width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" fill="none" aria-hidden="true">
-                {settings.theme === "light" ? (
+                {effectiveTheme === "dark" ? (
                   <path d="M6 1.5A6.7 6.7 0 1 0 14.5 10 7 7 0 0 1 6 1.5Z" />
                 ) : (
                   <><circle cx="8" cy="8" r="3" /><path d="M8 0v3m0 10v3M0 8h3m10 0h3M2 2l2 2m8 8 2 2M2 14l2-2m8-8 2-2" /></>
@@ -1739,7 +1772,7 @@ export default function App() {
                               onToggleQuickSidebar={toggleQuickSidebar}
                               onOpenBroadcast={() => setShowBroadcast(true)}
                               onConnected={markBookmarkConnected}
-                              theme={settings.theme}
+                              theme={terminalTheme}
                             />
                             {tab.panes.length > 1 && (
                               <button
@@ -1946,13 +1979,59 @@ export default function App() {
           />
         )}
 
+      {themeMenu && (
+        <div className="theme-backdrop" onPointerDown={(event) => {
+          if (event.target === event.currentTarget) {
+            event.preventDefault();
+            closeThemeMenu();
+          }
+        }}>
+          <div
+            className="theme-menu"
+            role="menu"
+            aria-label={t("theme.mode")}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                closeThemeMenu();
+                return;
+              }
+              if (!["Tab", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              const items = Array.from(event.currentTarget.querySelectorAll("button"));
+              const index = items.findIndex((item) => item === document.activeElement);
+              const back = event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey);
+              items[(index + (back ? -1 : 1) + items.length) % items.length]?.focus();
+            }}
+          >
+            {colorModes.map((mode) => (
+              <button
+                key={mode}
+                role="menuitemradio"
+                aria-checked={settings.theme === mode}
+                autoFocus={settings.theme === mode}
+                onClick={() => {
+                  if (mode !== settings.theme) updateSettings({ ...settings, theme: mode });
+                  closeThemeMenu();
+                }}
+              >
+                {t("theme." + mode)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {showSettings && (
         <SettingsDrawer
+          systemTheme={systemTheme}
           settings={settings}
           onChange={updateSettings}
           onClose={() => {
             // 关闭抽屉时立即落盘，避免防抖窗口内退出丢失最后一次修改
-            void invoke("save_settings", { settings }).catch(() => {});
+            if (settingsDirty.current) void invoke("save_settings", { settings }).catch(() => {});
             setShowSettings(false);
           }}
         />

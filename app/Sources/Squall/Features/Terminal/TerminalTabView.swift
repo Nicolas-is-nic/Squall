@@ -32,6 +32,7 @@ struct TerminalTabView: View {
     /// 断线重连配置（由外部传入；避免 TabItem 双向依赖）
     var reconnectConfig: SessionConfigSwift? = nil
     /// 终端外观设置：观察 SettingsStore 后才能触发 updateNSView（见 TerminalViewRepresentable 注释）
+    @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var settings = SettingsStore.shared
     /// 分屏焦点环（M5a；nil = 单窗格不画）
     var focused: Bool? = nil
@@ -142,6 +143,7 @@ struct TerminalTabView: View {
                                  || reconnectOverlayActive,
                     trailingHitInset: trailingHitInset,
                     // 外观设置以值传入：设置抽屉改动后本视图重算，updateNSView 才会真正下发
+                    terminalTheme: theme.terminalTheme,
                     fontSize: settings.fontSize,
                     scrollback: settings.scrollback,
                     cursorStyleKey: settings.cursorStyle,

@@ -23,6 +23,8 @@ struct TabbarView: View {
     /// 预设下拉是否展开（按钮高亮用；下拉本体由主窗口承载）
     var splitMenuOpen = false
     var onToggleSplitMenu: () -> Void = {}
+    @Binding var showThemeMenu: Bool
+    var themeMenuBlocked: Bool
     /// 快速命令侧栏入口（终端页可用；首页/SFTP 置灰占位，保持固定位置）
     var quickCommandsAvailable = false
     var quickCommandsActive = false
@@ -268,16 +270,15 @@ struct TabbarView: View {
 
     @State private var themeHover = false
 
-    private var themeTitle: String {
-        theme.kind == .light ? L10n.t("theme.toLight") : L10n.t("theme.toDark")
-    }
-
     private func themeButton(showText: Bool) -> some View {
-        Button(action: { theme.toggle() }) {
+        Button {
+            guard !themeMenuBlocked, !showThemeMenu else { return }
+            showThemeMenu = true
+        } label: {
             HStack(spacing: showText ? 6 : 0) {
-                SquallIcon(kind: theme.kind == .light ? .moon : .sun, side: 12)
+                SquallIcon(kind: theme.kind == .light ? .sun : .moon, side: 12)
                 if showText {
-                    Text(themeTitle)
+                    Text(theme.mode.title)
                         .font(.system(size: 12))
                         .fixedSize()
                 }
@@ -292,8 +293,72 @@ struct TabbarView: View {
         .buttonStyle(.plain)
         .onHover { themeHover = $0 }
         .animation(p.hoverAnimation, value: themeHover)
-        .help(themeTitle)
-        .accessibilityLabel(Text(themeTitle))
+        .disabled(themeMenuBlocked)
+        .help(theme.description(for: theme.mode))
+        .accessibilityLabel(Text(theme.description(for: theme.mode)))
+        .popover(isPresented: $showThemeMenu, arrowEdge: .bottom) {
+            SquallThemeMenu(theme: theme, isOpen: $showThemeMenu)
+        }
+    }
+}
+
+private struct SquallThemeMenu: View {
+    @ObservedObject var theme: ThemeManager
+    @Binding var isOpen: Bool
+    @State private var highlighted: ColorMode = .system
+    @State private var monitor: Any?
+
+    private func select(_ mode: ColorMode) {
+        guard isOpen else { return }
+        if theme.mode != mode { theme.mode = mode }
+        isOpen = false
+    }
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ForEach(ColorMode.allCases, id: \.self) { mode in
+                Button {
+                    select(mode)
+                } label: {
+                    HStack {
+                        Text(mode.title)
+                        Spacer()
+                        if mode == theme.mode { Image(systemName: "checkmark") }
+                    }
+                    .padding(7)
+                    .background(highlighted == mode ? theme.palette.dropdownSelectedBg : Color.clear)
+                    .foregroundStyle(highlighted == mode ? theme.palette.dropdownSelectedText : theme.palette.snow)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { if $0 { highlighted = mode } }
+            }
+        }
+        .padding(5)
+        .frame(width: 160)
+        .background(theme.palette.ink1)
+        .onAppear {
+            highlighted = theme.mode
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                guard isOpen, event.window?.isKeyWindow == true else { return event }
+                switch event.keyCode {
+                case 53: isOpen = false
+                case 36, 49, 76: select(highlighted)
+                case 48, 125, 126:
+                    let modes = ColorMode.allCases
+                    let index = modes.firstIndex(of: highlighted) ?? 0
+                    let back = event.keyCode == 126 || (event.keyCode == 48 && event.modifierFlags.contains(.shift))
+                    highlighted = modes[(index + (back ? -1 : 1) + modes.count) % modes.count]
+                default: return event
+                }
+                return nil
+            }
+        }
+        .onDisappear {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
     }
 }
 

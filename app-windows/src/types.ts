@@ -109,10 +109,17 @@ export type LocalEntry = {
   mtime: number;
 };
 
+export const colorModes = ["system", "light", "dark"] as const;
+export type ColorMode = (typeof colorModes)[number];
+export const terminalThemeIDs = ["paperLight", "amberDark"] as const;
+export type TerminalThemeID = (typeof terminalThemeIDs)[number];
+
 export type AppSettings = {
   fontSize: number;
   scrollback: number;
-  theme: string;
+  theme: ColorMode;
+  lightTerminalTheme: TerminalThemeID;
+  darkTerminalTheme: TerminalThemeID;
   cursorStyle: string;
   cursorBlink: boolean;
   terminalType: string;

@@ -6,6 +6,7 @@ import SwiftUI
 // 区块用 dr-sec 折叠组（5.6），字段用 fld 体系（标签 58 右对齐 + 自绘输入/下拉/开关）。
 
 struct SettingsDrawer: View {
+    @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var settings = SettingsStore.shared
     @Environment(\.palette) private var p
     let onClose: () -> Void
@@ -188,6 +189,21 @@ struct SettingsDrawer: View {
 
     @ViewBuilder
     private var terminalFields: some View {
+        drawerField(L10n.t("theme.mode")) {
+            SquallDropdown(
+                options: ColorMode.allCases.map { theme.description(for: $0) },
+                selection: Binding(
+                    get: { theme.description(for: theme.mode) },
+                    set: { label in
+                        if let mode = ColorMode.allCases.first(where: { theme.description(for: $0) == label }),
+                           mode != theme.mode {
+                            theme.mode = mode
+                        }
+                    }
+                ))
+        }
+        terminalThemeField("theme.lightTerminalTheme", $theme.lightTerminalTheme)
+        terminalThemeField("theme.darkTerminalTheme", $theme.darkTerminalTheme)
         // 字号：fld 行 + 数值输入（12~24 约束，应用即改终端字体）
         drawerField(L10n.t("settings.fontSize")) {
             NumberFieldRow(value: Int(settings.fontSize), range: 12...24) {
@@ -215,6 +231,21 @@ struct SettingsDrawer: View {
         }
         drawerField(L10n.t("settings.terminalType")) {
             SquallTextField(placeholder: "xterm-256color", text: $settings.terminalType)
+        }
+    }
+
+    private func terminalThemeField(_ key: String, _ value: Binding<TerminalThemeID>) -> some View {
+        drawerField(L10n.t(key)) {
+            SquallDropdown(
+                options: TerminalThemeID.allCases.map(\.title),
+                selection: Binding(
+                    get: { value.wrappedValue.title },
+                    set: { label in
+                        if let id = TerminalThemeID.allCases.first(where: { $0.title == label }) {
+                            value.wrappedValue = id
+                        }
+                    }
+                ))
         }
     }
 

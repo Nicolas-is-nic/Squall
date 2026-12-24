@@ -1,9 +1,10 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useT } from "./L10n";
-import type { AppSettings } from "./types";
+import { colorModes, terminalThemeIDs, type AppSettings } from "./types";
 
 type Props = {
   settings: AppSettings;
+  systemTheme: "light" | "dark";
   onChange: (next: AppSettings) => void;
   onClose: () => void;
 };
@@ -63,7 +64,7 @@ function PathField({ value, onChange }: { value: string; onChange: (value: strin
 }
 
 /// 设置抽屉：五组折叠字段，改完即时生效（对齐 macOS SettingsDrawer）
-export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
+export default function SettingsDrawer({ settings, systemTheme, onChange, onClose }: Props) {
   const t = useT();
   const set = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) =>
     onChange({ ...settings, [key]: value });
@@ -81,6 +82,32 @@ export default function SettingsDrawer({ settings, onChange, onClose }: Props) {
         <div className="settings-scroll">
           <section className="settings-section">
             <h3>{t("settings.group.terminal")}</h3>
+            <label className="settings-row">
+              <span>{t("theme.mode")}</span>
+              <select value={settings.theme} onChange={(event) => {
+                const mode = colorModes[event.target.selectedIndex];
+                if (mode) set("theme", mode);
+              }}>
+                {colorModes.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {mode === "system" ? t("theme.current", t("theme." + systemTheme)) : t("theme." + mode)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {(["lightTerminalTheme", "darkTerminalTheme"] as const).map((key) => (
+              <label key={key} className="settings-row">
+                <span>{t("theme." + key)}</span>
+                <select value={settings[key]} onChange={(event) => {
+                  const id = terminalThemeIDs[event.target.selectedIndex];
+                  if (id) set(key, id);
+                }}>
+                  {terminalThemeIDs.map((id) => (
+                    <option key={id} value={id}>{t("theme." + id)}</option>
+                  ))}
+                </select>
+              </label>
+            ))}
             <div className="settings-row">
               <span>{t("settings.fontSize")}</span>
               <NumberField

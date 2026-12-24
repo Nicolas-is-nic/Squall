@@ -5,8 +5,11 @@ import SwiftUI
 
 /// 主题体系测试：调色板 token 值、主题管理器行为（设计方案 3.1/3.2/8 章）
 final class ThemeTests: XCTestCase {
+    private let domain = "Squall.ThemeTests." + UUID().uuidString
+    private lazy var defaults = UserDefaults(suiteName: domain)!
+
     override func tearDown() {
-        UserDefaults.standard.removeObject(forKey: ThemeManager.storageKey)
+        defaults.removePersistentDomain(forName: domain)
         super.tearDown()
     }
 
@@ -46,46 +49,53 @@ final class ThemeTests: XCTestCase {
     }
 
     @MainActor
-    func test终端主题与UI主题联动() {
-        UserDefaults.standard.removeObject(forKey: ThemeManager.storageKey)
-        let mgr = ThemeManager()
-        mgr.kind = .dark
-        let darkBg = mgr.terminalTheme.background.usingColorSpace(.sRGB)
-        let expectDark = TerminalTheme.amberDark.background.usingColorSpace(.sRGB)
-        XCTAssertNotNil(darkBg)
-        XCTAssertNotNil(expectDark)
-        XCTAssertEqual(darkBg?.redComponent ?? -1, expectDark?.redComponent ?? -2, accuracy: 0.001)
-        mgr.kind = .light
-        let lightBg = mgr.terminalTheme.background.usingColorSpace(.sRGB)
-        let expectLight = TerminalTheme.paperLight.background.usingColorSpace(.sRGB)
-        XCTAssertEqual(lightBg?.redComponent ?? -1, expectLight?.redComponent ?? -2, accuracy: 0.001)
-    }
-
-    // MARK: - 主题管理器
-
-    @MainActor
-    func test首启默认亮色() {
-        UserDefaults.standard.removeObject(forKey: ThemeManager.storageKey)
-        let mgr = ThemeManager()
-        XCTAssertEqual(mgr.kind, .light, "首启默认亮色（与参考实现 一致）")
+    func test跟随系统不覆盖偏好() {
+        let manager = ThemeManager(defaults: defaults, systemKind: .light)
+        XCTAssertEqual(manager.mode, .system)
+        XCTAssertEqual(manager.terminalTheme, .paperLight)
+        manager.updateSystem(.dark)
+        XCTAssertEqual(manager.kind, .dark)
+        XCTAssertEqual(manager.terminalTheme, .amberDark)
+        XCTAssertNil(defaults.string(forKey: ThemeManager.storageKey))
+        manager.mode = .light
+        XCTAssertEqual(manager.kind, .light)
+        manager.updateSystem(.light)
+        manager.updateSystem(.dark)
+        XCTAssertEqual(manager.kind, .light)
+        manager.mode = .system
+        XCTAssertEqual(manager.kind, .dark)
+        manager.updateSystem(.light)
+        XCTAssertEqual(defaults.string(forKey: ThemeManager.storageKey), "system")
     }
 
     @MainActor
-    func test切换持久化() {
-        UserDefaults.standard.removeObject(forKey: ThemeManager.storageKey)
-        let mgr = ThemeManager()
-        mgr.toggle()
-        XCTAssertEqual(mgr.kind, .dark)
-        XCTAssertEqual(UserDefaults.standard.string(forKey: ThemeManager.storageKey), "dark")
-        // 重启后恢复
-        let mgr2 = ThemeManager()
-        XCTAssertEqual(mgr2.kind, .dark)
+    func test旧模式与独立配色持久化() {
+        defaults.set("dark", forKey: ThemeManager.storageKey)
+        let manager = ThemeManager(defaults: defaults, systemKind: .light)
+        XCTAssertEqual(manager.kind, .dark)
+        manager.lightTerminalTheme = .amberDark
+        XCTAssertEqual(manager.terminalTheme, .amberDark)
+        manager.darkTerminalTheme = .paperLight
+        XCTAssertEqual(manager.terminalTheme, .paperLight)
+        manager.mode = .light
+        let restored = ThemeManager(defaults: defaults, systemKind: .dark)
+        XCTAssertEqual(restored.kind, .light)
+        XCTAssertEqual(restored.terminalTheme, .amberDark)
+        XCTAssertEqual(restored.darkTerminalTheme, .paperLight)
+        restored.lightTerminalTheme = .paperLight
+        restored.mode = .system
+        XCTAssertEqual(restored.kind, .dark)
+        XCTAssertEqual(restored.terminalTheme, .paperLight)
     }
 
     @MainActor
-    func test脏值回退亮色() {
-        UserDefaults.standard.set("xxx" as NSString, forKey: ThemeManager.storageKey)
-        let mgr = ThemeManager()
-        XCTAssertEqual(mgr.kind, .light)
+    func test未知模式和配色分别回退() {
+        defaults.set("unknown", forKey: ThemeManager.storageKey)
+        defaults.set("unknown", forKey: "lightTerminalTheme")
+        defaults.set("paperLight", forKey: "darkTerminalTheme")
+        let manager = ThemeManager(defaults: defaults, systemKind: .dark)
+        XCTAssertEqual(manager.mode, .system)
+        XCTAssertEqual(manager.lightTerminalTheme, .paperLight)
+        XCTAssertEqual(manager.darkTerminalTheme, .paperLight)
     }
 }

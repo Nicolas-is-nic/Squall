@@ -73,6 +73,10 @@ pub struct Settings {
     pub scrollback: u32,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_light_terminal_theme")]
+    pub light_terminal_theme: String,
+    #[serde(default = "default_dark_terminal_theme")]
+    pub dark_terminal_theme: String,
     #[serde(default = "default_cursor_style")]
     pub cursor_style: String,
     #[serde(default)]
@@ -123,6 +127,8 @@ impl Default for Settings {
             font_size: default_font_size(),
             scrollback: default_scrollback(),
             theme: default_theme(),
+            light_terminal_theme: default_light_terminal_theme(),
+            dark_terminal_theme: default_dark_terminal_theme(),
             cursor_style: default_cursor_style(),
             cursor_blink: false,
             terminal_type: default_terminal_type(),
@@ -156,7 +162,29 @@ fn default_scrollback() -> u32 {
 }
 
 fn default_theme() -> String {
-    "dark".to_string()
+    "system".to_string()
+}
+
+fn default_light_terminal_theme() -> String {
+    "paperLight".to_string()
+}
+
+fn default_dark_terminal_theme() -> String {
+    "amberDark".to_string()
+}
+
+impl Settings {
+    fn normalize_themes(&mut self) {
+        if !matches!(self.theme.as_str(), "system" | "light" | "dark") {
+            self.theme = default_theme();
+        }
+        if !matches!(self.light_terminal_theme.as_str(), "paperLight" | "amberDark") {
+            self.light_terminal_theme = default_light_terminal_theme();
+        }
+        if !matches!(self.dark_terminal_theme.as_str(), "paperLight" | "amberDark") {
+            self.dark_terminal_theme = default_dark_terminal_theme();
+        }
+    }
 }
 
 fn default_cursor_style() -> String {
@@ -304,6 +332,7 @@ impl Store {
         let bookmarks = load_json(&dir.join("bookmarks.json")).unwrap_or_default();
         let folders: Vec<String> = load_json(&dir.join("folders.json")).unwrap_or_default();
         let mut settings: Settings = load_json(&dir.join("settings.json")).unwrap_or_default();
+        settings.normalize_themes();
         // 一次性迁移：老版本 Windows 端 keepalive 上限默认 10（约 100s 才判死），
         // 与共享核心默认 3 不一致。迁移后立即落盘并置标记，用户之后显式改回 10 不会被再次覆盖。
         if !settings.keepalive_migrated {
@@ -642,9 +671,7 @@ impl Store {
             value.drag_drop = default_drag_drop();
         }
         value.scrollback = value.scrollback.clamp(100, 100_000);
-        if value.theme != "dark" && value.theme != "light" {
-            value.theme = default_theme();
-        }
+        value.normalize_themes();
         *self.settings.lock().unwrap() = value.clone();
         write_json(&self.dir.join("settings.json"), &value)?;
         Ok(value)
@@ -1218,6 +1245,44 @@ mod tests {
 
     fn cleanup(store: &Store) {
         let _ = fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn 主题兼容旧配置并按字段回退() {
+        let store = temp_store("theme");
+        let path = store.dir.join("settings.json");
+        assert_eq!(store.settings().theme, "system");
+        for mode in ["dark", "light", "system"] {
+            write_json(&path, &serde_json::json!({"theme": mode, "fontSize": 18})).unwrap();
+            let reopened = Store::open(store.dir.clone());
+            let mut settings = reopened.settings();
+            assert_eq!(settings.theme, mode);
+            assert!(settings.keepalive_migrated);
+            assert_eq!(settings.font_size, 18);
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["lightTerminalTheme"], "paperLight");
+            assert_eq!(json["darkTerminalTheme"], "amberDark");
+            settings.light_terminal_theme = "amberDark".into();
+            settings.dark_terminal_theme = "paperLight".into();
+            reopened.save_settings(settings).unwrap();
+            let saved = Store::open(store.dir.clone()).settings();
+            assert_eq!(saved.theme, mode);
+            assert_eq!(saved.light_terminal_theme, "amberDark");
+            assert_eq!(saved.dark_terminal_theme, "paperLight");
+        }
+        write_json(&path, &serde_json::json!({"fontSize": 18})).unwrap();
+        let missing = Store::open(store.dir.clone()).settings();
+        assert_eq!(missing.theme, "system");
+        assert_eq!(missing.font_size, 18);
+        let mut invalid = store.settings();
+        invalid.theme = "unknown".into();
+        invalid.dark_terminal_theme = "unknown".into();
+        invalid.light_terminal_theme = "amberDark".into();
+        let saved = store.save_settings(invalid).unwrap();
+        assert_eq!(saved.theme, "system");
+        assert_eq!(saved.dark_terminal_theme, "amberDark");
+        assert_eq!(saved.light_terminal_theme, "amberDark");
+        cleanup(&store);
     }
 
     fn sample_bookmark(host: &str) -> Bookmark {

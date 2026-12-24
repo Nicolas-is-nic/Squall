@@ -9,39 +9,74 @@ enum ThemeKind: String {
     case light
 }
 
-/// 主题管理器：手动昼夜切换、持久化、终端配色联动（设计方案 8 章）
+enum ColorMode: String, CaseIterable {
+    case system, light, dark
+
+    var title: String { L10n.t("theme." + rawValue) }
+}
+
+enum TerminalThemeID: String, CaseIterable {
+    case paperLight, amberDark
+
+    var title: String { L10n.t("theme." + rawValue) }
+    var colors: TerminalTheme { self == .paperLight ? .paperLight : .amberDark }
+}
+
 @MainActor
 final class ThemeManager: ObservableObject {
     static let shared = ThemeManager()
-
     static let storageKey = "uiTheme"
+    private let defaults: UserDefaults
 
-    /// 当前主题（首启默认亮色，与参考实现 一致；之后记住上次选择）
-    @Published var kind: ThemeKind {
+    @Published var mode: ColorMode {
         didSet {
-            guard oldValue != kind else { return }
-            UserDefaults.standard.set(kind.rawValue, forKey: Self.storageKey)
+            if oldValue != mode { defaults.set(mode.rawValue, forKey: Self.storageKey) }
+        }
+    }
+    @Published var lightTerminalTheme: TerminalThemeID {
+        didSet {
+            if oldValue != lightTerminalTheme {
+                defaults.set(lightTerminalTheme.rawValue, forKey: "lightTerminalTheme")
+            }
+        }
+    }
+    @Published var darkTerminalTheme: TerminalThemeID {
+        didSet {
+            if oldValue != darkTerminalTheme {
+                defaults.set(darkTerminalTheme.rawValue, forKey: "darkTerminalTheme")
+            }
+        }
+    }
+    @Published private(set) var systemKind: ThemeKind
+
+    init(defaults: UserDefaults = .standard, systemKind: ThemeKind? = nil) {
+        self.defaults = defaults
+        self.systemKind = systemKind ?? (NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light)
+        mode = ColorMode(rawValue: defaults.string(forKey: Self.storageKey) ?? "") ?? .system
+        lightTerminalTheme = TerminalThemeID(rawValue: defaults.string(forKey: "lightTerminalTheme") ?? "") ?? .paperLight
+        darkTerminalTheme = TerminalThemeID(rawValue: defaults.string(forKey: "darkTerminalTheme") ?? "") ?? .amberDark
+    }
+
+    func updateSystem(_ scheme: ColorScheme) {
+        let next: ThemeKind = scheme == .dark ? .dark : .light
+        if next != systemKind { systemKind = next }
+    }
+
+    var kind: ThemeKind {
+        switch mode {
+        case .system: return systemKind
+        case .light: return .light
+        case .dark: return .dark
         }
     }
 
-    init(defaults: UserDefaults = .standard) {
-        kind = ThemeKind(rawValue: defaults.string(forKey: Self.storageKey) ?? "") ?? .light
+    func description(for option: ColorMode) -> String {
+        guard option == .system else { return option.title }
+        return L10n.t("theme.current", systemKind == .dark ? ColorMode.dark.title : ColorMode.light.title)
     }
 
-    /// 切换昼夜
-    func toggle() {
-        kind = (kind == .dark) ? .light : .dark
-    }
-
-    /// 当前调色板
-    var palette: ThemePalette {
-        kind == .dark ? .dark : .light
-    }
-
-    /// 当前终端主题（UI 暗 → 琥珀暗，UI 亮 → 纸白）
-    var terminalTheme: TerminalTheme {
-        kind == .dark ? .amberDark : .paperLight
-    }
+    var palette: ThemePalette { kind == .dark ? .dark : .light }
+    var terminalTheme: TerminalThemeID { kind == .dark ? darkTerminalTheme : lightTerminalTheme }
 
     /// 系统减少动态设置（动画禁用）
     var reduceMotion: Bool {

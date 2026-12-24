@@ -7,12 +7,12 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AuthPrompt, Connection, Envelope, HostKeyPrompt, PanePhase } from "./types";
+import type { AuthPrompt, Connection, Envelope, HostKeyPrompt, PanePhase, TerminalThemeID } from "./types";
 import "@xterm/xterm/css/xterm.css";
 
 /// 终端主题两套（取值对齐 macOS TerminalTheme：琥珀暗 / 纸白，勿手改数值）
-const TERMINAL_THEMES: Record<string, { [key: string]: string }> = {
-  dark: {
+const TERMINAL_THEMES: Record<TerminalThemeID, { [key: string]: string }> = {
+  amberDark: {
     background: "#0f141d",
     foreground: "#dce1f0",
     cursor: "#ffb454",
@@ -35,7 +35,7 @@ const TERMINAL_THEMES: Record<string, { [key: string]: string }> = {
     brightCyan: "#a8e8d8",
     brightWhite: "#f5f7fc",
   },
-  light: {
+  paperLight: {
     background: "#ffffff",
     foreground: "#1c2634",
     cursor: "#b26a00",
@@ -60,8 +60,8 @@ const TERMINAL_THEMES: Record<string, { [key: string]: string }> = {
   },
 };
 
-function terminalThemeFor(theme: string): { [key: string]: string } {
-  return TERMINAL_THEMES[theme] ?? TERMINAL_THEMES.dark;
+function terminalThemeFor(theme: TerminalThemeID): { [key: string]: string } {
+  return TERMINAL_THEMES[theme];
 }
 
 /// 重连相位（与 Mac ReconnectPhase 对齐；键是窗格，不是会话）
@@ -93,7 +93,7 @@ type Props = {
   fontSize: number;
   scrollback: number;
   cursorBlink: boolean;
-  theme: string;
+  theme: TerminalThemeID;
   cursorStyle: "block" | "underline" | "bar";
   terminalType: string;
   sshReadyTimeout: number;
@@ -749,8 +749,8 @@ export default function TerminalPane({
     if (term.options.cursorStyle !== cursorStyle) term.options.cursorStyle = cursorStyle;
     if (term.options.cursorBlink !== cursorBlink) term.options.cursorBlink = cursorBlink;
   }, [cursorStyle, cursorBlink]);
-  // 主题热切换：UI 与终端配色同时换（勿需重建终端）
-  useEffect(() => {
+  // 仅在生效的终端配色变化时原地更新。
+  useLayoutEffect(() => {
     if (termRef.current) termRef.current.options.theme = terminalThemeFor(theme);
   }, [theme]);
   useEffect(() => {
@@ -935,6 +935,7 @@ export default function TerminalPane({
     <>
       <div
         className="terminal-host"
+        style={{ backgroundColor: terminalThemeFor(theme).background }}
         ref={hostRef}
         onContextMenu={(event) => {
           // 终端右键菜单：复制/粘贴/清屏（对齐 macOS baseEntries，搜索与快速命令后续批次）

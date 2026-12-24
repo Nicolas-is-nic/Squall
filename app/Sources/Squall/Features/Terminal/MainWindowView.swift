@@ -42,6 +42,8 @@ struct MainWindowView: View {
     /// 收缩分屏前的确认（M5a：多余窗格关闭会结束会话）
     @State private var pendingSplitPreset: SplitPreset?
     /// 分屏预设下拉展开态（自绘面板：系统 Menu 会把自定义 label 渲染成模板白字）
+    @Environment(\.colorScheme) private var systemScheme
+    @State private var showThemeMenu = false
     @State private var showSplitMenu = false
     /// 传输浮窗 hover（浮窗打开时让终端让出命中，否则按钮点击被终端 NSView 吃掉）
     @State private var transferHovered = false
@@ -96,6 +98,8 @@ struct MainWindowView: View {
                         splitAvailable: store.selectedTabID != nil,
                         splitMenuOpen: showSplitMenu,
                         onToggleSplitMenu: { showSplitMenu.toggle() },
+                        showThemeMenu: $showThemeMenu,
+                        themeMenuBlocked: hasBlockingFloatingOverlay && !showThemeMenu,
                         quickCommandsAvailable: currentTabShowsTerminal,
                         quickCommandsActive: quickSidebarOpen && currentTabShowsTerminal,
                         onToggleQuickCommands: { toggleQuickSidebar() },
@@ -125,10 +129,12 @@ struct MainWindowView: View {
         // 主题切换 0.18s 全窗口过渡（7 章）
         // RECENT 真实化：session_opened 成功回填书签连接时间（含断线重连成功）
         .onAppear {
+            theme.updateSystem(systemScheme)
             store.onBookmarkConnected = { bookmarksStore.markConnected(bookmarkID: $0) }
             // 快速命令库与书签同库同队列（建表在 BookmarkStore.init）
             quickCommands.attach(database: bookmarksStore.database)
         }
+        .onChange(of: systemScheme) { theme.updateSystem($0) }
         .animation(p.themeAnimation, value: theme.kind)
         // 设置抽屉：右侧滑入 380px（方案 6 章；批③替换系统 sheet）
         .overlay(alignment: .trailing) {
@@ -377,6 +383,7 @@ struct MainWindowView: View {
         // 遥测调度（M-T3）：焦点切换 / tab 增删 / 会话相位变化 → 重算 start/stop
         .onChange(of: store.selectedTabID) { _ in
             showSplitMenu = false
+            showThemeMenu = false
             // 切换标签后恢复「当前窗格」，切回原标签不恢复旧广播
             quickCmdBroadcast = false
             syncTelemetry()
@@ -397,6 +404,7 @@ struct MainWindowView: View {
         }
         // 主题注入：必须挂在修饰链最外层。后面挂的 overlay 子树（管理器/设置抽屉/浮窗等）
         // 与上方链路是兄弟子树，注入挂在中途时它们继承不到、落到默认亮色（曾致暗色主题下管理器整块亮色）
+        .environment(\.colorScheme, theme.kind == .dark ? .dark : .light)
         .environment(\.palette, theme.palette)
     }
 
@@ -782,7 +790,7 @@ struct MainWindowView: View {
 
     /// 除终端提示外的窗口级浮层（用于重连卡片可见性与窗口提示 Esc 裁决）
     private var hasBlockingFloatingOverlay: Bool {
-        showSettings || showManager || showTunnels || showBroadcast || showSplitMenu
+        showSettings || showManager || showTunnels || showBroadcast || showSplitMenu || showThemeMenu
             || transferHovered
             || pendingSplitPreset != nil
             || renameTabID != nil
@@ -840,7 +848,7 @@ struct MainWindowView: View {
                                 onOpenQuickCommands: { toggleQuickSidebar() },
                                 onOpenBroadcast: { showBroadcast = true },
                                 floatingLayerActive: showSettings || showManager || showTunnels
-                                    || showBroadcast || showSplitMenu
+                                    || showBroadcast || showSplitMenu || showThemeMenu
                                     || transferHovered
                                     || pendingSplitPreset != nil
                                     || renameTabID != nil

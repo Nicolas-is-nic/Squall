@@ -77,6 +77,7 @@ struct TerminalViewRepresentable: NSViewRepresentable {
     /// 终端外观设置：由 TerminalTabView 观察 SettingsStore 后以「值」传入。
     /// 直接在这里读 SettingsStore 单例不会触发 updateNSView（全仓只有设置抽屉观察它），
     /// 曾致字号/回滚行数/光标样式改完不生效
+    let terminalTheme: TerminalThemeID
     var fontSize: Double = 16
     var scrollback: Int = 3000
     var cursorStyleKey: String = "block"
@@ -87,7 +88,7 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         view.font = Self.terminalFont(size: fontSize)
         view.terminalDelegate = context.coordinator
         // 终端配色：按当前 UI 主题应用（3.2；UI 暗 → 琥珀暗，UI 亮 → 纸白）
-        Self.applyTerminalTheme(to: view)
+        Self.applyTerminalTheme(terminalTheme.colors, to: view)
         terminalReference?.view = view
         view.isInputTarget = isInputTarget
         view.onRightClick = onRightClick
@@ -111,7 +112,7 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         return view
     }
     func updateNSView(_ nsView: SquallTerminalView, context: Context) {
-        Self.applyTerminalTheme(to: nsView)
+        Self.applyTerminalTheme(terminalTheme.colors, to: nsView)
         Self.applyAppearance(to: nsView, fontSize: fontSize, scrollback: scrollback,
                              cursorStyleKey: cursorStyleKey, cursorBlink: cursorBlink)
         let shouldFocus = isInputTarget && (!nsView.isInputTarget
@@ -161,8 +162,7 @@ struct TerminalViewRepresentable: NSViewRepresentable {
     @MainActor
     /// 应用终端主题（背景/前景/光标/选区/ANSI 16 色）；已一致时直接返回，
     /// 否则任何设置项变化都会重建调色板并触发整屏重排
-    static func applyTerminalTheme(to view: TerminalView) {
-        let theme = ThemeManager.shared.terminalTheme
+    static func applyTerminalTheme(_ theme: TerminalTheme, to view: TerminalView) {
         if view.nativeBackgroundColor == theme.background,
            view.nativeForegroundColor == theme.foreground,
            view.caretColor == theme.cursor,
@@ -173,7 +173,7 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         view.nativeForegroundColor = theme.foreground
         view.caretColor = theme.cursor
         view.selectedTextBackgroundColor = theme.selection
-        view.terminal.installPalette(colors: theme.ansi.map { SwiftTerm.Color(nsColor: $0) })
+        view.installColors(theme.ansi.map { SwiftTerm.Color(nsColor: $0) })
     }
 
     static func dismantleNSView(_ nsView: SquallTerminalView, coordinator: Coordinator) {

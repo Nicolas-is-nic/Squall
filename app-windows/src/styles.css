@@ -76,6 +76,12 @@
   --dropdown-selected-bg: #f7ecd9;
   --dropdown-selected-text: #b26a00;
 }
+/* 首次读取设置期间只展示系统底色。 */
+:root:not([data-theme]) body {
+  color-scheme: light dark;
+  background: Canvas;
+}
+
 html,
 body,
 #root {
@@ -175,10 +181,6 @@ button.ghost {
 .terminal-host {
   width: 100%;
   height: 100%;
-}
-
-.xterm .xterm-viewport {
-  background-color: var(--ink0) !important;
 }
 
 .modal-backdrop {
@@ -2112,6 +2114,48 @@ button.danger {
 .tabbar[data-compact~="theme"] .theme-icon,
 .tabbar[data-compact~="manager"] .manager-icon {
   display: block;
+}
+
+/* 主题菜单位于工具栏下方，外层接收菜单外的点击。 */
+.theme-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 210;
+}
+
+.theme-menu {
+  position: absolute;
+  top: 86px;
+  right: 10px;
+  display: grid;
+  gap: 2px;
+  width: 160px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ink1);
+}
+
+.app[data-fullscreen="1"] .theme-menu {
+  top: 46px;
+}
+
+.theme-menu button {
+  text-align: left;
+  padding: 7px 10px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--snow);
+}
+
+.theme-menu button[aria-checked="true"] {
+  background: var(--dropdown-selected-bg);
+  color: var(--dropdown-selected-text);
+}
+
+.theme-menu button:is(:hover, :focus-visible) {
+  border-color: var(--amber);
+  outline: none;
 }
 
 .tabbar-btn.pill {
