@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 7
+- **Total Sessions**: 8
 - **Last Active**: 2026-12-24
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~265 | Active |
+| `journal-1.md` | ~301 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 8 | 2026-12-24 | Squall 2.1.3 PEM私钥支持与重试修复 | `2d28d17` | `dev` |
 | 7 | 2026-12-24 | Squall 2.1.2 RSA 签名协商与私钥路径修复 | `a0ca71d`, `2ab504a` | `main` |
 | 6 | 2026-12-24 | Squall 2.1.1 会话回收与本地终端关闭修复 | `96def9b`, `3b1b113` | `main` |
 | 5 | 2026-12-23 | Squall 2.1.0 双端界面与交互改造归档 | `023f8bb`, `03dd635`, `c73a771`, `3e5040d` | `main` |
