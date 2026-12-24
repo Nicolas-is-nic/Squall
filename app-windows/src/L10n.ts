@@ -356,6 +356,8 @@ const zh: Dict = {
   "manager.field.user": ["用户", "User"],
   "manager.field.auth": ["认证方式", "Auth method"],
   "manager.field.keyPath": ["私钥路径", "Private key path"],
+  "manager.pickKeyFile": ["选择私钥文件", "Choose private key file"],
+  "manager.pickKeyFailed": ["无法打开文件选择器，请重试", "Could not open the file picker. Try again."],
   "manager.field.passphrase": ["口令", "Passphrase"],
   "manager.field.category": ["分类", "Category"],
   "manager.field.newCategory": ["新建分类…", "New category…"],

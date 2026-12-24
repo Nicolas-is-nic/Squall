@@ -2558,7 +2558,23 @@ mark {
   gap: 8px;
 }
 
-.manager-field > span {
+.manager-key-path {
+  grid-template-columns: 58px minmax(0, 1fr) 26px;
+}
+
+.manager-key-path > button {
+  display: grid;
+  place-items: center;
+  height: 26px;
+  padding: 0;
+}
+
+.manager-key-path > .modal-error {
+  grid-column: 2 / -1;
+}
+
+.manager-field > span,
+.manager-key-path > label {
   overflow: hidden;
   color: var(--fog);
   font-size: 11px;

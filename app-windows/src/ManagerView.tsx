@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useT } from "./L10n";
 import type { Bookmark } from "./types";
 
@@ -820,13 +821,12 @@ function ManagerForm({
       )}
       {draft.authKind === "key" && (
         <>
-          <Field label={t("manager.field.keyPath")}>
-            <input
-              value={draft.keyPath ?? ""}
-              placeholder="C:\\Users\\you\\.ssh\\id_ed25519"
-              onChange={(event) => onDraft({ ...draft, keyPath: event.target.value })}
-            />
-          </Field>
+          <KeyPathField
+            key={draft.id}
+            value={draft.keyPath ?? ""}
+            busy={busy}
+            onChange={(keyPath) => onDraft({ ...draft, keyPath })}
+          />
           <Field label={t("manager.field.passphrase")}>
             <input
               type="password"
@@ -976,6 +976,67 @@ function highlight(text: string, query: string) {
       <mark>{text.slice(index, index + keyword.length)}</mark>
       {text.slice(index + keyword.length)}
     </>
+  );
+}
+
+function KeyPathField({ value, busy, onChange }: {
+  value: string;
+  busy: boolean;
+  onChange: (path: string) => void;
+}) {
+  const t = useT();
+  const inputId = useId();
+  const [picking, setPicking] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const pending = useRef(false);
+  const applyPath = useRef<typeof onChange | null>(null);
+
+  // 始终使用当前草稿，切换书签或认证方式后丢弃旧面板的结果。
+  useLayoutEffect(() => {
+    applyPath.current = onChange;
+    return () => { applyPath.current = null; };
+  }, [onChange]);
+
+  async function pickKeyFile() {
+    if (busy || pending.current) return;
+    pending.current = true;
+    setPicking(true);
+    setFailed(false);
+    try {
+      const path = await openDialog({
+        title: t("manager.pickKeyFile"),
+        directory: false,
+        multiple: false,
+      });
+      if (typeof path === "string" && path) applyPath.current?.(path);
+    } catch {
+      setFailed(true);
+    } finally {
+      pending.current = false;
+      setPicking(false);
+    }
+  }
+
+  return (
+    <div className="manager-field manager-key-path">
+      <label htmlFor={inputId}>{t("manager.field.keyPath")}</label>
+      <input
+        id={inputId}
+        value={value}
+        placeholder="C:\\Users\\you\\.ssh\\id_ed25519"
+        onChange={(event) => onChange(event.target.value)}
+      />
+      <button
+        type="button"
+        title={t("manager.pickKeyFile")}
+        aria-label={t("manager.pickKeyFile")}
+        disabled={busy || picking}
+        onClick={() => void pickKeyFile()}
+      >
+        <FolderIcon />
+      </button>
+      {failed && <div className="modal-error" role="alert">{t("manager.pickKeyFailed")}</div>}
+    </div>
   );
 }
 

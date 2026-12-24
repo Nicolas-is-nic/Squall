@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // MARK: - 管理器主机编辑表单（5.5 右栏 / 5.6 fld 字段体系）
@@ -39,6 +40,7 @@ struct ManagerFormView: View {
     @State private var authKind = "password"
     @State private var password = ""
     @State private var keyPath = ""
+    @State private var pickingKeyFile = false
     @State private var passphrase = ""
     @State private var category = ""
     /// 跳板链（有序书签引用；nil = 已添加未选择）
@@ -92,6 +94,19 @@ struct ManagerFormView: View {
                     if authKind == "key" {
                         FormFieldRow(label: L10n.t("form.keyPath")) {
                             SquallTextField(placeholder: "~/.ssh/id_ed25519", text: $keyPath)
+                                .lineLimit(1)
+                                .frame(minWidth: 0, maxWidth: .infinity)
+                            Button(action: pickKeyFile) {
+                                Image(systemName: "folder")
+                                    .foregroundStyle(p.snow)
+                                    .frame(width: 26, height: 26)
+                                    .background(p.ink2, in: RoundedRectangle(cornerRadius: Radii.button))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(pickingKeyFile || draft == nil || loadedDraftID != draft?.id)
+                            .help(L10n.t("form.pickKeyFile"))
+                            .accessibilityLabel(Text(L10n.t("form.pickKeyFile")))
                         }
                         FormFieldRow(label: L10n.t("form.passphrase")) {
                             SquallTextField(placeholder: "", text: $passphrase, secure: true)
@@ -131,6 +146,25 @@ struct ManagerFormView: View {
             }
         }
         .animation(p.menuAnimation, value: showNewCategory)
+    }
+
+    private func pickKeyFile() {
+        guard !pickingKeyFile, authKind == "key",
+              let id = draft?.id, loadedDraftID == id,
+              let window = NSApp.keyWindow, window.attachedSheet == nil else { return }
+        pickingKeyFile = true
+        let panel = NSOpenPanel()
+        panel.title = L10n.t("form.pickKeyFile")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.beginSheetModal(for: window) { response in
+            pickingKeyFile = false
+            guard response == .OK, let url = panel.url,
+                  draft?.id == id, loadedDraftID == id, authKind == "key" else { return }
+            keyPath = url.path
+        }
     }
 
     // MARK: 跳板链（对齐 参考实现：引用已有主机，有序，上下移/移除）
