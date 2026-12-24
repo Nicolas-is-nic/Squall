@@ -13,7 +13,7 @@
 
 | 文件 | 何时读 |
 |---|---|
-| [ffi-and-session.md](./ffi-and-session.md) | 新增或修改 `sc_*` 导出、持有句柄、起后台任务、调整本地 PTY 读泵与关闭顺序 |
+| [ffi-and-session.md](./ffi-and-session.md) | 新增或修改 `sc_*` 导出、持有句柄、起后台任务、调整本地 PTY 读泵与关闭顺序、修改书签私钥和 RSA 用户认证 |
 | [errors-and-events.md](./errors-and-events.md) | 新增错误码、新增或修改事件类型、需要打日志 |
 | [testing.md](./testing.md) | 在 `rust/` 下写或改测试 |
 

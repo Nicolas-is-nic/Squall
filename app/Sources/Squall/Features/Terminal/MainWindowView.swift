@@ -657,7 +657,11 @@ struct MainWindowView: View {
         HomeView(
             bookmarks: bookmarksStore,
             onConnectBookmark: { bookmark in
-                store.newSession(bookmarksStore.config(for: bookmark), bookmarkID: bookmark.id)
+                do {
+                    store.newSession(try bookmarksStore.config(for: bookmark), bookmarkID: bookmark.id)
+                } catch {
+                    ToastManager.shared.show(.error, error.localizedDescription)
+                }
             },
             onOpenManager: { showManager = true },
             onNewHost: {

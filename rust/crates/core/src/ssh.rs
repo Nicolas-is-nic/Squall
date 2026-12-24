@@ -12,6 +12,7 @@ use russh::client::AuthResult;
 use russh::client::Handle;
 use russh::client::Handler;
 use russh::client::KeyboardInteractiveAuthResponse;
+use russh::keys::{Algorithm, HashAlg};
 use russh::keys::PrivateKey;
 use russh::keys::PrivateKeyWithHashAlg;
 use serde::Deserialize;
@@ -422,6 +423,30 @@ async fn connect_agent() -> Result<
     }
 }
 
+/// 每个连接只查询一次 RSA 能力。缓存中的空值表示服务器只声明了旧版 RSA。
+async fn signature_hash(
+    algorithm: Algorithm,
+    rsa_hash: &mut Option<Option<HashAlg>>,
+    query: impl std::future::Future<Output = Result<Option<Option<HashAlg>>, russh::Error>>,
+) -> Result<Option<HashAlg>, ScError> {
+    if !algorithm.is_rsa() {
+        return Ok(None);
+    }
+    let hash = match *rsa_hash {
+        Some(hash) => hash,
+        None => {
+            // 没有匹配的扩展信息时尝试 SHA-256，不能将空值传给 RSA 签名接口。
+            let hash = query.await?.unwrap_or(Some(HashAlg::Sha256));
+            *rsa_hash = Some(hash);
+            hash
+        }
+    };
+    match hash {
+        Some(hash) => Ok(Some(hash)),
+        None => Err(ScError::new(codes::AUTH_FAILED, "服务器不支持 RSA SHA-2 签名")),
+    }
+}
+
 /// 对已建立的连接执行认证（密码/私钥/agent；密码被拒自动转键盘交互）。
 async fn authenticate(
     handle: &mut Handle<SquallHandler>,
@@ -459,9 +484,10 @@ async fn authenticate(
                     .map_err(|e| ScError::new(codes::INVALID_CONFIG, format!("私钥解密失败: {e}")))?;
             }
             crate::zeroize::zeroize_string(&mut pk_material);
-            let with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), None);
             let step = tokio::time::timeout(ready_timeout, async {
-                handle.authenticate_publickey(username, with_alg).await
+                let hash = signature_hash(key.algorithm(), &mut None, handle.best_supported_rsa_hash()).await?;
+                let with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+                handle.authenticate_publickey(username, with_alg).await.map_err(ScError::from)
             })
             .await
             .map_err(|_| ScError::new(codes::TIMEOUT, format!("认证超时 {host}:{port}")))??;
@@ -477,29 +503,32 @@ async fn authenticate(
             let identities = agent.request_identities().await.map_err(|e| {
                 ScError::new(codes::CONNECT_FAILED, format!("枚举 agent 身份失败: {e}"))
             })?;
-            let mut success = false;
+            let mut rsa_hash = None;
+            let mut unsupported = None;
+            let mut attempted = false;
             for identity in identities {
                 let key = match &identity {
                     russh::keys::agent::AgentIdentity::PublicKey { key, .. } => key.clone(),
                     russh::keys::agent::AgentIdentity::Certificate { .. } => continue,
                 };
                 let step = tokio::time::timeout(ready_timeout, async {
-                    handle.authenticate_publickey_with(username, key, None, &mut agent).await
+                    let hash = signature_hash(key.algorithm(), &mut rsa_hash, handle.best_supported_rsa_hash()).await?;
+                    attempted = true;
+                    Ok::<_, ScError>(handle.authenticate_publickey_with(username, key, hash, &mut agent).await)
                 })
                 .await
                 .map_err(|_| ScError::new(codes::TIMEOUT, format!("认证超时 {host}:{port}")))?;
                 match step {
-                    Ok(AuthResult::Success) => {
-                        success = true;
-                        break;
-                    }
+                    Ok(Ok(AuthResult::Success)) => return Ok(()),
                     Ok(_) => continue,
-                    Err(_) => continue,
+                    Err(e) if e.code == codes::AUTH_FAILED => unsupported = Some(e),
+                    Err(e) => return Err(e),
                 }
             }
-            if !success {
-                return Err(ScError::new(codes::AUTH_FAILED, "ssh-agent 无可用身份或全部被拒"));
+            if !attempted && let Some(error) = unsupported {
+                return Err(error);
             }
+            return Err(ScError::new(codes::AUTH_FAILED, "ssh-agent 无可用身份或全部被拒"));
         }
     }
     Ok(())
@@ -728,6 +757,48 @@ fn known_hosts_path(_host: &str, _port: u16, path: Option<&str>) -> PathBuf {
     path.map(PathBuf::from).unwrap_or_else(|| {
         crate::platform::home_dir().unwrap_or_default().join(".ssh/known_hosts")
     })
+}
+
+#[cfg(test)]
+mod rsa_auth {
+    use super::*;
+    use std::future::ready;
+
+    #[tokio::test]
+    async fn 按服务器能力选择签名且缺少信息时尝试安全算法() {
+        for (info, expected) in [
+            (Some(Some(HashAlg::Sha512)), "rsa-sha2-512"),
+            (Some(Some(HashAlg::Sha256)), "rsa-sha2-256"),
+            (None, "rsa-sha2-256"),
+        ] {
+            let mut cache = None;
+            let key = Algorithm::Rsa { hash: None };
+            let hash = signature_hash(key.clone(), &mut cache, ready(Ok(info))).await.unwrap();
+            assert_eq!((Algorithm::Rsa { hash }).as_str(), expected);
+            let reused = signature_hash(key, &mut cache, async { panic!("同一连接不应重复查询") }).await.unwrap();
+            assert_eq!(reused, hash);
+        }
+    }
+
+    #[tokio::test]
+    async fn 仅旧算法时拒绝该身份且不影响代理中的其他密钥() {
+        let mut cache = None;
+        let key = Algorithm::Rsa { hash: None };
+        let error = signature_hash(key, &mut cache, ready(Ok(Some(None)))).await.unwrap_err();
+        assert_eq!(error.code, codes::AUTH_FAILED);
+        assert_eq!(error.message, "服务器不支持 RSA SHA-2 签名");
+        let hash = signature_hash(Algorithm::Ed25519, &mut cache, async { panic!("非 RSA 无需查询") }).await.unwrap();
+        assert_eq!(hash, None);
+    }
+
+    #[tokio::test]
+    async fn 查询错误不得当作缺少扩展() {
+        let mut cache = None;
+        let key = Algorithm::Rsa { hash: None };
+        let error = signature_hash(key, &mut cache, ready(Err(russh::Error::Inconsistent))).await.unwrap_err();
+        assert_eq!(error.code, codes::CONNECT_FAILED);
+        assert!(cache.is_none());
+    }
 }
 
 #[cfg(test)]

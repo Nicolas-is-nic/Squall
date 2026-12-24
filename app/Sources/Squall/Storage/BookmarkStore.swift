@@ -31,6 +31,19 @@ struct Bookmark: Codable, Identifiable, Equatable, FetchableRecord, MutablePersi
     }
 }
 
+/// 只保留出错的角色和原因，避免把文件路径或凭据带入提示。
+struct BookmarkKeyError: LocalizedError, Equatable {
+    enum Role: String { case target, jump }
+    enum Reason: String { case empty, directory, missing, permission, unreadable }
+
+    let role: Role
+    let reason: Reason
+
+    var errorDescription: String? {
+        L10n.t("ssh.keyError.\(reason.rawValue)", L10n.t("ssh.keyError.\(role.rawValue)"))
+    }
+}
+
 /// 书签存储：GRDB（书签明文 + secret 密文两表）+ 凭据加密经 Rust sc_secret_*（方案 B）
 @MainActor
 final class BookmarkStore: ObservableObject {
@@ -49,13 +62,16 @@ final class BookmarkStore: ObservableObject {
 
     private let defaults: UserDefaults
     private let useLegacyKeychain: Bool
+    private let homeDirectory: String
 
-    init(directory: String? = nil, defaults: UserDefaults = .standard, useLegacyKeychain: Bool = true) {
+    init(directory: String? = nil, defaults: UserDefaults = .standard, useLegacyKeychain: Bool = true,
+         homeDirectory: String = NSHomeDirectory()) {
+        self.homeDirectory = homeDirectory
         self.defaults = defaults
         self.useLegacyKeychain = useLegacyKeychain
         emptyFolders = defaults.stringArray(forKey: Self.emptyFoldersKey) ?? []
         // 路径可注入（单测用）；默认用户数据目录
-        let dir = directory ?? (NSHomeDirectory() + "/Library/Application Support/Squall")
+        let dir = directory ?? (homeDirectory + "/Library/Application Support/Squall")
         dataDir = dir
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         do {
@@ -321,9 +337,9 @@ final class BookmarkStore: ObservableObject {
         }.prefix(limit))
     }
     /// 书签转连接配置
-    func config(for bookmark: Bookmark, settings: SettingsStore? = nil) -> SessionConfigSwift {
+    func config(for bookmark: Bookmark, settings: SettingsStore? = nil) throws -> SessionConfigSwift {
         let settings = settings ?? SettingsStore.shared
-        let target = hopConfig(from: bookmark)
+        let target = try hopConfig(from: bookmark, role: .target)
         var cfg = SessionConfigSwift(kind: "ssh", command: nil, ssh: .init(
             host: target.host, port: target.port, username: target.username,
             auth: target.auth, knownHostsPath: nil))
@@ -332,7 +348,7 @@ final class BookmarkStore: ObservableObject {
             cfg.keepaliveIntervalMs = UInt64(seconds) * 1000
         }
         // M5b→M6：跳板链书签引用化（hops = 有序书签 id JSON；连接时解析，认证凭据跟随被引用书签）
-        cfg.ssh?.hops = resolveHopChain(of: bookmark, visited: [bookmark.id])
+        cfg.ssh?.hops = try resolveHopChain(of: bookmark, visited: [bookmark.id])
         // M5b：书签代理（全局开关打开时生效）
         if let proxy = bookmark.proxy, !proxy.isEmpty,
            settings.enableGlobalProxy {
@@ -345,7 +361,7 @@ final class BookmarkStore: ObservableObject {
     }
 
     /// 解析跳板引用链（递归拉平被引用书签自身的跳板；visited 防环与自引用）
-    private func resolveHopChain(of bookmark: Bookmark, visited: Set<UUID>) -> [SessionConfigSwift.SshHopSwift] {
+    private func resolveHopChain(of bookmark: Bookmark, visited: Set<UUID>) throws -> [SessionConfigSwift.SshHopSwift] {
         guard let json = bookmark.hops, let data = json.data(using: .utf8),
               let ids = try? JSONDecoder().decode([UUID].self, from: data) else { return [] }
         var result: [SessionConfigSwift.SshHopSwift] = []
@@ -356,25 +372,41 @@ final class BookmarkStore: ObservableObject {
                 continue
             }
             // 被引用书签自身的跳板先递归展开（流量依次经过）
-            result.append(contentsOf: resolveHopChain(of: ref, visited: visited.union([ref.id])))
-            result.append(hopConfig(from: ref))
+            result.append(contentsOf: try resolveHopChain(of: ref, visited: visited.union([ref.id])))
+            result.append(try hopConfig(from: ref, role: .jump))
         }
         return result
     }
 
-    /// 目标和跳板共用认证配置，读取私钥失败时回退到代理认证。
-    private func hopConfig(from b: Bookmark) -> SessionConfigSwift.SshHopSwift {
+    private func readPrivateKey(_ path: String?, role: BookmarkKeyError.Role) throws -> String {
+        guard let path, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw BookmarkKeyError(role: role, reason: .empty)
+        }
+        // 仅在读取时展开当前用户的主目录，保留书签中的原始路径。
+        let file = path == "~" || path.hasPrefix("~/") ? homeDirectory + String(path.dropFirst()) : path
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: file, isDirectory: &isDirectory), isDirectory.boolValue {
+            throw BookmarkKeyError(role: role, reason: .directory)
+        }
+        do {
+            return try String(contentsOfFile: file, encoding: .utf8)
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+            throw BookmarkKeyError(role: role, reason: .missing)
+        } catch CocoaError.fileReadNoPermission {
+            throw BookmarkKeyError(role: role, reason: .permission)
+        } catch {
+            throw BookmarkKeyError(role: role, reason: .unreadable)
+        }
+    }
+
+    private func hopConfig(from b: Bookmark, role: BookmarkKeyError.Role) throws -> SessionConfigSwift.SshHopSwift {
         let auth: SessionConfigSwift.SshAuthSwift
         switch b.authKind {
         case "key":
-            if let path = b.keyPath, let key = try? String(contentsOfFile: path, encoding: .utf8) {
-                // 口令与密码同槽位；加密私钥缺口令会在 Rust 侧解密失败（review P1-2）
-                let phrase = password(for: b)
-                auth = .key(privateKey: key, passphrase: phrase.isEmpty ? nil : phrase)
-            } else {
-                NSLog("[Squall] 书签私钥读取失败，回退 agent 认证: %@", b.title)
-                auth = .agent
-            }
+            let key = try readPrivateKey(b.keyPath, role: role)
+            // 口令与密码同槽位；加密私钥缺口令会在 Rust 侧解密失败（review P1-2）
+            let phrase = password(for: b)
+            auth = .key(privateKey: key, passphrase: phrase.isEmpty ? nil : phrase)
         case "agent":
             auth = .agent
         default:

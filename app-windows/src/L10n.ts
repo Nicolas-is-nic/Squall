@@ -93,6 +93,32 @@ const zh: Dict = {
   "ssh.reconnect.ok": ["已重连（新会话）", "Reconnected (new session)"],
   "ssh.reconnect.failed": ["重连失败", "Reconnect failed"],
   "ssh.reconnect.authFailed": ["认证失败，已停止重连", "Authentication failed, retries stopped"],
+  "ssh.privateKey.target": ["目标主机", "target host"],
+  "ssh.privateKey.hop": ["跳板机", "jump host"],
+  "ssh.privateKey.empty": [
+    "{0}的私钥路径为空。请在书签中填写私钥文件路径。",
+    "The private key path for the {0} is empty. Enter the file path in its bookmark.",
+  ],
+  "ssh.privateKey.directory": [
+    "{0}的私钥路径指向目录。请在书签中指定私钥文件。",
+    "The private key path for the {0} points to a folder. Specify a file in its bookmark.",
+  ],
+  "ssh.privateKey.notFound": [
+    "找不到{0}的私钥文件。请检查书签中的路径。",
+    "The private key file for the {0} was not found. Check the path in its bookmark.",
+  ],
+  "ssh.privateKey.permission": [
+    "无权读取{0}的私钥文件。请检查当前用户的读取权限。",
+    "Access to the private key for the {0} was denied. Check your read permissions.",
+  ],
+  "ssh.privateKey.unreadable": [
+    "无法读取{0}的私钥。请在书签中指定可读取的私钥文件。",
+    "Could not read the private key for the {0}. Specify a readable key file in its bookmark.",
+  ],
+  "ssh.rsaSha2Unsupported": [
+    "服务器不支持 RSA SHA-2 签名。请改用服务器支持的其他密钥或认证方式。",
+    "The server does not support RSA SHA-2 signatures. Use another supported key or authentication method.",
+  ],
   "rail.disk": ["DISK", "DISK"],
   "rail.disk.more": ["另有 {0} 个挂载点", "+{0} more mounts"],
   "transfer.state.pausing": ["暂停中…", "Pausing…"],

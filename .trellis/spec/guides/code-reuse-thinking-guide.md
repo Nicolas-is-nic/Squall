@@ -26,6 +26,7 @@
 | 能力 | macOS | Windows | 共享真相源 |
 |---|---|---|---|
 | 书签模型 | `app/Sources/Squall/Storage/BookmarkStore.swift` | `app-windows/src-tauri/src/store.rs`、`app-windows/src/types.ts` | 导入导出字段同名 |
+| 书签私钥认证 | `BookmarkStore.swift` 的 `hopConfig` | `store.rs` 的 `auth_json` | [路径失败和 RSA 选择规则](../core/ffi-and-session.md#书签私钥与-rsa-用户认证) |
 | 设置模型 | `app/Sources/Squall/Storage/SettingsStore.swift` | `app-windows/src-tauri/src/store.rs` 的 `Settings` | 默认值两端一致 |
 | 会话配置编码 | `app/Sources/Squall/Core/SquallCore.swift` 的 `SessionConfigSwift` | `app-windows/src-tauri/src/store.rs` 的 `connection_cfg_json`、`app-windows/src-tauri/src/session_hub.rs` 的 `create_ssh` | `rust/crates/core/src/session.rs` 的 `SessionConfig` |
 | 事件信封解析 | `app/Sources/Squall/Core/SquallCore.swift` 的 `ScEvent` | `app-windows/src/types.ts` 的 `Envelope` | `common/events.schema.json` |

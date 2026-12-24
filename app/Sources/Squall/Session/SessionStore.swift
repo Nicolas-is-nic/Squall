@@ -168,7 +168,9 @@ final class SessionStore: ObservableObject {
             Task { await session.close() }
             if authFailed {
                 clearReconnect(slotID: slot.id)
-                finishReconnect(slotID: slot.id)
+                // 终端已显示 RSA 签名错误，避免再叠加通用的重连失败提示。
+                let reported = reason == "error" && L10n.rsaSignatureError(code: code, message: message) != nil
+                finishReconnect(slotID: slot.id, notify: !reported)
                 return true
             }
             if retryable, let config, SettingsStore.shared.autoReconnect {
@@ -345,7 +347,7 @@ final class SessionStore: ObservableObject {
     }
 
     /// 重连失败收尾：清状态并把该槽位退回引导页
-    private func finishReconnect(slotID: UUID) {
+    private func finishReconnect(slotID: UUID, notify: Bool = true) {
         guard let tabIdx = tabItems.firstIndex(where: { $0.panes.contains { $0.id == slotID } }),
               let k = tabItems[tabIdx].panes.firstIndex(where: { $0.id == slotID }) else { return }
         reconnectAttempts[slotID] = nil
@@ -355,7 +357,7 @@ final class SessionStore: ObservableObject {
         } else {
             tabItems[tabIdx].panes[k].session = nil
         }
-        ToastManager.shared.show(.error, L10n.t("ssh.reconnect.failed"))
+        if notify { ToastManager.shared.show(.error, L10n.t("ssh.reconnect.failed")) }
     }
 
     /// 窗格移除时清理状态链（tab/窗格消失 → 侧栏回占位态）

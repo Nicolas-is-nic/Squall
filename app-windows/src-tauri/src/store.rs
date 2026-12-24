@@ -668,9 +668,9 @@ impl Store {
         let mut visited: HashSet<String> = HashSet::new();
         visited.insert(bookmark.id.clone());
         let mut hops: Vec<Value> = Vec::new();
-        self.collect_hops(&bookmark.hops, &all, &mut visited, &mut hops);
+        self.collect_hops(&bookmark.hops, &all, &mut visited, &mut hops)?;
 
-        let auth = self.auth_json(&bookmark);
+        let auth = self.auth_json(&bookmark, "target")?;
         let proxy = if settings.global_proxy {
             let own = bookmark.proxy.trim();
             if !own.is_empty() {
@@ -716,7 +716,7 @@ impl Store {
         all: &[Bookmark],
         visited: &mut HashSet<String>,
         out: &mut Vec<Value>,
-    ) {
+    ) -> Result<(), String> {
         for id in ids {
             if !visited.insert(id.clone()) {
                 crate::logging::log(&format!("[Squall] 跳板引用成环，已跳过: {id}"));
@@ -727,46 +727,46 @@ impl Store {
                 continue;
             };
             // 被引用书签自身的跳板先展开（流量依次经过）
-            self.collect_hops(&hop.hops, all, visited, out);
+            self.collect_hops(&hop.hops, all, visited, out)?;
             out.push(serde_json::json!({
                 "host": hop.host,
                 "port": if hop.port == 0 { 22 } else { hop.port },
                 "username": hop.username,
-                "auth": self.auth_json(hop),
+                "auth": self.auth_json(hop, "hop")?,
                 "known_hosts_path": null,
             }));
         }
+        Ok(())
     }
 
     /// 书签 → 核心认证形态（Password/Key/Agent）
-    fn auth_json(&self, bookmark: &Bookmark) -> Value {
-        match bookmark.auth_kind.as_str() {
+    fn auth_json(&self, bookmark: &Bookmark, role: &str) -> Result<Value, String> {
+        Ok(match bookmark.auth_kind.as_str() {
             "agent" => serde_json::json!("Agent"),
             "key" => {
-                let key_path = bookmark.key_path.clone().unwrap_or_default();
-                match fs::read_to_string(expand_path(&key_path)) {
-                    Ok(content) => {
-                        let passphrase = self.plain_secret(bookmark);
-                        let mut dict = serde_json::Map::new();
-                        dict.insert("private_key".into(), Value::String(content));
-                        if !passphrase.is_empty() {
-                            dict.insert("passphrase".into(), Value::String(passphrase));
-                        }
-                        serde_json::json!({ "Key": dict })
-                    }
-                    Err(err) => {
-                        crate::logging::log(&format!(
-                            "[Squall] 私钥读取失败，回退 agent 认证: {} ({err})",
-                            bookmark.title
-                        ));
-                        serde_json::json!("Agent")
-                    }
+                // 只向前端传递角色和固定标识，不暴露路径、凭据或系统错误详情。
+                let content = read_private_key(
+                    bookmark.key_path.as_deref().unwrap_or_default(),
+                    squall_core::platform::home_dir,
+                )
+                .map_err(|reason| {
+                    crate::err_text(squall_core::error::ScError::new(
+                        squall_core::error::codes::LOCAL_IO,
+                        format!("private_key:{role}:{reason}"),
+                    ))
+                })?;
+                let passphrase = self.plain_secret(bookmark);
+                let mut dict = serde_json::Map::new();
+                dict.insert("private_key".into(), Value::String(content));
+                if !passphrase.is_empty() {
+                    dict.insert("passphrase".into(), Value::String(passphrase));
                 }
+                serde_json::json!({ "Key": dict })
             }
             _ => serde_json::json!({
                 "Password": { "password": self.plain_secret(bookmark) }
             }),
-        }
+        })
     }
 
     fn plain_secret(&self, bookmark: &Bookmark) -> String {
@@ -1101,14 +1101,39 @@ fn normalize_folders(folders: Vec<String>) -> Vec<String> {
     out
 }
 
-fn expand_path(path: &str) -> PathBuf {
-    let raw = path.trim();
-    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-        if let Some(home) = squall_core::platform::home_dir() {
-            return home.join(rest);
-        }
+fn private_key_read_error(error: std::io::Error) -> &'static str {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => "notFound",
+        std::io::ErrorKind::PermissionDenied => "permission",
+        std::io::ErrorKind::IsADirectory => "directory",
+        _ => "unreadable",
     }
-    PathBuf::from(raw)
+}
+
+fn read_private_key(
+    path: &str,
+    home_dir: impl FnOnce() -> Option<PathBuf>,
+) -> Result<String, &'static str> {
+    let raw = path.trim();
+    if raw.is_empty() {
+        return Err("empty");
+    }
+    let path = if raw == "~" {
+        home_dir().ok_or("unreadable")?
+    } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        home_dir().ok_or("unreadable")?.join(rest)
+    } else {
+        PathBuf::from(raw)
+    };
+    // Windows 直接读取目录会报拒绝访问，先区分目录和普通文件。
+    let metadata = fs::metadata(&path).map_err(private_key_read_error)?;
+    if metadata.is_dir() {
+        return Err("directory");
+    }
+    if !metadata.is_file() {
+        return Err("unreadable");
+    }
+    fs::read_to_string(path).map_err(private_key_read_error)
 }
 
 fn init_secret(dir: &Path) -> bool {
@@ -1214,6 +1239,74 @@ mod tests {
             secret: None,
             has_password: false,
         }
+    }
+
+    fn key_test_dir() -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../agent_scripts/tmp")
+            .join(format!("windows-private-key-{}", new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn private_key_home_and_read_errors() {
+        let dir = key_test_dir();
+        let home = || Some(dir.clone());
+        let file = dir.join("fixture");
+        fs::write(&file, "sample").unwrap();
+        for path in ["~/fixture", r"~\fixture", file.to_str().unwrap()] {
+            assert_eq!(read_private_key(path, home).unwrap(), "sample");
+        }
+        for path in ["~", "~/", r"~\", dir.to_str().unwrap()] {
+            assert_eq!(read_private_key(path, home).unwrap_err(), "directory");
+        }
+        assert_eq!(read_private_key("  ", home).unwrap_err(), "empty");
+        assert_eq!(read_private_key("~/missing", home).unwrap_err(), "notFound");
+        assert_eq!(read_private_key("~/fixture", || None).unwrap_err(), "unreadable");
+        fs::write(&file, [0xff]).unwrap();
+        assert_eq!(read_private_key("~/fixture", home).unwrap_err(), "unreadable");
+        // 权限随运行账号而异，直接验证系统拒绝访问时的分类。
+        let denied = std::io::ErrorKind::PermissionDenied;
+        assert_eq!(private_key_read_error(denied.into()), "permission");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn private_key_target_and_nested_hop_fail_before_session_creation() {
+        let dir = key_test_dir();
+        // 让凭据模块使用测试标识，避免查询当前设备的系统标识。
+        fs::write(dir.join("device-id"), "fixture-device").unwrap();
+        let store = Store::open(dir);
+        let mut jump = sample_bookmark("inner");
+        jump.auth_kind = "key".into();
+        store.save_bookmark(jump.clone(), None).unwrap();
+        assert_eq!(store.connection_cfg_json(&jump.id).unwrap_err(), "6002: private_key:target:empty");
+
+        let mut outer = sample_bookmark("outer");
+        outer.auth_kind = "agent".into();
+        outer.hops.push(jump.id.clone());
+        store.save_bookmark(outer.clone(), None).unwrap();
+        let mut target = sample_bookmark("target");
+        target.hops.push(outer.id);
+        store.save_bookmark(target.clone(), None).unwrap();
+        assert_eq!(store.connection_cfg_json(&target.id).unwrap_err(), "6002: private_key:hop:empty");
+
+        let file = store.dir.join("fixture");
+        fs::write(&file, "sample").unwrap();
+        jump.key_path = Some(file.to_str().unwrap().into());
+        store.save_bookmark(jump.clone(), None).unwrap();
+        let cfg: Value = serde_json::from_str(&store.connection_cfg_json(&target.id).unwrap()).unwrap();
+        let ssh = &cfg["ssh"];
+        assert_eq!(ssh["hops"][0]["auth"], serde_json::json!({"Key": {"private_key": "sample"}}));
+        assert_eq!(ssh["hops"][1]["auth"], "Agent");
+        assert_eq!(ssh["auth"], serde_json::json!({"Password": {"password": ""}}));
+
+        // 重连重新装配配置，跳板和直接连接都必须报告文件已丢失。
+        fs::remove_file(file).unwrap();
+        assert_eq!(store.connection_cfg_json(&target.id).unwrap_err(), "6002: private_key:hop:notFound");
+        assert_eq!(store.connection_cfg_json(&jump.id).unwrap_err(), "6002: private_key:target:notFound");
+        cleanup(&store);
     }
 
     /// 旧 bookmarks.json 无 lastConnectedAt 字段时解析为 None（跨版本容错）

@@ -30,6 +30,24 @@ final class BrandL10nTests: XCTestCase {
         }
     }
 
+    func test仅映射明确的RSA签名错误并区分私钥角色() {
+        let message = "服务器不支持 RSA SHA-2 签名"
+        XCTAssertEqual(L10n.rsaSignatureError(code: 2001, message: message), L10n.t("ssh.error.rsaSha2"))
+        XCTAssertNil(L10n.rsaSignatureError(code: 2001, message: message + "。"))
+        XCTAssertNil(L10n.rsaSignatureError(code: 3002, message: message))
+        for language in ["zh", "en"] {
+            let keys = Set(L10n.allKeys(language: language))
+            XCTAssertTrue(keys.contains("ssh.error.rsaSha2"))
+            for suffix in ["target", "jump", "empty", "directory", "missing", "permission", "unreadable"] {
+                XCTAssertTrue(keys.contains("ssh.keyError.\(suffix)"))
+            }
+        }
+        let target = BookmarkKeyError(role: .target, reason: .directory)
+        let jump = BookmarkKeyError(role: .jump, reason: .directory)
+        XCTAssertTrue(target.localizedDescription.contains(L10n.t("ssh.keyError.target")))
+        XCTAssertTrue(jump.localizedDescription.contains(L10n.t("ssh.keyError.jump")))
+    }
+
     /// 旧 anchor.* 键必须彻底移除（存在即视为去关联化不彻底）
     func test旧品牌键已移除() {
         let zh = L10n.allKeys(language: "zh")

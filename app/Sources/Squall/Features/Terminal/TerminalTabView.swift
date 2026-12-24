@@ -636,17 +636,18 @@ struct TerminalTabView: View {
                 // 这里只负责相位、提示与转交（重连失败/不重连时才回空窗格引导页）
                 store?.markClosed(session)
                 let reason = str(event.payload, "reason")
+                let code = (event.payload["code"] as? NSNumber)?.int32Value ?? 0
                 let detail = str(event.payload, "message")
-                // 具体错误（连接被拒绝等）始终保留
+                // 首连与重连共用此处的具体错误提示。
                 if reason == "error" {
-                    ToastManager.shared.show(.error, detail.isEmpty ? L10n.t("ssh.error.closed") : detail)
+                    let text = L10n.rsaSignatureError(code: code, message: detail)
+                        ?? (detail.isEmpty ? L10n.t("ssh.error.closed") : detail)
+                    ToastManager.shared.show(.error, text)
                 }
                 if let store {
                     // 是否重连由 SessionStore 单点判定；返回 false 时它已把槽位退回引导页
                     let enteredReconnect = store.handleSessionClosed(
-                        session, reason: reason,
-                        code: (event.payload["code"] as? NSNumber)?.int32Value ?? 0,
-                        message: detail)
+                        session, reason: reason, code: code, message: detail)
                     // 通用「连接已断开」只在同次断线、同前台聚焦槽位的重连卡片实际可见时省略；
                     // 后台标签、非聚焦窗格、被遮挡/无重试/最终失败都保留原通知
                     if reason != "normal" && reason != "error" {

@@ -40,6 +40,12 @@ enum L10n {
         String(format: t(key), arg)
     }
 
+    /// 2001 也用于其他认证失败，仅翻译核心明确报告的 RSA SHA-2 不兼容。
+    static func rsaSignatureError(code: Int32, message: String) -> String? {
+        guard code == 2001, message == "服务器不支持 RSA SHA-2 签名" else { return nil }
+        return t("ssh.error.rsaSha2")
+    }
+
     /// 测试辅助：指定语言的全部键（生产代码勿调用）
     static func allKeys(language: String) -> [String] {
         Array(table[language]?.keys ?? Dictionary<String, String>().keys)
@@ -75,6 +81,14 @@ enum L10n {
         "ssh.prompt.host": "连接主机：%@",
         "ssh.error.title": "连接错误",
         "ssh.error.closed": "连接已断开",
+        "ssh.error.rsaSha2": "服务器不支持 RSA SHA-2 签名。请选择其他认证方式。",
+        "ssh.keyError.target": "目标主机",
+        "ssh.keyError.jump": "跳板机",
+        "ssh.keyError.empty": "请在%@书签中填写私钥文件路径。",
+        "ssh.keyError.directory": "%@的私钥路径指向目录。请选择私钥文件。",
+        "ssh.keyError.missing": "找不到%@的私钥文件。请检查文件路径。",
+        "ssh.keyError.permission": "无权读取%@的私钥文件。请检查文件和目录的访问权限。",
+        "ssh.keyError.unreadable": "无法读取%@的私钥文件。请检查文件内容和编码。",
         "ssh.unstable": "连接无响应 · 正在等待网络恢复",
         "ssh.reconnect.title": "连接已断开",
         "ssh.reconnect.waiting": "第 %@ 次尝试 · %@ 后重试",
@@ -443,6 +457,14 @@ enum L10n {
         "ssh.prompt.host": "Host: %@",
         "ssh.error.title": "Connection Error",
         "ssh.error.closed": "Connection closed.",
+        "ssh.error.rsaSha2": "The server does not support RSA SHA-2 signatures. Choose another authentication method.",
+        "ssh.keyError.target": "target host",
+        "ssh.keyError.jump": "jump host",
+        "ssh.keyError.empty": "Enter a private key file path in the %@ bookmark.",
+        "ssh.keyError.directory": "The private key path for the %@ points to a directory. Select a private key file.",
+        "ssh.keyError.missing": "The private key file for the %@ was not found. Check the file path.",
+        "ssh.keyError.permission": "Permission denied reading the private key for the %@. Check file and directory permissions.",
+        "ssh.keyError.unreadable": "Could not read the private key for the %@. Check the file contents and encoding.",
         "ssh.unstable": "Connection not responding · waiting for network",
         "ssh.reconnect.title": "Connection lost",
         "ssh.reconnect.waiting": "Attempt %@ · retrying in %@",

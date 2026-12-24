@@ -11,7 +11,8 @@ final class BookmarkRepairTests: XCTestCase {
             defaults.removePersistentDomain(forName: name)
             try? FileManager.default.removeItem(at: dir)
         }
-        let store = BookmarkStore(directory: dir.path, defaults: defaults, useLegacyKeychain: false)
+        let store = BookmarkStore(directory: dir.path, defaults: defaults, useLegacyKeychain: false,
+                                  homeDirectory: dir.path)
         try await ready(store)
         try await body(store, defaults, dir)
     }
@@ -74,25 +75,81 @@ final class BookmarkRepairTests: XCTestCase {
             let file = dir.appendingPathComponent("fixture")
             try Data("fixture".utf8).write(to: file)
             let jump = Bookmark(title: "跳板", host: "jump", username: "u", authKind: "key", keyPath: file.path)
-            var target = Bookmark(title: "目标", host: "host", username: "u", authKind: "key", keyPath: file.path)
+            var target = Bookmark(title: "目标", host: "host", username: "u", authKind: "key", keyPath: "~/fixture")
             try store.save(jump, password: "a")
             try store.save(target, password: "b")
-            let direct = store.config(for: target, settings: settings)
+            let direct = try store.config(for: target, settings: settings)
             XCTAssertEqual(direct.keepaliveIntervalMs, 12000)
             guard case .key(_, let directPhrase) = direct.ssh?.auth else { return XCTFail("直连认证不符") }
             XCTAssertTrue(directPhrase == "b")
             target.keepaliveInterval = 7
             target.hops = "[\"\(jump.id.uuidString)\"]"
-            let cfg = store.config(for: target, settings: settings)
+            let cfg = try store.config(for: target, settings: settings)
             XCTAssertEqual(cfg.keepaliveIntervalMs, 7000)
-            guard case .key(_, let targetPhrase) = cfg.ssh?.auth,
-                  case .key(_, let jumpPhrase) = cfg.ssh?.hops?.first?.auth else { return XCTFail("跳板认证不符") }
+            guard case .key(let targetKey, let targetPhrase) = cfg.ssh?.auth,
+                  case .key(let jumpKey, let jumpPhrase) = cfg.ssh?.hops?.first?.auth else { return XCTFail("跳板认证不符") }
+            XCTAssertTrue(targetKey == "fixture" && targetKey == jumpKey)
+            XCTAssertEqual(store.bookmarks.first { $0.id == target.id }?.keyPath, "~/fixture")
             XCTAssertTrue(targetPhrase == "b" && jumpPhrase == "a")
             target.keepaliveInterval = 0
             try store.save(target, password: "")
-            let cleared = store.config(for: target, settings: settings)
+            let cleared = try store.config(for: target, settings: settings)
             XCTAssertEqual(cleared.keepaliveIntervalMs, 12000)
             guard case .key(_, nil) = cleared.ssh?.auth else { return XCTFail("清空口令未生效") }
+        }
+    }
+
+    @MainActor func test私钥读取错误阻止目标和嵌套跳板建连() async throws {
+        try await withStore { store, defaults, dir in
+            let settings = SettingsStore(defaults: defaults)
+            try Data([0xff, 0xfe, 0xff]).write(to: dir.appendingPathComponent("invalid"))
+            var key = Bookmark(title: "私钥", host: "key", username: "u", authKind: "key")
+            let jump = Bookmark(title: "跳板", host: "jump", username: "u", authKind: "agent",
+                                hops: "[\"\(key.id.uuidString)\"]")
+            try store.save(jump, password: nil)
+            let target = Bookmark(title: "目标", host: "target", username: "u", authKind: "agent",
+                                  hops: "[\"\(jump.id.uuidString)\"]")
+            let cases: [(String?, BookmarkKeyError.Reason)] = [
+                (nil, .empty), ("", .empty), ("  ", .empty), ("~", .directory), ("~/", .directory),
+                (dir.path, .directory), ("~/missing", .missing), ("~/invalid", .unreadable)
+            ]
+            for (path, reason) in cases {
+                key.keyPath = path
+                try store.save(key, password: nil)
+                XCTAssertThrowsError(try store.config(for: key, settings: settings)) { error in
+                    XCTAssertEqual(error as? BookmarkKeyError, BookmarkKeyError(role: .target, reason: reason))
+                }
+                XCTAssertThrowsError(try store.config(for: target, settings: settings)) { error in
+                    XCTAssertEqual(error as? BookmarkKeyError, BookmarkKeyError(role: .jump, reason: reason))
+                }
+            }
+        }
+    }
+
+    @MainActor func test私钥无权限时停止建连() async throws {
+        try await withStore { store, defaults, dir in
+            let file = dir.appendingPathComponent("denied")
+            try Data("fixture".utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+            try XCTSkipIf(FileManager.default.isReadableFile(atPath: file.path), "当前进程可绕过文件权限")
+            let target = Bookmark(title: "目标", host: "target", username: "u", authKind: "key", keyPath: file.path)
+            XCTAssertThrowsError(try store.config(for: target, settings: SettingsStore(defaults: defaults))) { error in
+                XCTAssertEqual(error as? BookmarkKeyError, BookmarkKeyError(role: .target, reason: .permission))
+            }
+        }
+    }
+
+    @MainActor func test显式代理和密码忽略无效私钥路径() async throws {
+        try await withStore { store, defaults, _ in
+            let jump = Bookmark(title: "跳板", host: "jump", username: "u", authKind: "agent", keyPath: "~/missing")
+            try store.save(jump, password: nil)
+            let target = Bookmark(title: "目标", host: "target", username: "u", authKind: "password",
+                                  keyPath: "~/missing", hops: "[\"\(jump.id.uuidString)\"]")
+            try store.save(target, password: "fixture")
+            let cfg = try store.config(for: target, settings: SettingsStore(defaults: defaults))
+            guard case .password(let password) = cfg.ssh?.auth,
+                  case .agent = cfg.ssh?.hops?.first?.auth else { return XCTFail("认证方式不符") }
+            XCTAssertTrue(password == "fixture")
         }
     }
 
@@ -123,7 +180,7 @@ final class BookmarkRepairTests: XCTestCase {
             XCTAssertEqual(reopened.bookmarks.first { $0.id == jump.id }?.lastConnectedAt, jump.lastConnectedAt)
             for name in ["target", "updated"] {
                 let b = try XCTUnwrap(reopened.bookmarks.first { $0.host == name })
-                let cfg = reopened.config(for: b, settings: SettingsStore(defaults: defaults))
+                let cfg = try reopened.config(for: b, settings: SettingsStore(defaults: defaults))
                 XCTAssertEqual(cfg.ssh?.hops?.map(\.host), ["jump", "second", "third"])
             }
             let exported = reopened.exportPayload().json

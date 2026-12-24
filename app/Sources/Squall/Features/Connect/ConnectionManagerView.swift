@@ -431,7 +431,11 @@ struct ConnectionManagerView: View {
     // MARK: 动作
 
     private func connectBookmark(_ bookmark: Bookmark) {
-        onConnect(bookmarks.config(for: bookmark), bookmark.id)
+        do {
+            onConnect(try bookmarks.config(for: bookmark), bookmark.id)
+        } catch {
+            ToastManager.shared.show(.error, error.localizedDescription)
+        }
     }
 
 
