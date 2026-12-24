@@ -136,6 +136,24 @@ final class SessionStore: ObservableObject {
     static let reconnectMaxAttempts = 5
     static let reconnectDelays: [UInt64] = [1, 2, 4, 8, 16]
 
+    /// 认证失败判定：2xxx 且非 normal 退出；normal 的 code 是远端退出码，不按认证失败处理。
+    nonisolated static func isAuthFailureEvent(reason: String, code: Int32) -> Bool {
+        reason != "normal" && code >= 2000 && code < 3000
+    }
+
+#if DEBUG
+    /// 离线测试覆盖自动重连开关，避免读取或改写用户偏好。
+    var autoReconnectOverride: Bool?
+#endif
+
+    /// 自动重连总开关（生产读取全局设置）。
+    private var isAutoReconnectEnabled: Bool {
+#if DEBUG
+        if let autoReconnectOverride { return autoReconnectOverride }
+#endif
+        return SettingsStore.shared.autoReconnect
+    }
+
     @Published private(set) var reconnectStates: [UUID: ReconnectPhase] = [:]
     private var reconnectAttempts: [UUID: Int] = [:]
     private var reconnectTasks: [UUID: Task<Void, Never>] = [:]
@@ -158,7 +176,7 @@ final class SessionStore: ObservableObject {
         let slot = item.panes[paneIdx]
         // 认证被拒（2xxx）与本地会话重试无意义；normal 是远端主动结束（exit）
         let retryable = ["error", "peer_closed", "buffer_overflow"].contains(reason)
-        let authFailed = code >= 2000 && code < 3000
+        let authFailed = Self.isAuthFailureEvent(reason: reason, code: code)
         let config = slot.reconnectConfig
         let inFlight = reconnectStates[slot.id] != nil
         // 重连途中又断开：这次断开的是「重连尝试建的新会话」。
@@ -168,12 +186,13 @@ final class SessionStore: ObservableObject {
             Task { await session.close() }
             if authFailed {
                 clearReconnect(slotID: slot.id)
-                // 终端已显示 RSA 签名错误，避免再叠加通用的重连失败提示。
-                let reported = reason == "error" && L10n.rsaSignatureError(code: code, message: message) != nil
+                // 终端已显示具体认证错误（含 2001 RSA 与 2002–2004 私钥错误），避免再叠加通用的重连失败提示。
+                let reported = reason == "error"
+                    && L10n.sessionErrorText(code: code, message: message) != nil
                 finishReconnect(slotID: slot.id, notify: !reported)
                 return true
             }
-            if retryable, let config, SettingsStore.shared.autoReconnect {
+            if retryable, let config, isAutoReconnectEnabled {
                 scheduleReconnect(tabID: item.id, slotID: slot.id, config: config)
             } else {
                 clearReconnect(slotID: slot.id)
@@ -182,7 +201,7 @@ final class SessionStore: ObservableObject {
             return true
         }
         guard !explicit, retryable, !authFailed,
-              let config, config.kind == "ssh", SettingsStore.shared.autoReconnect else {
+              let config, config.kind == "ssh", isAutoReconnectEnabled else {
             clearReconnect(slotID: slot.id)
             Task { await session.close() }   // 幂等；结束的会话也要释放 C 句柄
             endPaneSession(session)
@@ -297,7 +316,7 @@ final class SessionStore: ObservableObject {
                                   attempt: Int) async {
         guard !Task.isCancelled, reconnectStates[slotID] != nil else { return }   // 已取消
         // 关掉设置开关后不再发起（父级取消入口另有覆盖层/关 tab）
-        guard SettingsStore.shared.autoReconnect else {
+        guard isAutoReconnectEnabled else {
             clearReconnect(slotID: slotID)
             finishReconnect(slotID: slotID)
             return
@@ -685,4 +704,19 @@ final class SessionStore: ObservableObject {
         }
     }
 
+
+#if DEBUG
+    /// 离线测试：仅替换槽位的重连配置为虚构 SSH 配置，不创建会话、不拨号。
+    func setReconnectConfigForTesting(slotID: UUID, config: SessionConfigSwift) {
+        guard let tabIdx = tabItems.firstIndex(where: { $0.panes.contains { $0.id == slotID } }),
+              let paneIdx = tabItems[tabIdx].panes.firstIndex(where: { $0.id == slotID }) else { return }
+        tabItems[tabIdx].panes[paneIdx].reconnectConfig = config
+        tabItems[tabIdx].reconnectConfig = config
+    }
+
+    /// 离线测试：读取指定槽位的重连相位、尝试次数与调度任务存在性。
+    func reconnectDiagnosticsForTesting(slotID: UUID) -> (phase: ReconnectPhase?, attempts: Int?, hasTask: Bool) {
+        (reconnectStates[slotID], reconnectAttempts[slotID], reconnectTasks[slotID] != nil)
+    }
+#endif
 }

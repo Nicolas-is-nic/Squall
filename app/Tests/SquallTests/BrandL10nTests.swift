@@ -1,31 +1,51 @@
 import XCTest
 @testable import Squall
 
+/// 测试语言辅助：只在进程易失参数域写入 uiLanguage，避免写入持久偏好；每次测试 defer 调用 restore 恢复原域。
+struct L10nTestLanguage {
+    private let saved: [String: Any]
+
+    init() {
+        saved = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+    }
+
+    func set(_ language: String) {
+        let defaults = UserDefaults.standard
+        var domain = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        domain["uiLanguage"] = language
+        defaults.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+    }
+
+    func restore() {
+        UserDefaults.standard.setVolatileDomain(saved, forName: UserDefaults.argumentDomain)
+    }
+}
+
 /// 品牌与键完整性回归：防 L10n 键改名漏网（键缺失时 L10n.t 返回键名本身，编译期不报错）
 final class BrandL10nTests: XCTestCase {
 
     /// 标题栏品牌：中英文齐备且值正确
     func test标题栏品牌文案() {
-        let saved = L10n.language
-        defer { L10n.language = saved }
+        let language = L10nTestLanguage()
+        defer { language.restore() }
 
-        L10n.language = "zh"
+        language.set("zh")
         XCTAssertEqual(L10n.t("app.brand"), "Squall", "中文品牌大字")
         XCTAssertEqual(L10n.t("app.brandSub"), "疾风终端", "中文品牌小字")
 
-        L10n.language = "en"
+        language.set("en")
         XCTAssertEqual(L10n.t("app.brand"), "Squall", "英文品牌大字")
         XCTAssertEqual(L10n.t("app.brandSub"), "Squall Terminal", "英文品牌小字")
     }
 
     func test广播文案使用实际窗格数() {
-        let saved = L10n.language
-        defer { L10n.language = saved }
+        let language = L10nTestLanguage()
+        defer { language.restore() }
         for count in [1, 2, 6] {
             let sheet = BroadcastInputSheet(paneCount: count, onSend: { _ in }, onClose: {})
-            L10n.language = "zh"
+            language.set("zh")
             XCTAssertEqual(sheet.summaryText, "输入将发送到当前标签的全部 \(count) 个窗格")
-            L10n.language = "en"
+            language.set("en")
             XCTAssertEqual(sheet.summaryText, "Input will be sent to all \(count) panes of current tab")
         }
     }

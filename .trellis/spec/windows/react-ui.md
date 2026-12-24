@@ -42,6 +42,7 @@
 
 - `TerminalPane.fitIfMeasured()` 统一处理初始化、字号、容器变化和重新显示。先登记插件，容器宽或高为零时跳过适配。隐藏时执行 `fit()` 会将 xterm 缩到 2 列 1 行，之后恢复尺寸也无法还原截断内容。用两个标签、分屏、长历史及后台输出检查尺寸、内容和键盘焦点。
 - 拒绝主机和取消交互认证共用 `cancelAuthRef`，按会话编号关闭并清除重试。迟到的关闭事件不得触发重连。正常网络中断仍按原策略重试。`confirm_host_key` 保存失败的 6002 用独立提示显示，避免连接成功覆盖状态栏明细。见 [核心确认约定](../core/ffi-and-session.md#主机密钥确认与保存)。
+- `SshSessionEvents.handleSessionClosed` 对 SSH 的 `reason=error` 且 `code` 为 2002、2003、2004 时，依次执行 `reportClosed(undefined)`、`cleanup()`、`abandon(本地化提示)`。若把提示也传给 `reportClosed`，`App.abandonPane` 会保留明细，`RailView` 与弹出提示重复显示。正常退出码不参与该映射。用 `app-windows/tests/sshKeyAuth.test.mjs` 核对首连与重连的回调顺序。
 - `App.startTunnel` 等待 `tunnel_new` 时，同会话的 `tunnel_state` 可能先到。按 `${sessionId}:${tunnelId}` 暂存，返回时消费一次。`active` 直接登记，`failed`、`closed` 不留运行行，终态后迟到的激活无效。会话结束或该会话最后一个创建请求结束时清理。测试要覆盖同号跨会话、同会话并发创建及 React 批量更新。
 
 ## 快速命令回车与双入口

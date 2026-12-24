@@ -263,3 +263,39 @@ RSA 私钥和 ssh-agent 按服务器能力选择 SHA-2 签名，私钥路径支�
 ### Next Steps
 
 - PEM 等私钥格式另行立项，核心目前只接受 OpenSSH 格式。
+
+
+## Session 8: Squall 2.1.3 PEM私钥支持与重试修复
+<!-- trellis-session: v=2 fp=86e633d0c07464ab -->
+
+**Date**: 2026-12-24
+**Task**: Squall 2.1.3 PEM私钥支持与重试修复
+**Branch**: `dev`
+
+### Summary
+
+完成常见 PEM 私钥解析、双端错误提示和认证失败停止重试；用户确认 Mac 腾讯云登录成功，接受离线验证范围并批准归档。产品版本对齐 main 已有的 2.1.3，不另增版本。
+
+### Main Changes
+
+- 保留 main 的色彩模式功能，完成共同修改文件的三方合并预演并明确两处冲突的并集方案。
+- 提交前复核敏感信息，未发现新增真实凭据；用户明确同意保留标注的合成测试密钥。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2d28d17` | [FIX]:支持PEM私钥并停止无效重连 |
+
+### Testing
+
+- [OK] 核心格式 8 项、RSA 回归 3 项、Mac XCTest 11 项、Windows 宿主 2 项及前端事件 16 项，共 40 项通过。
+- [OK] Rust Clippy、Mac 构建及核心一致性、Windows 宿主与隔离前端构建通过；用户真实腾讯云登录通过。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Windows 实机、真实多跳和加密私钥真实登录仍未验证。

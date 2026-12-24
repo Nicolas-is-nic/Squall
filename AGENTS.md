@@ -132,7 +132,8 @@ Squall/
 - **设计真相源**：`agent_docs/2026-10-29-Squall原生macOS-SSH客户端设计方案.md`（v3，C ABI 函数表/功能对照/决策记录）
 - **凭据方案 B**：`agent_docs/2026-11-04-Squall凭据存储方案B.md`
 - **2.1.3 已归档**。[执行记录](.trellis/tasks/archive/2026-12/12-24-system-color-mode/implement.md)记录双端色彩模式跟随系统、独立昼夜终端配色及验证范围。用户确认 Mac 安装版手动验收通过，Windows 未做实机验收。
-- **2.1.2 已归档**。[执行记录](.trellis/tasks/archive/2026-12/12-24-ssh-rsa-key-auth/implement.md)记录 RSA SHA-2 签名协商、私钥路径主目录简写和读取失败即停止的实现与验证范围。两端方案在 `agent_docs/archive/`，按 `2.1.2-` 前缀查找。用户在 Mac 安装版确认 RSA 私钥登录通过；断开重连、Windows 实机和加密私钥未测。核心私钥解析仍只接受 OpenSSH 格式，PEM 等格式待另行立项。认证约定见 `.trellis/spec/core/ffi-and-session.md`。
+- **2.1.2 已归档**。[执行记录](.trellis/tasks/archive/2026-12/12-24-ssh-rsa-key-auth/implement.md)记录 RSA SHA-2 签名协商、私钥路径主目录简写和读取失败即停止的实现与验证范围。两端方案在 `agent_docs/archive/`，按 `2.1.2-` 前缀查找。用户在 Mac 安装版确认 RSA 私钥登录通过；断开重连、Windows 实机和加密私钥未测。PEM 后续支持见 2.1.3 私钥任务。认证约定见 `.trellis/spec/core/ffi-and-session.md`。
+- **2.1.3 PEM 私钥任务已验收，按用户要求归档**。[执行记录](.trellis/tasks/archive/2026-12/12-24-ssh-pem-key-auth/implement.md)记录常见 PEM 私钥支持、2002 至 2004 停止重试、40 项离线专项及测试隔离修复。用户确认正确密钥文件可在 Mac 安装版登录腾讯云；Windows 实机、真实多跳和加密私钥真实登录未测。验收包为升版前 2.1.2，源码对齐 main 已有 2.1.3，不另升版。双端方案在 `agent_docs/archive/`，按 `2.1.3-` 前缀查找。
 - **2.1.1 已归档**。[执行记录](.trellis/tasks/archive/2026-12/12-23-mac-session-reclamation/implement.md)第 6、7 节记录 M02 会话回收、本地 PTY 关闭阻塞、验证边界及安装结果。[本地方案](agent_docs/archive/2.1.1-Mac端-会话内存回收改造方案.md)已归档。Windows 共用核心修复，未做实机验证。
 - **2.1.0 已归档**。[Mac 执行记录](.trellis/tasks/archive/2026-12/12-21-ui-polish/implement.md)保留界面走查和用户确认结果。[Windows 执行记录](.trellis/tasks/archive/2026-12/12-22-ui-polish-210-windows/implement.md)第九节列出双端功能同步清单、安装版专项、Mac 核心复验和升版结果。两端方案、走查及 HTML 对照页在 `agent_docs/archive/`，按 `2.1.0-` 前缀查找。
 - **进行中方案**已清空。2.0.0 的评审、修复和验收记录见 [归档任务](.trellis/tasks/archive/2026-12/12-19-squall-2-0-0-project-review/implement.md)。第 14.2 节记录测试隔离，第 18 节记录双端复验，第 19 节记录升版。

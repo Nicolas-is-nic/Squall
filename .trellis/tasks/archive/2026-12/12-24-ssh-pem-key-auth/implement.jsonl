@@ -1,0 +1,7 @@
+{"file":".trellis/spec/core/ffi-and-session.md","reason":"保留 RSA 协商、跳板认证与关闭事件约束。"}
+{"file":".trellis/spec/core/errors-and-events.md","reason":"登记专用错误码并限制事件消息内容。"}
+{"file":".trellis/spec/core/testing.md","reason":"使用隔离样本和离线测试，禁止本机 SSH 回环。"}
+{"file":".trellis/spec/macos/swiftui-and-state.md","reason":"复用窗格和重连状态管理。"}
+{"file":".trellis/spec/macos/l10n-and-theme.md","reason":"同步中文与英文错误提示。"}
+{"file":".trellis/spec/windows/react-ui.md","reason":"保留会话路由、重试与清理行为。"}
+{"file":".trellis/tasks/archive/2026-12/12-24-ssh-pem-key-auth/research/私钥解析与重连依据.md","reason":"核对两版 russh 格式限制及两端调用位置。"}

@@ -97,9 +97,13 @@
 
 Mac 从 `BookmarkStore.config(for:settings:)` 装配，Windows 从 `Store::connection_cfg_json` 装配。核心 `ssh.rs` 的 `signature_hash` 使用当前 `Handle::best_supported_rsa_hash()` 的结果，私钥和代理签名都传入所选哈希。
 
+`SshAuth::Key { private_key: String, passphrase: Option<String> }` 由 `ssh.rs` 的 `parse_private_key(&str, Option<&str>)` 借用解析。失败时由 `emit_closed_once` 投递版本 4 的 `session_closed`，`payload.reason` 为 `error`。两端按整数 `payload.code` 选择本地化提示。Windows 宿主记录关闭事件，`payload.message` 只能包含固定说明，不得拼接原始库错误、私钥或口令。
+
 ### 3. 行为约定
 
 书签 `keyPath` 在读取时展开当前用户的 `~/`，Windows 同时接受 `~\`。保留书签原文。只有显式选择代理才能构造 `SshAuth::Agent`。仅 RSA 查询算法，计入认证超时。同一连接的代理身份可复用结果，下一跳独立查询。
+
+只接收首尾标签一致的单个私钥块，支持 LF 和 CRLF。OpenSSH 使用 `PrivateKey::from_openssh`，仅在 `is_encrypted()` 时解密。明文 PKCS#1 RSA、PKCS#8 和 SEC1 EC 调用 `russh::keys::decode_secret_key` 时传 `None`。加密 PKCS#8 的算法兼容性以锁定的 russh 为限。识别为加密私钥时传入非空口令原文，保留首尾空白。拒绝 PPK、混合块、带传统加密头的 PEM。失败后不再尝试其他身份。
 
 ### 4. 结果与错误
 
@@ -110,15 +114,24 @@ Mac 从 `BookmarkStore.config(for:settings:)` 装配，Windows 从 `Store::conne
 | `Some(None)` | 该 RSA 身份不可用。直接私钥返回 2001 和「服务器不支持 RSA SHA-2 签名」，代理可尝试其他身份 |
 | 查询错误或超时 | 传播错误，超时仍为 3002 |
 | 本地路径错误 | Mac 抛出 `BookmarkKeyError`，Windows 通过 `err_text` 返回 `6002: private_key:<target或hop>:<原因>`，宿主在创建会话前提示目标或跳板及原因，停止本次连接，禁止改用其他凭据 |
+| 格式不支持、外层结构无效或明文解析失败 | 2002，私钥格式不受支持或文件已损坏 |
+| 加密 OpenSSH 或加密 PKCS#8 缺少口令或口令为空 | 2003，请输入私钥口令 |
+| 已提供非空口令但解密失败 | 2004，私钥解密失败，请检查口令和文件。密文损坏与口令错误可能无法区分 |
 
 ### 5. 典型场景
 
 RSA 私钥可用时按服务器能力登录。代理中的 RSA 身份不兼容时，仍可使用 Ed25519。跳板路径指向目录时，即使目标可用也要停止。
 
+目标或跳板返回 2002、2003、2004 时，首连不启动重试，重连中清理调度并保留空槽位，每次失败只提示一次。`reason=normal` 时相同数字是远端退出码。普通 1002 和网络中断仍按原策略处理。
+
 ### 6. 必测项
 
 `ssh::rsa_auth` 核对实际算法名、查询次数、非 RSA 和错误分支。双端书签测试使用隔离文件，断言简写与绝对路径等价，读取失败不会生成代理配置。Windows 重新装配失败也应停止重试。
 
+`ssh::pem_auth` 使用合成样本和独立的预期公钥核对各格式、换行、残留口令、错误分类和 RSA SHA-2 选择。Mac 的 `PrivateKeyAuthTests` 和 Windows 的 `app-windows/tests/sshKeyAuth.test.mjs` 直接调用生产关闭事件处理入口，覆盖首连、重连、单次双语提示、正常退出及网络重试。
+
 ### 7. 易错点
 
 `PrivateKeyWithHashAlg::new(key, None)` 对 RSA 会请求 `ssh-rsa`。不要将查询结果直接 `flatten()`。先区分未获信息和只匹配旧算法，再将 `Some(hash)` 传给 RSA 认证接口。
+
+明文 PKCS#8 和 SEC1 即使书签有残留口令也必须传 `None`。传入 `Some` 会让 russh 进入解密分支。私钥内容错误若沿用普通 1002，将触发无效重试。专用错误使用上述 2xxx 码，不按提示文字判断是否重试。

@@ -46,6 +46,21 @@ enum L10n {
         return t("ssh.error.rsaSha2")
     }
 
+    /// 私钥认证错误（2002–2004）按错误码翻译；其余错误码返回 nil，由调用方保留原提示。
+    static func privateKeyError(code: Int32) -> String? {
+        switch code {
+        case 2002: return t("ssh.error.keyUnsupported")
+        case 2003: return t("ssh.error.keyPassphraseRequired")
+        case 2004: return t("ssh.error.keyDecryptFailed")
+        default: return nil
+        }
+    }
+
+    /// 关闭事件的具体认证错误提示：保留 2001 的 RSA 精确匹配，新增 2002–2004 私钥错误按码翻译。
+    static func sessionErrorText(code: Int32, message: String) -> String? {
+        rsaSignatureError(code: code, message: message) ?? privateKeyError(code: code)
+    }
+
     /// 测试辅助：指定语言的全部键（生产代码勿调用）
     static func allKeys(language: String) -> [String] {
         Array(table[language]?.keys ?? Dictionary<String, String>().keys)
@@ -82,6 +97,9 @@ enum L10n {
         "ssh.error.title": "连接错误",
         "ssh.error.closed": "连接已断开",
         "ssh.error.rsaSha2": "服务器不支持 RSA SHA-2 签名。请选择其他认证方式。",
+        "ssh.error.keyUnsupported": "私钥格式不受支持或文件已损坏",
+        "ssh.error.keyPassphraseRequired": "请输入私钥口令",
+        "ssh.error.keyDecryptFailed": "私钥解密失败，请检查口令和文件",
         "ssh.keyError.target": "目标主机",
         "ssh.keyError.jump": "跳板机",
         "ssh.keyError.empty": "请在%@书签中填写私钥文件路径。",
@@ -465,6 +483,9 @@ enum L10n {
         "ssh.error.title": "Connection Error",
         "ssh.error.closed": "Connection closed.",
         "ssh.error.rsaSha2": "The server does not support RSA SHA-2 signatures. Choose another authentication method.",
+        "ssh.error.keyUnsupported": "The private key format is unsupported or the file is damaged.",
+        "ssh.error.keyPassphraseRequired": "Enter the private key passphrase.",
+        "ssh.error.keyDecryptFailed": "Could not decrypt the private key. Check the passphrase and file.",
         "ssh.keyError.target": "target host",
         "ssh.keyError.jump": "jump host",
         "ssh.keyError.empty": "Enter a private key file path in the %@ bookmark.",

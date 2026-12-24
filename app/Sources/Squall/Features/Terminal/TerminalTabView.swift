@@ -578,6 +578,45 @@ struct TerminalTabView: View {
     }
 
     // MARK: 事件监听：host key 确认、2FA、断开
+    /// 处理 session_closed：按错误码提示具体认证错误（每个关闭事件一次），
+    /// 相位与自动重连判定统一交给 SessionStore；事件循环与离线测试共用。
+    @MainActor
+    static func handleSessionClosedEvent(
+        session: TerminalSession,
+        payload: [String: Any],
+        store: SessionStore?,
+        slotID: UUID?,
+        reconnectCardVisiblyPresented: (UUID) -> Bool,
+        toasts: ToastManager,
+        onClose: () -> Void
+    ) {
+        store?.markClosed(session)
+        let reason = payload["reason"] as? String ?? ""
+        let code = (payload["code"] as? NSNumber)?.int32Value ?? 0
+        let detail = payload["message"] as? String ?? ""
+        // 首连与重连共用此处的具体错误提示：2001 仅精确匹配 RSA SHA-2，2002–2004 按码翻译。
+        if reason == "error" {
+            let text = L10n.sessionErrorText(code: code, message: detail)
+                ?? (detail.isEmpty ? L10n.t("ssh.error.closed") : detail)
+            toasts.show(.error, text)
+        }
+        if let store {
+            // 是否重连由 SessionStore 单点判定；返回 false 时它已把槽位退回引导页
+            let enteredReconnect = store.handleSessionClosed(
+                session, reason: reason, code: code, message: detail)
+            // 通用「连接已断开」只在同次断线、同前台聚焦槽位的重连卡片实际可见时省略；
+            // 后台标签、非聚焦窗格、被遮挡/无重试/最终失败都保留原通知
+            if reason != "normal" && reason != "error" {
+                let cardVisible = enteredReconnect
+                    && (slotID.map { reconnectCardVisiblyPresented($0) } ?? false)
+                if !cardVisible {
+                    toasts.show(.info, L10n.t("ssh.error.closed"))
+                }
+            }
+        } else {
+            onClose()
+        }
+    }
 
     private func listenEvents() async {
         let stream = await session.subscribeEvents()
@@ -636,32 +675,14 @@ struct TerminalTabView: View {
                 unstable = false
                 // 断开通知必须送达（Rust 侧豁免抑制）；是否自动重连由 SessionStore 单点判定，
                 // 这里只负责相位、提示与转交（重连失败/不重连时才回空窗格引导页）
-                store?.markClosed(session)
-                let reason = str(event.payload, "reason")
-                let code = (event.payload["code"] as? NSNumber)?.int32Value ?? 0
-                let detail = str(event.payload, "message")
-                // 首连与重连共用此处的具体错误提示。
-                if reason == "error" {
-                    let text = L10n.rsaSignatureError(code: code, message: detail)
-                        ?? (detail.isEmpty ? L10n.t("ssh.error.closed") : detail)
-                    ToastManager.shared.show(.error, text)
-                }
-                if let store {
-                    // 是否重连由 SessionStore 单点判定；返回 false 时它已把槽位退回引导页
-                    let enteredReconnect = store.handleSessionClosed(
-                        session, reason: reason, code: code, message: detail)
-                    // 通用「连接已断开」只在同次断线、同前台聚焦槽位的重连卡片实际可见时省略；
-                    // 后台标签、非聚焦窗格、被遮挡/无重试/最终失败都保留原通知
-                    if reason != "normal" && reason != "error" {
-                        let cardVisible = enteredReconnect
-                            && (slotID.map { reconnectCardVisiblyPresented($0) } ?? false)
-                        if !cardVisible {
-                            ToastManager.shared.show(.info, L10n.t("ssh.error.closed"))
-                        }
-                    }
-                } else {
-                    onClose()
-                }
+                Self.handleSessionClosedEvent(
+                    session: session,
+                    payload: event.payload,
+                    store: store,
+                    slotID: slotID,
+                    reconnectCardVisiblyPresented: reconnectCardVisiblyPresented,
+                    toasts: ToastManager.shared,
+                    onClose: onClose)
             default:
                 break // 未知事件忽略（契约）
             }
