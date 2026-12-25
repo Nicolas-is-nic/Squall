@@ -2322,7 +2322,7 @@ mod pem_auth {
     const DECRYPT_MESSAGE: &str = "私钥解密失败，请检查口令和文件";
 
     fn crlf(text: &str) -> String {
-        text.replace('\n', "\r\n")
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
     }
 
     fn assert_public_key(key: &PrivateKey, expected: &str) {
