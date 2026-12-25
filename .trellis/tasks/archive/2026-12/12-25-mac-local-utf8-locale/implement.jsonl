@@ -1,0 +1,3 @@
+{"file":".trellis/spec/macos/index.md","reason":"核对 Mac 端构建和改动边界"}
+{"file":".trellis/spec/macos/c-abi-bridge.md","reason":"保留本地配置的 JSON 形状及 PTY 生命周期"}
+{"file":".trellis/spec/macos/storage.md","reason":"专项测试隔离真实偏好与数据"}

@@ -131,6 +131,7 @@ Squall/
 
 - **设计真相源**：`agent_docs/2026-10-29-Squall原生macOS-SSH客户端设计方案.md`（v3，C ABI 函数表/功能对照/决策记录）
 - **凭据方案 B**：`agent_docs/2026-11-04-Squall凭据存储方案B.md`
+- **2.1.3 Mac 本地终端中文回显修复已归档（Issue #5）**。`SessionConfigSwift.local()` 仅在 `LC_ALL`、`LC_CTYPE` 和 `LANG` 均缺失或为空时补 `LC_CTYPE=en_US.UTF-8`，保留显式设置和 `TERM`。仅影响 Mac 本地会话。见[配置约定](.trellis/spec/macos/c-abi-bridge.md#macos-本地会话字符环境)和[执行记录](.trellis/tasks/archive/2026-12/12-25-mac-local-utf8-locale/implement.md)。用户确认本机安装版手测正常，报告者原环境未复验。方案与评审报告在 `agent_docs/archive/`，按 `2.1.3-Mac端-本地终端中文回显` 前缀查找。
 - **2.1.3 已归档**。[执行记录](.trellis/tasks/archive/2026-12/12-24-system-color-mode/implement.md)记录双端色彩模式跟随系统、独立昼夜终端配色及验证范围。用户确认 Mac 安装版手动验收通过，Windows 未做实机验收。
 - **2.1.2 已归档**。[执行记录](.trellis/tasks/archive/2026-12/12-24-ssh-rsa-key-auth/implement.md)记录 RSA SHA-2 签名协商、私钥路径主目录简写和读取失败即停止的实现与验证范围。两端方案在 `agent_docs/archive/`，按 `2.1.2-` 前缀查找。用户在 Mac 安装版确认 RSA 私钥登录通过；断开重连、Windows 实机和加密私钥未测。PEM 后续支持见 2.1.3 私钥任务。认证约定见 `.trellis/spec/core/ffi-and-session.md`。
 - **2.1.3 PEM 私钥任务已验收，按用户要求归档**。[执行记录](.trellis/tasks/archive/2026-12/12-24-ssh-pem-key-auth/implement.md)记录常见 PEM 私钥支持、2002 至 2004 停止重试、40 项离线专项及测试隔离修复。用户确认正确密钥文件可在 Mac 安装版登录腾讯云；Windows 实机、真实多跳和加密私钥真实登录未测。验收包为升版前 2.1.2，源码对齐 main 已有 2.1.3，不另升版。双端方案在 `agent_docs/archive/`，按 `2.1.3-` 前缀查找。
@@ -145,7 +146,7 @@ Squall/
 ## NOTES
 
 - **目录改名（2026-11-16）**：项目根目录由 `ssh-client` 改名为 `Squall`（`/Users/yangming/pycharm-workspace/Squall`）；历史文档中出现的旧目录名一律按新路径换算；git 仓库、远程、构建脚本不受影响。
-- **远程**：`origin = git@github.com:Nicolas-is-nic/Squall.git`；`AGENTS.md`、`agent_docs/` 和 `agent_scripts/` 按 `.gitignore` 仅在本地维护，Trellis 任务记录随仓库提交。
+- **远程**。`origin = git@github.com:Nicolas-is-nic/Squall.git`。项目根目录的 `AGENTS.md` 已纳入版本管理，Trellis 任务记录随仓库提交。`agent_docs/` 和 `agent_scripts/` 按 `.gitignore` 仅在本地维护。
 - **行为基准**：功能对齐 Electerm 5.3.14；逆向证据包在 `agent_scripts/tmp/`（勿删勿提交）。
 - **SwiftTerm 锁死 v1.20.0**：上游 main 需 tools 6.2，本机 Xcode 16.2 只有 6.0。
 - **改 Rust 后忘跑 `build-core.sh`** 是最常见翻车点（Swift 链接旧 .a）。
