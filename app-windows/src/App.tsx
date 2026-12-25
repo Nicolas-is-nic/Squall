@@ -27,6 +27,16 @@ import SplitLayout, { updateRatio } from "./SplitLayout";
 import { LanguageContext, makeT, resolveLanguage } from "./L10n";
 import { SplitCloseMarks, SplitPresetPicker, presetCount, presetNode } from "./SplitChrome";
 import { colorModes } from "./types";
+import {
+  activateAuthKind,
+  applyCredentialLoad,
+  credentialDraftFor,
+  editCredential,
+  initialCredentialState,
+  parseErrorCode,
+  savePasswordArg,
+  type CredentialState,
+} from "./SshTest";
 import type {
   AppSettings,
   Bookmark,
@@ -204,7 +214,13 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
   const [showManager, setShowManager] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [managerDraft, setManagerDraft] = useState<Bookmark>(emptyBookmark);
-  const [managerPassword, setManagerPassword] = useState("");
+  const [managerCredentials, setManagerCredentials] = useState<CredentialState>(() =>
+    initialCredentialState(null),
+  );
+  const managerCredentialsRef = useRef(managerCredentials);
+  useLayoutEffect(() => {
+    managerCredentialsRef.current = managerCredentials;
+  }, [managerCredentials]);
   const [managerError, setManagerError] = useState("");
   const [folders, setFolders] = useState<string[]>([]);
   const [managerStartNew, setManagerStartNew] = useState(false);
@@ -219,7 +235,6 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
   useLayoutEffect(() => {
     managerDraftRef.current = managerDraft;
   }, [managerDraft]);
-  const passwordEdited = useRef(false);
   const [showExport, setShowExport] = useState(false);
   const [showImport, setShowImport] = useState(false);
   /// 窗口级传输队列：SFTP 各 tab 派发任务，浮窗跨 tab 常驻
@@ -351,6 +366,35 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
   const toastTimer = useRef<number | undefined>(undefined);
   /// 编辑装载序号：防止快速切换主机时旧密码回填到新表单
   const editSeq = useRef(0);
+
+  /// 目标凭据状态（R02、R03）：密码与私钥口令分开维护，异步读取按序号作废。
+  function updateManagerCredentials(updater: (prev: CredentialState) => CredentialState) {
+    const next = updater(managerCredentialsRef.current);
+    managerCredentialsRef.current = next;
+    setManagerCredentials(next);
+  }
+
+  function resetManagerCredentials() {
+    editSeq.current += 1;
+    const next = initialCredentialState(null);
+    managerCredentialsRef.current = next;
+    setManagerCredentials(next);
+  }
+
+  async function loadManagerCredential(id: string, kind: "password" | "key", seq: number) {
+    try {
+      const plain = await invoke<string>("get_bookmark_password", { id });
+      if (editSeq.current !== seq) return;
+      updateManagerCredentials((prev) =>
+        applyCredentialLoad(prev, kind, { ok: true, value: plain }, true),
+      );
+    } catch (error) {
+      if (editSeq.current !== seq) return;
+      updateManagerCredentials((prev) =>
+        applyCredentialLoad(prev, kind, { ok: false, errorCode: parseErrorCode(error) }, true),
+      );
+    }
+  }
 
   /// 标签拖动排序与右键重命名
 
@@ -884,12 +928,11 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
       return false;
     }
     try {
+      // R03：仅原认证方式未变且该方式凭据未编辑时传 null 保留原值；其余显式写入或清除。
+      const passwordArg = savePasswordArg(managerCredentialsRef.current, bookmark, bookmark.authKind);
       const saved = await invoke<Bookmark>("save_bookmark", {
         bookmark,
-        // 未动过的旧口令交给宿主保留，只有主动清空或切换至代理认证才删除。
-        password: bookmark.authKind === "agent"
-          ? ""
-          : bookmark.id && !passwordEdited.current ? null : managerPassword,
+        password: passwordArg,
       });
       setBookmarks((prev) => {
         const index = prev.findIndex((item) => item.id === saved.id);
@@ -900,7 +943,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
       });
       editSeq.current += 1;
       setManagerDraft(emptyBookmark());
-      setManagerPassword("");
+      resetManagerCredentials();
       setManagerError("");
       return true;
     } catch (error) {
@@ -917,7 +960,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
       if (managerDraftRef.current.id === id) {
         editSeq.current += 1;
         setManagerDraft(emptyBookmark());
-        setManagerPassword("");
+        resetManagerCredentials();
         setManagerError("");
       }
       return { ok: true, removedIds: [id] };
@@ -926,20 +969,17 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
     }
   }
 
-  /// 编辑主机：装载草稿并读取已保存的密码/口令
+  /// 编辑主机：装载草稿并按原认证方式读取已保存的凭据
   async function editBookmark(bookmark: Bookmark) {
     const seq = ++editSeq.current;
-    passwordEdited.current = false;
     setManagerDraft({ ...bookmark, tags: [...bookmark.tags], hops: [...bookmark.hops] });
     setManagerError("");
-    setManagerPassword("");
-    if (!bookmark.hasPassword) return;
-    try {
-      const plain = await invoke<string>("get_bookmark_password", { id: bookmark.id });
-      if (editSeq.current === seq) setManagerPassword(plain);
-    } catch {
-      // 读取失败时输入框留空，未编辑就保存仍保留原凭据。
-      if (editSeq.current === seq) setManagerPassword("");
+    const base = initialCredentialState(bookmark);
+    const activation = activateAuthKind(base, null, bookmark.authKind, bookmark);
+    managerCredentialsRef.current = activation.state;
+    setManagerCredentials(activation.state);
+    if (activation.load && (bookmark.authKind === "password" || bookmark.authKind === "key")) {
+      void loadManagerCredential(bookmark.id, bookmark.authKind, seq);
     }
   }
 
@@ -978,7 +1018,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
         editSeq.current += 1;
         if (!failed) {
           setManagerDraft(emptyBookmark());
-          setManagerPassword("");
+          resetManagerCredentials();
           setManagerError("");
         }
       } else if (folder && draft.category === folder && !nextFolders?.includes(folder) &&
@@ -1133,7 +1173,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
     pendingPaneRef.current = null;
     editSeq.current += 1;
     setManagerDraft(emptyBookmark());
-    setManagerPassword("");
+    resetManagerCredentials();
     setManagerError("");
     setShowManager(false);
   }
@@ -1246,7 +1286,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
     if (!pane || pane.connection !== null) return;
     pendingPaneRef.current = { tabId, paneId: pane.id };
     setManagerDraft(emptyBookmark());
-    setManagerPassword("");
+    resetManagerCredentials();
     setManagerError("");
     setManagerStartNew(false);
     setShowManager(true);
@@ -1370,7 +1410,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
           event.preventDefault();
           if (showManager) return;
           setManagerDraft(emptyBookmark());
-          setManagerPassword("");
+          resetManagerCredentials();
           setManagerError("");
           setManagerStartNew(false);
           pendingPaneRef.current = null;
@@ -1462,6 +1502,8 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
     tabMenu !== null ||
     (renamingId !== null && tabs.some((tab) => tab.id === renamingId));
 
+  const managerCredentialDraft = credentialDraftFor(managerCredentials, managerDraft.authKind);
+
   return (
     <LanguageContext.Provider value={lang}>
     <div className="app" data-fullscreen={isFullscreen ? "1" : undefined}>
@@ -1491,7 +1533,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
                 // 管理器已打开时不重复初始化，保留当前编辑身份与草稿（工具栏未被遮罩覆盖）
                 if (showManager) return;
                 setManagerDraft(emptyBookmark());
-                setManagerPassword("");
+                resetManagerCredentials();
                 setManagerError("");
                 setManagerStartNew(false);
                 pendingPaneRef.current = null;
@@ -1843,7 +1885,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
                 onNewHost={() => {
                   editSeq.current += 1;
                   setManagerDraft(emptyBookmark());
-                  setManagerPassword("");
+                  resetManagerCredentials();
                   setManagerError("");
                   setManagerStartNew(true);
                   pendingPaneRef.current = null;
@@ -1883,16 +1925,38 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
                 bookmarks={bookmarks}
                 folders={folders}
                 draft={managerDraft}
-                password={managerPassword}
+                password={managerCredentialDraft.value}
+                credentialStatus={managerCredentialDraft.status}
+                credentialErrorCode={managerCredentialDraft.errorCode}
                 error={managerError}
                 onDraft={(bookmark) => {
+                  const prevKind = managerDraftRef.current.authKind;
+                  managerDraftRef.current = bookmark;
                   setManagerDraft(bookmark);
                   setManagerError("");
+                  if (bookmark.authKind !== prevKind) {
+                    editSeq.current += 1;
+                    const activation = activateAuthKind(
+                      managerCredentialsRef.current,
+                      prevKind,
+                      bookmark.authKind,
+                      bookmark,
+                    );
+                    managerCredentialsRef.current = activation.state;
+                    setManagerCredentials(activation.state);
+                    if (
+                      activation.load &&
+                      (bookmark.authKind === "password" || bookmark.authKind === "key")
+                    ) {
+                      void loadManagerCredential(bookmark.id, bookmark.authKind, editSeq.current);
+                    }
+                  }
                 }}
                 onPassword={(value) => {
                   editSeq.current += 1;
-                  passwordEdited.current = true;
-                  setManagerPassword(value);
+                  const kind = managerDraftRef.current.authKind;
+                  if (kind === "agent") return;
+                  updateManagerCredentials((prev) => editCredential(prev, kind, value));
                 }}
                 onSave={saveBookmark}
                 onDelete={removeBookmark}
@@ -1907,13 +1971,13 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
                 onCancelEdit={() => {
                   editSeq.current += 1;
                   setManagerDraft(emptyBookmark());
-                  setManagerPassword("");
+                  resetManagerCredentials();
                   setManagerError("");
                 }}
                 onNewHost={(category) => {
                   editSeq.current += 1;
                   setManagerDraft({ ...emptyBookmark(), category: category ?? "" });
-                  setManagerPassword("");
+                  resetManagerCredentials();
                   setManagerError("");
                 }}
                 onExport={() => setShowExport(true)}

@@ -463,3 +463,49 @@ extension TerminalSession {
         try? scCheck(&res)
     }
 }
+
+// MARK: - SSH 连接测试桥接（独立请求；C ABI 契约见 common/events.schema.json 与 squall_core.h）
+
+enum SshTestBridge {
+    typealias EventCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, Int) -> Void
+
+    /// 启动测试请求；回调可能在返回前触发，调用方须预先持有 user 上下文。
+    nonisolated static func start(requestId: String, cfgJson: String,
+                                  callback: @escaping EventCallback,
+                                  user: UnsafeMutableRawPointer?) throws {
+        var res = requestId.withCString { idPtr in
+            cfgJson.withCString { cfgPtr in
+                sc_ssh_test_start(idPtr, cfgPtr, callback, user)
+            }
+        }
+        try scCheck(&res)
+    }
+
+    /// 仅本次信任或拒绝当前主机指纹提示；不写 known_hosts。
+    nonisolated static func confirmHostKey(requestId: String, promptId: UInt64, accept: Bool) throws {
+        var res = requestId.withCString { idPtr in
+            sc_ssh_test_confirm_host_key(idPtr, promptId, accept)
+        }
+        try scCheck(&res)
+    }
+
+    /// 按提示问题顺序提交验证回答（零问题提交空数组）。
+    nonisolated static func answer(requestId: String, promptId: UInt64, responses: [String]) throws {
+        let data = try JSONEncoder().encode(responses)
+        let text = String(data: data, encoding: .utf8) ?? "[]"
+        var res = requestId.withCString { idPtr in
+            text.withCString { answerPtr in
+                sc_ssh_test_answer(idPtr, promptId, answerPtr)
+            }
+        }
+        try scCheck(&res)
+    }
+
+    /// 关闭/释放测试请求；返回后回调静默，重复调用安全。
+    nonisolated static func close(requestId: String) {
+        var res = requestId.withCString { idPtr in
+            sc_ssh_test_close(idPtr)
+        }
+        try? scCheck(&res)
+    }
+}

@@ -6,6 +6,7 @@
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
+use squall_core::ssh::{SshAuth, SshConfig, SshHop};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
@@ -310,6 +311,50 @@ pub struct QuickData {
     pub folders: Vec<QuickCommandFolder>,
 }
 
+/// 测试装配失败：在拨号前给出可定位的配置/凭据诊断（`ssh_test_result` 的 diagnostic 与平铺节点字段）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestConfigError {
+    pub code: i32,
+    pub kind: &'static str,
+    pub role: &'static str,
+    pub hop_index: Option<u32>,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub auth_method: Option<&'static str>,
+    pub key_reason: Option<&'static str>,
+    pub detail: Option<&'static str>,
+}
+
+impl TestConfigError {
+    /// `diagnostic` 对象（`common/events.schema.json` 的 `ssh_diagnostic`）。
+    pub fn diagnostic_json(&self) -> Value {
+        let mut map = serde_json::Map::new();
+        map.insert("code".into(), serde_json::json!(self.code));
+        map.insert("kind".into(), serde_json::json!(self.kind));
+        map.insert("stage".into(), serde_json::json!("config"));
+        map.insert("role".into(), serde_json::json!(self.role));
+        if let Some(index) = self.hop_index {
+            map.insert("hop_index".into(), serde_json::json!(index));
+        }
+        if let Some(host) = self.host.as_deref().filter(|host| !host.is_empty()) {
+            map.insert("host".into(), serde_json::json!(host));
+        }
+        if let Some(port) = self.port {
+            map.insert("port".into(), serde_json::json!(port));
+        }
+        if let Some(method) = self.auth_method {
+            map.insert("auth_method".into(), serde_json::json!(method));
+        }
+        if let Some(reason) = self.key_reason {
+            map.insert("key_reason".into(), serde_json::json!(reason));
+        }
+        if let Some(detail) = self.detail {
+            map.insert("detail".into(), serde_json::json!(detail));
+        }
+        Value::Object(map)
+    }
+}
+
 pub struct Store {
     dir: PathBuf,
     bookmarks: Mutex<Vec<Bookmark>>,
@@ -355,6 +400,12 @@ impl Store {
             quick: Mutex::new(quick),
             secret_ready,
         }
+    }
+
+    /// 测试注入原始书签（绕过保存过滤，用于构造循环/失效引用与损坏密文）。
+    #[cfg(test)]
+    pub(crate) fn push_raw_bookmark(&self, bookmark: Bookmark) {
+        self.bookmarks.lock().unwrap().push(bookmark);
     }
 
     pub fn list_tunnels(&self) -> Vec<TunnelConfig> {
@@ -537,13 +588,14 @@ impl Store {
             item.hops = hops;
         }
 
+        // 认证方式切换不得跨方式继承密文（R03）：只有已存在书签、认证方式未变且未提交新值时才保留原凭据。
         let existing_secret = self
             .bookmarks
             .lock()
             .unwrap()
             .iter()
             .find(|b| b.id == item.id)
-            .and_then(|b| b.secret.clone());
+            .map(|b| (b.auth_kind.clone(), b.secret.clone()));
         match password {
             Some(pw) => {
                 if item.auth_kind == "agent" || pw.is_empty() {
@@ -557,7 +609,12 @@ impl Store {
                     item.secret = Some(blob);
                 }
             }
-            None => item.secret = existing_secret,
+            None => {
+                item.secret = match existing_secret {
+                    Some((kind, secret)) if kind == item.auth_kind && item.auth_kind != "agent" => secret,
+                    _ => None,
+                };
+            }
         }
         item.has_password = item.secret.is_some();
         // 连接历史本机维护：编辑保存一律沿用既有值（前端草稿不参与，避免丢字段清零）
@@ -582,17 +639,25 @@ impl Store {
         Ok(result)
     }
 
-    pub fn bookmark_password(&self, id: &str) -> Result<String, String> {
-        let items = self.bookmarks.lock().unwrap();
-        let item = items
-            .iter()
-            .find(|b| b.id == id)
-            .ok_or_else(|| "书签不存在".to_string())?;
-        let blob = item
-            .secret
-            .as_ref()
-            .ok_or_else(|| "该主机未保存密码".to_string())?;
-        let plain = squall_core::secret::decrypt(blob).map_err(|e| e.message)?;
+    /// 读取已存目标凭据：空串表示确认未保存，读取或解密失败以带错误码的拒绝表示（R02）。
+    pub fn bookmark_password(&self, id: &str) -> Result<String, squall_core::error::ScError> {
+        use squall_core::error::codes;
+        let blob = {
+            let items = self.bookmarks.lock().unwrap();
+            let item = items
+                .iter()
+                .find(|b| b.id == id)
+                .ok_or_else(|| squall_core::error::ScError::new(codes::INVALID_ARG, "书签不存在"))?;
+            if item.auth_kind == "agent" {
+                return Ok(String::new());
+            }
+            match item.secret.as_ref() {
+                Some(blob) => blob.clone(),
+                // 确认未保存：空串不是读取错误
+                None => return Ok(String::new()),
+            }
+        };
+        let plain = squall_core::secret::decrypt(&blob)?;
         Ok(plain.as_str().to_string())
     }
 
@@ -804,6 +869,172 @@ impl Store {
             .map(|plain| plain.as_str().to_string())
             .unwrap_or_default()
     }
+    // MARK: - 连接测试装配（严格跳板校验 + 凭据读取错误定位）
+
+    /// 按测试请求装配 cfg_json：目标使用表单当前认证方式的值，跳板使用各自保存的凭据。
+    /// 原始跳板先按当前递归路径严格校验，再按 Windows 正式连接顺序全局去重展开；
+    /// 无效引用、成环、私钥读取和凭据解密失败都在拨号前返回诊断。
+    pub fn test_ssh_cfg_json(
+        &self,
+        target: &Bookmark,
+        target_credential: &str,
+    ) -> Result<String, TestConfigError> {
+        self.assemble_ssh_test(
+            target,
+            target_credential,
+            &squall_core::platform::home_dir,
+            &|blob| squall_core::secret::decrypt(blob).map(|plain| plain.as_str().to_string()),
+        )
+    }
+
+    fn assemble_ssh_test(
+        &self,
+        target: &Bookmark,
+        target_credential: &str,
+        home_dir: &dyn Fn() -> Option<PathBuf>,
+        decrypt: &dyn Fn(&str) -> Result<String, squall_core::error::ScError>,
+    ) -> Result<String, TestConfigError> {
+        use squall_core::error::codes;
+        let all = self.bookmarks.lock().unwrap().clone();
+        let settings = self.settings.lock().unwrap().clone();
+
+        let target_host = target.host.trim().to_string();
+        let target_port = if target.port == 0 { 22 } else { target.port };
+        if target_host.is_empty() {
+            return Err(TestConfigError {
+                code: codes::INVALID_CONFIG,
+                kind: "invalid_config",
+                role: "target",
+                hop_index: None,
+                host: None,
+                port: Some(target_port),
+                auth_method: None,
+                key_reason: None,
+                detail: Some("主机不能为空"),
+            });
+        }
+
+        // 1) 校验未过滤的原始跳板选择：空槽忽略，失效引用与回到当前递归路径的引用阻止拨号。
+        let mut path: Vec<String> = Vec::new();
+        if !target.id.trim().is_empty() {
+            path.push(target.id.trim().to_string());
+        }
+        if let Err(problem) = validate_hop_selection(&target.hops, &all, &mut path, None) {
+            return Err(hop_problem_error(&problem, &all, target));
+        }
+
+        // 2) 按 Windows 正常连接顺序展开：被引用书签自身跳板先行，全局集合去重。
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut expanded: Vec<&Bookmark> = Vec::new();
+        expand_test_hops(&target.hops, &all, &mut visited, &mut expanded);
+
+        let target_auth = test_auth(
+            target,
+            Some(target_credential),
+            "target",
+            None,
+            &target_host,
+            target_port,
+            home_dir,
+            decrypt,
+        )?;
+
+        let mut hops = Vec::with_capacity(expanded.len());
+        for (index, hop) in expanded.iter().enumerate() {
+            let hop_index = (index + 1) as u32;
+            let host = hop.host.trim().to_string();
+            let port = if hop.port == 0 { 22 } else { hop.port };
+            if host.is_empty() {
+                return Err(TestConfigError {
+                    code: codes::INVALID_CONFIG,
+                    kind: "invalid_config",
+                    role: "hop",
+                    hop_index: Some(hop_index),
+                    host: None,
+                    port: Some(port),
+                    auth_method: None,
+                    key_reason: None,
+                    detail: Some("主机不能为空"),
+                });
+            }
+            let auth = test_auth(
+                hop,
+                None,
+                "hop",
+                Some(hop_index),
+                &host,
+                port,
+                home_dir,
+                decrypt,
+            )?;
+            hops.push(SshHop {
+                host,
+                port: Some(port),
+                username: hop.username.clone(),
+                auth,
+                known_hosts_path: None,
+            });
+        }
+
+        let proxy = if settings.global_proxy {
+            let own = target.proxy.trim();
+            if !own.is_empty() {
+                Some(own.to_string())
+            } else if !settings.default_proxy.trim().is_empty() {
+                Some(settings.default_proxy.trim().to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let keepalive_ms = target
+            .keepalive_interval
+            .filter(|secs| *secs > 0)
+            .map(|secs| u64::from(secs) * 1000)
+            .unwrap_or(settings.keepalive_interval);
+        // 直接序列化核心配置，避免逐层构造 JSON 时反复复制凭据。
+        #[derive(Serialize)]
+        struct TestConfig {
+            kind: &'static str,
+            cols: u16,
+            rows: u16,
+            ssh_ready_timeout: u64,
+            keepalive_interval_ms: u64,
+            keepalive_count_max: u32,
+            ssh: SshConfig,
+        }
+        let cfg = TestConfig {
+            kind: "ssh",
+            cols: 80,
+            rows: 24,
+            ssh_ready_timeout: settings.ssh_ready_timeout,
+            keepalive_interval_ms: keepalive_ms,
+            keepalive_count_max: settings.keepalive_count,
+            ssh: SshConfig {
+                host: target_host,
+                port: Some(target_port),
+                username: target.username.trim().to_owned(),
+                auth: target_auth,
+                term: settings.terminal_type,
+                hops,
+                proxy,
+                known_hosts_path: None,
+            },
+        };
+        serde_json::to_string(&cfg).map_err(|_| TestConfigError {
+            code: codes::INVALID_CONFIG,
+            kind: "invalid_config",
+            role: "target",
+            hop_index: None,
+            host: None,
+            port: None,
+            auth_method: None,
+            key_reason: None,
+            detail: Some("连接配置无效"),
+        })
+    }
+
 
     // MARK: - 导出 / 导入（与 macOS 方案 B 文件格式一致）
 
@@ -1071,6 +1302,180 @@ impl Store {
     }
 }
 
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum HopSelectionError {
+    Missing,
+    Cycle,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct HopProblem {
+    kind: HopSelectionError,
+    /// 包含问题引用的节点 id；`None` 表示目标自身的跳板选择。
+    parent: Option<String>,
+}
+
+/// 严格校验原始跳板选择：空槽忽略，失效引用与回到当前递归路径的书签阻止拨号。
+fn validate_hop_selection(
+    ids: &[String],
+    all: &[Bookmark],
+    path: &mut Vec<String>,
+    parent: Option<&str>,
+) -> Result<(), HopProblem> {
+    for raw in ids {
+        let id = raw.trim();
+        if id.is_empty() {
+            continue;
+        }
+        if path.iter().any(|item| item == id) {
+            return Err(HopProblem {
+                kind: HopSelectionError::Cycle,
+                parent: parent.map(str::to_string),
+            });
+        }
+        let Some(hop) = all.iter().find(|bookmark| bookmark.id == id) else {
+            return Err(HopProblem {
+                kind: HopSelectionError::Missing,
+                parent: parent.map(str::to_string),
+            });
+        };
+        path.push(id.to_string());
+        let result = validate_hop_selection(&hop.hops, all, path, Some(&hop.id));
+        path.pop();
+        result?;
+    }
+    Ok(())
+}
+
+/// Windows 正式连接顺序：被引用书签自身的跳板先展开，全局集合去重。
+fn expand_test_hops<'a>(
+    ids: &[String],
+    all: &'a [Bookmark],
+    visited: &mut HashSet<String>,
+    out: &mut Vec<&'a Bookmark>,
+) {
+    for raw in ids {
+        let id = raw.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let Some(hop) = all.iter().find(|bookmark| bookmark.id == id) else {
+            continue;
+        };
+        if !visited.insert(id.to_string()) {
+            continue;
+        }
+        expand_test_hops(&hop.hops, all, visited, out);
+        out.push(hop);
+    }
+}
+
+/// 跳板校验失败定位到包含问题引用的节点，`hop_index` 取实际展开顺序。
+fn hop_problem_error(problem: &HopProblem, all: &[Bookmark], target: &Bookmark) -> TestConfigError {
+    use squall_core::error::codes;
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut expanded: Vec<&Bookmark> = Vec::new();
+    expand_test_hops(&target.hops, all, &mut visited, &mut expanded);
+    let (role, hop_index, host, port) = match problem.parent.as_deref() {
+        None => (
+            "target",
+            None,
+            Some(target.host.trim().to_string()),
+            Some(if target.port == 0 { 22 } else { target.port }),
+        ),
+        Some(parent_id) => {
+            let index = expanded
+                .iter()
+                .position(|hop| hop.id == parent_id)
+                .map(|position| (position + 1) as u32);
+            let parent = all.iter().find(|bookmark| bookmark.id == parent_id);
+            (
+                "hop",
+                index,
+                parent.map(|bookmark| bookmark.host.trim().to_string()),
+                parent.map(|bookmark| if bookmark.port == 0 { 22 } else { bookmark.port }),
+            )
+        }
+    };
+    TestConfigError {
+        code: codes::INVALID_CONFIG,
+        kind: "invalid_config",
+        role,
+        hop_index,
+        host,
+        port,
+        auth_method: None,
+        key_reason: None,
+        detail: Some(match problem.kind {
+            HopSelectionError::Missing => "跳板引用失效",
+            HopSelectionError::Cycle => "跳板链引用成环",
+        }),
+    }
+}
+
+/// 单节点认证装配：目标用显式表单值，跳板用书签已存密文；Agent 不携带表单秘密。
+#[allow(clippy::too_many_arguments)]
+fn test_auth(
+    bookmark: &Bookmark,
+    explicit_credential: Option<&str>,
+    role: &'static str,
+    hop_index: Option<u32>,
+    host: &str,
+    port: u16,
+    home_dir: &dyn Fn() -> Option<PathBuf>,
+    decrypt: &dyn Fn(&str) -> Result<String, squall_core::error::ScError>,
+) -> Result<SshAuth, TestConfigError> {
+    use squall_core::error::codes;
+    let auth_method = match bookmark.auth_kind.as_str() {
+        "agent" => return Ok(SshAuth::Agent),
+        "key" => "key",
+        _ => "password",
+    };
+    let mut auth = if auth_method == "key" {
+        SshAuth::Key {
+            private_key: read_private_key(bookmark.key_path.as_deref().unwrap_or_default(), home_dir)
+                .map_err(|reason| TestConfigError {
+                    code: codes::LOCAL_IO,
+                    kind: "key_read",
+                    role,
+                    hop_index,
+                    host: Some(host.to_string()),
+                    port: Some(port),
+                    auth_method: Some("key"),
+                    key_reason: Some(reason),
+                    detail: Some("读取私钥失败"),
+                })?,
+            passphrase: None,
+        }
+    } else {
+        SshAuth::Password { password: String::new() }
+    };
+    let credential = match explicit_credential {
+        Some(value) => value.to_string(),
+        None => match bookmark.secret.as_deref() {
+            // 确认未保存：按无已存凭据处理，允许无需口令的私钥
+            None => String::new(),
+            Some(blob) => decrypt(blob).map_err(|err| TestConfigError {
+                code: err.code,
+                kind: "credential_read",
+                role,
+                hop_index,
+                host: Some(host.to_string()),
+                port: Some(port),
+                auth_method: Some(auth_method),
+                key_reason: None,
+                detail: Some("读取本地凭据失败"),
+            })?,
+        },
+    };
+    match &mut auth {
+        SshAuth::Key { passphrase, .. } if !credential.is_empty() => *passphrase = Some(credential),
+        SshAuth::Password { password } => *password = credential,
+        _ => {}
+    }
+    Ok(auth)
+}
 
 fn norm_key(host: &str, port: u16, user: &str) -> String {
     format!(
@@ -1607,6 +2012,524 @@ mod tests {
         assert_eq!(data.commands.len(), 1);
         assert_eq!(data.commands[0].name, "新名");
         assert!(!data.commands[0].append_nl);
+        cleanup(&store);
+    }
+
+    /// 测试用隔离存储：预置 device-id，避免读取真实机器标识。
+    fn test_store(tag: &str) -> Store {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("store-tests")
+            .join(format!("{tag}-{}", new_id()));
+        let _ = fs::create_dir_all(&dir);
+        fs::write(dir.join("device-id"), "fixture-device").unwrap();
+        Store::open(dir)
+    }
+
+    /// 绕过保存过滤直接写入存储，用于构造循环与失效引用。
+    fn put_raw(store: &Store, bookmark: Bookmark) {
+        store.bookmarks.lock().unwrap().push(bookmark);
+    }
+
+    fn draft_target(host: &str) -> Bookmark {
+        let mut bookmark = sample_bookmark(host);
+        bookmark.id = String::new();
+        bookmark
+    }
+
+    fn stored_secret(store: &Store, id: &str) -> Option<String> {
+        store
+            .bookmarks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|b| b.id == id)
+            .and_then(|b| b.secret.clone())
+    }
+
+    #[test]
+    fn 保存复核认证方式禁止跨方式继承密文() {
+        let store = test_store("auth-switch");
+        let mut item = sample_bookmark("10.0.0.10");
+        item.auth_kind = "password".into();
+        let saved = store.save_bookmark(item, Some("pw-secret".into())).unwrap();
+        let id = saved.id.clone();
+        assert!(saved.secret.is_none());
+        assert!(stored_secret(&store, &id).is_some());
+
+        // 同方式且未提交新值：保留原密文
+        let mut draft = store
+            .list_bookmarks()
+            .into_iter()
+            .find(|b| b.id == id)
+            .unwrap();
+        store.save_bookmark(draft.clone(), None).unwrap();
+        let kept = stored_secret(&store, &id);
+        assert!(kept.is_some());
+
+        // 切到私钥且传 None：禁止继承密码密文
+        draft.auth_kind = "key".into();
+        draft.key_path = Some("~/id_ed25519".into());
+        store.save_bookmark(draft.clone(), None).unwrap();
+        assert!(stored_secret(&store, &id).is_none());
+
+        // 私钥口令写入、保留与清空
+        store
+            .save_bookmark(draft.clone(), Some("pass-secret".into()))
+            .unwrap();
+        let key_secret = stored_secret(&store, &id);
+        assert!(key_secret.is_some());
+        store.save_bookmark(draft.clone(), None).unwrap();
+        assert_eq!(stored_secret(&store, &id), key_secret);
+
+        // 切到 Agent：即使传入值也清除
+        let mut agent = draft.clone();
+        agent.auth_kind = "agent".into();
+        store
+            .save_bookmark(agent.clone(), Some("ignored".into()))
+            .unwrap();
+        assert!(stored_secret(&store, &id).is_none());
+
+        // 切回密码且传 None：没有同方式原值，保持未保存
+        let mut back = agent.clone();
+        back.auth_kind = "password".into();
+        store.save_bookmark(back.clone(), None).unwrap();
+        assert!(stored_secret(&store, &id).is_none());
+
+        // 显式写入新值，空串清除
+        store
+            .save_bookmark(back.clone(), Some("new-pw".into()))
+            .unwrap();
+        assert!(stored_secret(&store, &id).is_some());
+        store.save_bookmark(back, Some(String::new())).unwrap();
+        assert!(stored_secret(&store, &id).is_none());
+        cleanup(&store);
+    }
+
+    #[test]
+    fn 读取目标凭据区分未保存与读取失败() {
+        let store = test_store("credential-read");
+        let plain = sample_bookmark("10.0.0.11");
+        let id = plain.id.clone();
+        store.save_bookmark(plain, None).unwrap();
+        // 确认未保存返回空串而不是拒绝
+        assert_eq!(store.bookmark_password(&id).unwrap(), "");
+
+        let mut agent = sample_bookmark("10.0.0.12");
+        agent.auth_kind = "agent".into();
+        let agent_id = agent.id.clone();
+        store.save_bookmark(agent, None).unwrap();
+        assert_eq!(store.bookmark_password(&agent_id).unwrap(), "");
+
+        // 密文损坏时以带本地错误码的拒绝返回
+        store
+            .bookmarks
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|b| b.id == id)
+            .unwrap()
+            .secret = Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==".into());
+        let err = store.bookmark_password(&id).unwrap_err();
+        assert_eq!(err.code, squall_core::error::codes::SECRET_DECRYPT_FAILED);
+
+        assert_eq!(
+            store.bookmark_password("missing-id").unwrap_err().code,
+            squall_core::error::codes::INVALID_ARG
+        );
+        cleanup(&store);
+    }
+
+    #[test]
+    fn 测试装配严格校验原始跳板并按正式顺序展开() {
+        let store = test_store("test-hops");
+        let mut a = sample_bookmark("hop-a");
+        a.id = "hop-a".into();
+        a.auth_kind = "agent".into();
+        store.save_bookmark(a.clone(), None).unwrap();
+        let mut b = sample_bookmark("hop-b");
+        b.id = "hop-b".into();
+        b.auth_kind = "agent".into();
+        b.hops = vec![a.id.clone()];
+        store.save_bookmark(b.clone(), None).unwrap();
+        let mut c = sample_bookmark("hop-c");
+        c.id = "hop-c".into();
+        c.auth_kind = "agent".into();
+        c.hops = vec![a.id.clone()];
+        store.save_bookmark(c.clone(), None).unwrap();
+
+        let dir = store.dir.clone();
+        let home = || Some(dir.clone());
+        let no_decrypt = |_blob: &str| -> Result<String, squall_core::error::ScError> {
+            panic!("目标与 Agent 跳板不应读取已存密文")
+        };
+
+        // 不同分支共用跳板：Windows 全局去重，按被引用书签自身跳板先行展开
+        let mut target = draft_target("target.example");
+        target.hops = vec![b.id.clone(), c.id.clone()];
+        let cfg: Value = serde_json::from_str(
+            &store
+                .assemble_ssh_test(&target, "", &home, &no_decrypt)
+                .unwrap(),
+        )
+        .unwrap();
+        let hosts: Vec<_> = cfg["ssh"]["hops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hop| hop["host"].as_str().unwrap())
+            .collect();
+        assert_eq!(hosts, ["hop-a", "hop-b", "hop-c"]);
+
+        // 同层重复与空槽：空槽忽略，重复项按全局去重只保留一次
+        let mut duplicated = draft_target("target.example");
+        duplicated.hops = vec![String::new(), a.id.clone(), "  ".into(), a.id.clone()];
+        let cfg: Value = serde_json::from_str(
+            &store
+                .assemble_ssh_test(&duplicated, "", &home, &no_decrypt)
+                .unwrap(),
+        )
+        .unwrap();
+        let hosts: Vec<_> = cfg["ssh"]["hops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hop| hop["host"].as_str().unwrap())
+            .collect();
+        assert_eq!(hosts, ["hop-a"]);
+
+        // 失效引用：目标自身的选择指出目标节点
+        let mut broken = draft_target("target.example");
+        broken.hops = vec![a.id.clone(), "ghost".into()];
+        let err = store
+            .assemble_ssh_test(&broken, "", &home, &no_decrypt)
+            .unwrap_err();
+        assert_eq!(err.code, squall_core::error::codes::INVALID_CONFIG);
+        assert_eq!(err.kind, "invalid_config");
+        assert_eq!(err.role, "target");
+        assert_eq!(err.hop_index, None);
+        assert_eq!(err.host.as_deref(), Some("target.example"));
+        assert_eq!(err.detail, Some("跳板引用失效"));
+
+        // 嵌套失效引用：指出包含问题引用的跳板
+        let mut inner_missing = sample_bookmark("hop-broken");
+        inner_missing.id = "hop-broken".into();
+        inner_missing.auth_kind = "agent".into();
+        inner_missing.hops = vec!["ghost".into()];
+        put_raw(&store, inner_missing);
+        let mut nested = draft_target("target.example");
+        nested.hops = vec!["hop-broken".into()];
+        let err = store
+            .assemble_ssh_test(&nested, "", &home, &no_decrypt)
+            .unwrap_err();
+        assert_eq!(err.kind, "invalid_config");
+        assert_eq!(err.role, "hop");
+        assert_eq!(err.hop_index, Some(1));
+        assert_eq!(err.host.as_deref(), Some("hop-broken"));
+        assert_eq!(err.detail, Some("跳板引用失效"));
+
+        // 真实循环 B↔C：即使全局去重会掩盖，也必须在测试拨号前阻止
+        let mut cyc1 = sample_bookmark("cycle-1");
+        cyc1.id = "cycle-1".into();
+        cyc1.auth_kind = "agent".into();
+        cyc1.hops = vec!["cycle-2".into()];
+        let mut cyc2 = sample_bookmark("cycle-2");
+        cyc2.id = "cycle-2".into();
+        cyc2.auth_kind = "agent".into();
+        cyc2.hops = vec!["cycle-1".into()];
+        put_raw(&store, cyc1);
+        put_raw(&store, cyc2);
+        let mut cyclic = draft_target("target.example");
+        cyclic.hops = vec!["cycle-1".into()];
+        let err = store
+            .assemble_ssh_test(&cyclic, "", &home, &no_decrypt)
+            .unwrap_err();
+        assert_eq!(err.code, squall_core::error::codes::INVALID_CONFIG);
+        assert_eq!(err.kind, "invalid_config");
+        assert_eq!(err.role, "hop");
+        // 展开顺序为 cycle-2、cycle-1；指出被回到路径的引用所在节点 cycle-2
+        assert_eq!(err.hop_index, Some(1));
+        assert_eq!(err.host.as_deref(), Some("cycle-2"));
+        assert_eq!(err.detail, Some("跳板链引用成环"));
+
+        // 目标自身回环：当前递归路径从目标开始
+        let mut self_cycle = sample_bookmark("self");
+        self_cycle.id = "self-target".into();
+        self_cycle.auth_kind = "agent".into();
+        self_cycle.hops = vec!["self-target".into()];
+        let err = store
+            .assemble_ssh_test(&self_cycle, "", &home, &no_decrypt)
+            .unwrap_err();
+        assert_eq!(err.role, "target");
+        assert_eq!(err.host.as_deref(), Some("self"));
+        assert_eq!(err.detail, Some("跳板链引用成环"));
+        cleanup(&store);
+    }
+
+    #[test]
+    fn 测试装配目标使用当前表单值不回退已存凭据() {
+        let store = test_store("test-target-cred");
+        let dir = key_test_dir();
+        let key_file = dir.join("id_test");
+        fs::write(&key_file, "KEYDATA").unwrap();
+        let home = || Some(dir.clone());
+        let no_decrypt = |_blob: &str| -> Result<String, squall_core::error::ScError> {
+            panic!("目标凭据不应读取已存密文")
+        };
+        let mut target = sample_bookmark("10.0.0.20");
+        target.id = "existing-target".into();
+        target.auth_kind = "password".into();
+        target.secret = Some("stale-ciphertext".into());
+
+        // 主动清空不回退到旧密码，口令首尾空白保留
+        let cfg: Value = serde_json::from_str(
+            &store
+                .assemble_ssh_test(&target, "", &home, &no_decrypt)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cfg["ssh"]["auth"], serde_json::json!({"Password": {"password": ""}}));
+        let cfg: Value = serde_json::from_str(
+            &store
+                .assemble_ssh_test(&target, "  new-pw  ", &home, &no_decrypt)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg["ssh"]["auth"],
+            serde_json::json!({"Password": {"password": "  new-pw  "}})
+        );
+
+        // 私钥：无口令不携带 passphrase，非空口令保留空白
+        let mut key_target = target.clone();
+        key_target.auth_kind = "key".into();
+        key_target.key_path = Some("~/id_test".into());
+        let cfg: Value = serde_json::from_str(
+            &store
+                .assemble_ssh_test(&key_target, "", &home, &no_decrypt)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg["ssh"]["auth"],
+            serde_json::json!({"Key": {"private_key": "KEYDATA"}})
+        );
+        let cfg: Value = serde_json::from_str(
+            &store
+                .assemble_ssh_test(&key_target, "  pp  ", &home, &no_decrypt)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cfg["ssh"]["auth"]["Key"]["passphrase"], "  pp  ");
+
+        // Agent 不携带表单秘密
+        let mut agent = target.clone();
+        agent.auth_kind = "agent".into();
+        let cfg: Value = serde_json::from_str(
+            &store
+                .assemble_ssh_test(&agent, "ignored-secret", &home, &no_decrypt)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cfg["ssh"]["auth"], serde_json::json!("Agent"));
+        fs::remove_dir_all(dir).unwrap();
+        cleanup(&store);
+    }
+
+    #[test]
+    fn 测试装配跳板凭据与私钥读取错误定位到展开跳数() {
+        let store = test_store("test-hop-errors");
+        let dir = key_test_dir();
+        let key_file = dir.join("hop_key");
+        fs::write(&key_file, "HOPKEY").unwrap();
+        let missing = "~/missing-key";
+        let home = || Some(dir.clone());
+        let decrypt = |blob: &str| -> Result<String, squall_core::error::ScError> {
+            match blob {
+                "blob-good" => Ok("s3cret".into()),
+                "blob-pass" => Ok("pp".into()),
+                "blob-bad" => Err(squall_core::error::ScError::new(
+                    squall_core::error::codes::SECRET_DECRYPT_FAILED,
+                    "凭据解密失败",
+                )),
+                _ => panic!("未预期的密文"),
+            }
+        };
+
+        // 目标私钥读取失败：定位目标且保留文件原因
+        let mut key_target = draft_target("target.example");
+        key_target.auth_kind = "key".into();
+        key_target.key_path = Some(missing.into());
+        let err = store
+            .assemble_ssh_test(&key_target, "", &home, &decrypt)
+            .unwrap_err();
+        assert_eq!(err.code, squall_core::error::codes::LOCAL_IO);
+        assert_eq!(err.kind, "key_read");
+        assert_eq!(err.role, "target");
+        assert_eq!(err.hop_index, None);
+        assert_eq!(err.key_reason, Some("notFound"));
+        assert_eq!(err.auth_method, Some("key"));
+        assert_eq!(err.host.as_deref(), Some("target.example"));
+
+        // 嵌套跳板凭据解密失败：拨号前指出展开后的跳数（inner 第 1 跳）
+        let mut inner = sample_bookmark("hop-inner");
+        inner.id = "cred-inner".into();
+        inner.auth_kind = "password".into();
+        inner.secret = Some("blob-bad".into());
+        let mut outer = sample_bookmark("hop-outer");
+        outer.id = "cred-outer".into();
+        outer.auth_kind = "agent".into();
+        outer.hops = vec![inner.id.clone()];
+        put_raw(&store, inner);
+        let outer_id = outer.id.clone();
+        put_raw(&store, outer);
+        let mut target = draft_target("target.example");
+        target.hops = vec![outer_id];
+        let err = store
+            .assemble_ssh_test(&target, "", &home, &decrypt)
+            .unwrap_err();
+        assert_eq!(err.code, squall_core::error::codes::SECRET_DECRYPT_FAILED);
+        assert_eq!(err.kind, "credential_read");
+        assert_eq!(err.role, "hop");
+        assert_eq!(err.hop_index, Some(1));
+        assert_eq!(err.host.as_deref(), Some("hop-inner"));
+        assert_eq!(err.port, Some(22));
+        assert_eq!(err.auth_method, Some("password"));
+
+        // 跳板私钥路径失败：定位对应跳板、保留 key_reason
+        let mut bad_key = sample_bookmark("hop-bad-key");
+        bad_key.id = "key-broken".into();
+        bad_key.auth_kind = "key".into();
+        bad_key.key_path = Some(missing.into());
+        bad_key.secret = None;
+        put_raw(&store, bad_key);
+        let mut target = draft_target("target.example");
+        target.hops = vec!["key-broken".into()];
+        let err = store
+            .assemble_ssh_test(&target, "", &home, &decrypt)
+            .unwrap_err();
+        assert_eq!(err.code, squall_core::error::codes::LOCAL_IO);
+        assert_eq!(err.kind, "key_read");
+        assert_eq!(err.role, "hop");
+        assert_eq!(err.hop_index, Some(1));
+        assert_eq!(err.key_reason, Some("notFound"));
+
+        // 确认未保存的跳板与可解密跳板：按无凭据/已读值装配
+        let mut unsaved = sample_bookmark("hop-unsaved");
+        unsaved.id = "unsaved".into();
+        unsaved.auth_kind = "password".into();
+        unsaved.secret = None;
+        put_raw(&store, unsaved);
+        let mut saved = sample_bookmark("hop-saved");
+        saved.id = "saved".into();
+        saved.auth_kind = "password".into();
+        saved.secret = Some("blob-good".into());
+        put_raw(&store, saved);
+        let mut key_hop = sample_bookmark("hop-key");
+        key_hop.id = "key-ok".into();
+        key_hop.auth_kind = "key".into();
+        key_hop.key_path = Some("~/hop_key".into());
+        key_hop.secret = Some("blob-pass".into());
+        put_raw(&store, key_hop);
+        let mut no_pass_key = sample_bookmark("hop-key-nopass");
+        no_pass_key.id = "key-nopass".into();
+        no_pass_key.auth_kind = "key".into();
+        no_pass_key.key_path = Some("~/hop_key".into());
+        no_pass_key.secret = None;
+        put_raw(&store, no_pass_key);
+
+        let mut target = draft_target("target.example");
+        target.hops = vec![
+            "unsaved".into(),
+            "saved".into(),
+            "key-ok".into(),
+            "key-nopass".into(),
+        ];
+        let cfg: Value = serde_json::from_str(
+            &store
+                .assemble_ssh_test(&target, "", &home, &decrypt)
+                .unwrap(),
+        )
+        .unwrap();
+        let hops = cfg["ssh"]["hops"].as_array().unwrap();
+        assert_eq!(hops.len(), 4);
+        assert_eq!(hops[0]["auth"], serde_json::json!({"Password": {"password": ""}}));
+        assert_eq!(hops[1]["auth"], serde_json::json!({"Password": {"password": "s3cret"}}));
+        assert_eq!(
+            hops[2]["auth"],
+            serde_json::json!({"Key": {"private_key": "HOPKEY", "passphrase": "pp"}})
+        );
+        assert_eq!(
+            hops[3]["auth"],
+            serde_json::json!({"Key": {"private_key": "HOPKEY"}})
+        );
+        fs::remove_dir_all(dir).unwrap();
+        cleanup(&store);
+    }
+
+    #[test]
+    fn 测试装配沿用代理与超时设置且不写书签() {
+        let store = test_store("test-settings");
+        let mut settings = store.settings();
+        settings.global_proxy = true;
+        settings.default_proxy = "http://default:8080".into();
+        settings.ssh_ready_timeout = 42_000;
+        settings.keepalive_interval = 15_000;
+        settings.keepalive_count = 4;
+        store.save_settings(settings).unwrap();
+        store.save_bookmark(sample_bookmark("seed"), None).unwrap();
+
+        let dir = store.dir.clone();
+        let home = || Some(dir.clone());
+        let no_decrypt = |_blob: &str| -> Result<String, squall_core::error::ScError> {
+            Ok(String::new())
+        };
+        let mut target = draft_target("target.example");
+        target.keepalive_interval = Some(5);
+        let cfg: Value = serde_json::from_str(
+            &store
+                .assemble_ssh_test(&target, "", &home, &no_decrypt)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cfg["ssh_ready_timeout"], 42_000);
+        assert_eq!(cfg["keepalive_interval_ms"], 5_000);
+        assert_eq!(cfg["keepalive_count_max"], 4);
+        assert_eq!(cfg["ssh"]["proxy"], "http://default:8080");
+
+        // 书签自带代理优先于全局默认代理
+        target.proxy = "socks5://own:1080".into();
+        let cfg: Value = serde_json::from_str(
+            &store
+                .assemble_ssh_test(&target, "", &home, &no_decrypt)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cfg["ssh"]["proxy"], "socks5://own:1080");
+
+        // 未开启全局代理时测试不携带代理
+        let mut settings = store.settings();
+        settings.global_proxy = false;
+        store.save_settings(settings).unwrap();
+        let cfg: Value = serde_json::from_str(
+            &store
+                .assemble_ssh_test(&target, "", &home, &no_decrypt)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(cfg["ssh"]["proxy"].is_null());
+
+        // 测试装配不写书签、凭据或主机密钥文件
+        let before = fs::read(dir.join("bookmarks.json")).unwrap();
+        let files_before = fs::read_dir(&dir).unwrap().count();
+        let _ = store
+            .assemble_ssh_test(&target, "", &home, &no_decrypt)
+            .unwrap();
+        let after = fs::read(dir.join("bookmarks.json")).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), files_before);
+        assert!(!dir.join("known_hosts").exists());
         cleanup(&store);
     }
 }

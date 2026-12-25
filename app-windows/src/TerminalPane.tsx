@@ -8,7 +8,8 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AuthPrompt, Connection, Envelope, HostKeyPrompt, PanePhase, TerminalThemeID } from "./types";
-import { handleSessionClosed, keyErrorText } from "./SshSessionEvents";
+import { CONTRACT_VER, handleSessionClosed, keyErrorText } from "./SshSessionEvents";
+import { normalizeDiagnostic } from "./SshDiagnostics";
 import "@xterm/xterm/css/xterm.css";
 
 /// 终端主题两套（取值对齐 macOS TerminalTheme：琥珀暗 / 纸白，勿手改数值）
@@ -73,8 +74,6 @@ type ReconnectPhase =
 
 const MAX_ATTEMPTS = 5;
 const RETRY_DELAYS = [1, 2, 4, 8, 16];
-/// 事件信封版本：不匹配只记日志，不硬拒（契约 2）
-const CONTRACT_VER = 4;
 
 type Props = {
   tabId: string;
@@ -577,11 +576,13 @@ export default function TerminalPane({
             const reason = String(payload.reason ?? envelope.reason ?? "");
             const code = Number(payload.code ?? envelope.code ?? 0);
             const message = String(payload.message ?? envelope.message ?? "");
+            const diagnostic = normalizeDiagnostic(payload.diagnostic);
             handleSessionClosed(
               {
                 reason,
                 code,
                 message,
+                diagnostic,
                 keyConnectionKind: connection.kind,
                 retryConnectionKind: connectionRef.current.kind,
                 autoReconnect: latestRef.current.autoReconnect,

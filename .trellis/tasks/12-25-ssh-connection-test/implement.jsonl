@@ -1,0 +1,11 @@
+{"file":".trellis/tasks/12-25-ssh-connection-test/research/建连与诊断现状.md","reason":"查看草稿、认证分界、取消回收与日志的基线依据"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"同步事件信封、C ABI 和双端入口"}
+{"file":".trellis/spec/core/ffi-and-session.md","reason":"遵循异步认证、提示和回调生命周期"}
+{"file":".trellis/spec/core/errors-and-events.md","reason":"保持错误码分段和诊断字段约束"}
+{"file":".trellis/spec/macos/c-abi-bridge.md","reason":"设计 Swift 回调接收与释放顺序"}
+{"file":".trellis/spec/macos/swiftui-and-state.md","reason":"处理表单状态、命中区和重复操作"}
+{"file":".trellis/spec/macos/storage.md","reason":"复用书签和凭据装配且不写入测试数据"}
+{"file":".trellis/spec/macos/l10n-and-theme.md","reason":"提供中英文结果与错误文案"}
+{"file":".trellis/spec/windows/tauri-host.md","reason":"处理异步命令、请求持有和窗口退出"}
+{"file":".trellis/spec/windows/persistence-and-types.md","reason":"核对未保存草稿及跨语言字段名"}
+{"file":".trellis/spec/windows/react-ui.md","reason":"隔离测试、终端组件和重连状态"}

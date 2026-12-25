@@ -18,6 +18,10 @@ registerHooks({
     if (specifier === "react") {
       return { url: reactStubUrl, shortCircuit: true };
     }
+    // 源码按打包器习惯省略 .ts 后缀；Node 类型剥离需显式补全。
+    if (specifier.startsWith(".") && !/\.[a-z]+$/i.test(specifier)) {
+      return nextResolve(`${specifier}.ts`, context);
+    }
     return nextResolve(specifier, context);
   },
 });

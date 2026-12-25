@@ -112,6 +112,88 @@ pub extern "C" fn sc_session_answer(handle: ScHandle, responses_json: *const c_c
     })
 }
 
+// 测试请求仅在启动至关闭期间登记。关闭期间保持串行，重复关闭也须等回调静默。
+static SSH_TESTS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Arc<crate::ssh_test::SshTest>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+fn ssh_test_request(id: *const c_char) -> Result<Arc<crate::ssh_test::SshTest>, ScError> {
+    let id = parse_cstr(id, "request_id")?;
+    SSH_TESTS.lock().unwrap().get(&id).cloned().ok_or_else(|| {
+        ScError::new(codes::ANSWER_WITHOUT_PROMPT, "测试请求已结束")
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_ssh_test_start(
+    request_id: *const c_char,
+    cfg_json: *const c_char,
+    cb: Option<crate::session::EventCallback>,
+    user: *mut c_void,
+) -> ScResult {
+    guard_result(|| {
+        let id = parse_cstr(request_id, "request_id")?;
+        let cb = cb.ok_or_else(|| ScError::new(codes::INVALID_ARG, "测试回调为空"))?;
+        if id.is_empty() || cfg_json.is_null() {
+            return Err(ScError::new(codes::INVALID_ARG, "请求标识或配置为空"));
+        }
+        // 安全：调用方保证配置字符串在启动返回前有效，解析过程只借用它。
+        let cfg = unsafe { std::ffi::CStr::from_ptr(cfg_json) }.to_str()
+            .map_err(|_| ScError::new(codes::INVALID_CONFIG, "测试配置编码无效"))?;
+        let mut tests = SSH_TESTS.lock().unwrap();
+        if tests.contains_key(&id) {
+            return Err(ScError::new(codes::INVALID_ARG, "测试请求标识重复"));
+        }
+        // 调用方持有上下文至关闭返回，核心仅原样回传其地址。
+        let context = user as usize;
+        let request = crate::ssh_test::SshTest::start(id.clone(), cfg, move |event| {
+            let json = format!("{event}");
+            cb(context as *mut c_void, json.as_ptr().cast(), json.len());
+        })?;
+        tests.insert(id, request);
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_ssh_test_confirm_host_key(
+    request_id: *const c_char,
+    prompt_id: u64,
+    accept: bool,
+) -> ScResult {
+    guard_result(|| ssh_test_request(request_id)?.confirm_host_key(prompt_id, accept))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_ssh_test_answer(
+    request_id: *const c_char,
+    prompt_id: u64,
+    responses_json: *const c_char,
+) -> ScResult {
+    guard_result(|| {
+        let request = ssh_test_request(request_id)?;
+        if responses_json.is_null() {
+            return Err(ScError::new(codes::INVALID_ARG, "测试回答为空指针"));
+        }
+        // 安全：调用方保证回答数组在本次调用中为有效的空字符结尾字符串。
+        let bytes = unsafe { std::ffi::CStr::from_ptr(responses_json) }.to_bytes();
+        let answers = serde_json::from_slice(bytes)
+            .map_err(|_| ScError::new(codes::INVALID_ARG, "测试回答格式无效"))?;
+        request.answer(prompt_id, answers)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sc_ssh_test_close(request_id: *const c_char) -> ScResult {
+    guard_result(|| {
+        let id = parse_cstr(request_id, "request_id")?;
+        let mut tests = SSH_TESTS.lock().unwrap();
+        if let Some(request) = tests.remove(&id) {
+            request.close();
+        }
+        Ok(())
+    })
+}
+
 /// 已关闭会话墓园：保持 Session 内存有效，幂等 close 与后续调用可安全解引用
 fn graveyard() -> &'static Mutex<Vec<Arc<Session>>> {
     static GRAVEYARD: std::sync::OnceLock<Mutex<Vec<Arc<Session>>>> = std::sync::OnceLock::new();

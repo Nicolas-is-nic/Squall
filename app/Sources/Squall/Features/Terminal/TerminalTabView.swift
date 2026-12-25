@@ -596,8 +596,13 @@ struct TerminalTabView: View {
         let detail = payload["message"] as? String ?? ""
         // 首连与重连共用此处的具体错误提示：2001 仅精确匹配 RSA SHA-2，2002–2004 按码翻译。
         if reason == "error" {
-            let text = L10n.sessionErrorText(code: code, message: detail)
-                ?? (detail.isEmpty ? L10n.t("ssh.error.closed") : detail)
+            let text: String
+            if let diagnostic = SshTestDiagnostic.parse(payload["diagnostic"]) {
+                text = SshTestDiagnosticFormatter.formalToast(for: diagnostic)
+            } else {
+                text = L10n.sessionErrorText(code: code, message: detail)
+                    ?? (detail.isEmpty ? L10n.t("ssh.error.closed") : detail)
+            }
             toasts.show(.error, text)
         }
         if let store {

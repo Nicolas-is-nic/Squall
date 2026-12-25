@@ -15,7 +15,7 @@
 | 约定 | 依据 |
 |---|---|
 | 信封固定为 `{ "ver", "type", "payload" }`，只改 payload 内容，不改信封字段名 | `rust/crates/core/src/session.rs` 的 `emit_event` |
-| `ver` 与 `common/events.schema.json` 的 `ver.const` 同值 | `rust/crates/core/src/session.rs`、`common/events.schema.json` |
+| `ver` 与 `common/events.schema.json` 的 `ver.const` 同值 | `rust/crates/core/src/diagnostic.rs`、`common/events.schema.json` |
 | 新增事件类型先加进 schema 的 `eventType.enum`，再写发射代码 | `common/events.schema.json` 的 `$defs.eventType` |
 | 任务进度按 100ms 或 1% 节流，块粒度原始事件不外发 | `rust/crates/core/src/sftp.rs` 模块注释、`rust/crates/core/include/squall_core.h` |
 

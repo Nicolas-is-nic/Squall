@@ -7,7 +7,7 @@
 | 步骤 | 位置 |
 |---|---|
 | 1 | `common/events.schema.json`：在 `$defs.eventType.enum` 登记；不兼容变更升 `ver` |
-| 2 | `rust/crates/core/src/session.rs`：`emit_event` 内的 `ver`；在所属模块发射 |
+| 2 | `rust/crates/core/src/diagnostic.rs` 的 `EVENT_VERSION` 只在该文件出现：正式事件、测试通道和 Windows 宿主本地装配失败事件都调用 `event_envelope`，宿主不得另存版本常量 |
 | 3 | macOS：`app/Sources/Squall/Core/SquallCore.swift` 的 `contractVer`，`app/Sources/Squall/Session/TerminalSession.swift` 的 `deliver` 路由，以及消费该事件的 Store |
 | 4 | Windows：`app-windows/src/TerminalPane.tsx` 的 `CONTRACT_VER` 与事件分支，`app-windows/src/types.ts` 的负载类型 |
 | 5 | 重跑 `./scripts/build-core.sh` 后两端各验一次 |

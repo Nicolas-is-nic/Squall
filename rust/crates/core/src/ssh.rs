@@ -5,32 +5,72 @@
 //! → attach_ssh 启动数据泵。
 //! 认证材料用后零化（契约 4.2）。
 
-use crate::error::codes;
+use crate::diagnostic::Diagnostic;
+use crate::diagnostic::NodeInfo;
+use crate::diagnostic::Role;
+use crate::diagnostic::Stage;
 use crate::error::ScError;
+use crate::error::codes;
 use crate::session::Session;
+use crate::ssh_test::AuthPromptError;
+use crate::ssh_test::HostKeyAnswer;
+use crate::ssh_test::ResourceGuard;
+use crate::ssh_test::TestFlight;
 use russh::client::AuthResult;
 use russh::client::Handle;
 use russh::client::Handler;
 use russh::client::KeyboardInteractiveAuthResponse;
-use russh::keys::{Algorithm, HashAlg};
+use russh::keys::Algorithm;
+use russh::keys::HashAlg;
 use russh::keys::PrivateKey;
 use russh::keys::PrivateKeyWithHashAlg;
 use serde::Deserialize;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::Ordering;
+use std::task::Context as TaskContext;
+use std::task::Poll;
+use std::task::Waker;
 use std::time::Duration;
+use tokio::io::AsyncRead;
+use tokio::io::AsyncWrite;
+use tokio::io::ReadBuf;
+use tokio::sync::watch;
 
 /// SSH 认证方式（cfg_json.ssh.auth 字段）
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub enum SshAuth {
     Password { password: String },
-    Key { private_key: String, passphrase: Option<String> },
+    Key {
+        private_key: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        passphrase: Option<String>,
+    },
     /// ssh-agent 认证（经 SSH_AUTH_SOCK 枚举身份逐个尝试）
     Agent,
 }
 
+impl Drop for SshAuth {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        match self {
+            Self::Password { password } => password.zeroize(),
+            Self::Key { private_key, passphrase } => {
+                private_key.zeroize();
+                passphrase.zeroize();
+            }
+            Self::Agent => {}
+        }
+    }
+}
+
 /// SSH 会话配置（cfg_json.ssh 字段）
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub struct SshConfig {
     pub host: String,
     pub port: Option<u16>,
@@ -49,7 +89,7 @@ pub struct SshConfig {
 }
 
 /// 单个跳板参数
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub struct SshHop {
     pub host: String,
     #[serde(default)]
@@ -84,12 +124,478 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-/// russh 客户端 Handler：host key 校验经事件回路交 Swift 决策
+// ---- 取消令牌与可取消读写流（R01：握手阶段也能立即释放底层流）----
+
+/// 测试请求或正式建连共用的取消信号；取消会唤醒已注册的读写等待。
+#[derive(Clone, Default)]
+pub(crate) struct CancelToken {
+    cancelled: Arc<AtomicBool>,
+    wakers: Arc<Mutex<Vec<Waker>>>,
+}
+
+impl CancelToken {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// 幂等取消：使后续读写以不可重试错误结束，并唤醒当前等待的读写任务。
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        let wakers = {
+            let mut list = self
+                .wakers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *list)
+        };
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn register(&self, waker: &Waker) {
+        let mut list = self
+            .wakers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !list.iter().any(|existing| existing.will_wake(waker)) {
+            list.push(waker.clone());
+        }
+    }
+}
+
+fn cancelled_io() -> std::io::Error {
+    // 刻意不用 Interrupted，避免上层按可重试中断继续等待。
+    std::io::Error::other("SSH 建连已取消")
+}
+
+/// 包装底层传输：读写等待时登记唤醒，取消后立即以错误结束并释放底层流。
+pub(crate) struct CancellableStream<S> {
+    inner: S,
+    cancel: CancelToken,
+    _guard: Option<Arc<ResourceGuard>>,
+}
+
+impl<S> CancellableStream<S> {
+    pub(crate) fn new(inner: S, cancel: CancelToken, guard: Option<Arc<ResourceGuard>>) -> Self {
+        Self {
+            inner,
+            cancel,
+            _guard: guard,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for CancellableStream<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.cancel.is_cancelled() {
+            return Poll::Ready(Err(cancelled_io()));
+        }
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_read(cx, buf) {
+            Poll::Pending => {
+                this.cancel.register(cx.waker());
+                if this.cancel.is_cancelled() {
+                    return Poll::Ready(Err(cancelled_io()));
+                }
+                Poll::Pending
+            }
+            Poll::Ready(Err(_)) if this.cancel.is_cancelled() => Poll::Ready(Err(cancelled_io())),
+            other => other,
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for CancellableStream<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if self.cancel.is_cancelled() {
+            return Poll::Ready(Err(cancelled_io()));
+        }
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_write(cx, buf) {
+            Poll::Pending => {
+                this.cancel.register(cx.waker());
+                if this.cancel.is_cancelled() {
+                    return Poll::Ready(Err(cancelled_io()));
+                }
+                Poll::Pending
+            }
+            Poll::Ready(Err(_)) if this.cancel.is_cancelled() => Poll::Ready(Err(cancelled_io())),
+            other => other,
+        }
+    }
+
+    fn poll_flush(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.cancel.is_cancelled() {
+            return Poll::Ready(Err(cancelled_io()));
+        }
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_flush(cx) {
+            Poll::Pending => {
+                this.cancel.register(cx.waker());
+                if this.cancel.is_cancelled() {
+                    return Poll::Ready(Err(cancelled_io()));
+                }
+                Poll::Pending
+            }
+            Poll::Ready(Err(_)) if this.cancel.is_cancelled() => Poll::Ready(Err(cancelled_io())),
+            other => other,
+        }
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.cancel.is_cancelled() {
+            return Poll::Ready(Err(cancelled_io()));
+        }
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_shutdown(cx) {
+            Poll::Pending => {
+                this.cancel.register(cx.waker());
+                if this.cancel.is_cancelled() {
+                    return Poll::Ready(Err(cancelled_io()));
+                }
+                Poll::Pending
+            }
+            Poll::Ready(Err(_)) if this.cancel.is_cancelled() => Poll::Ready(Err(cancelled_io())),
+            other => other,
+        }
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        if self.cancel.is_cancelled() {
+            return Poll::Ready(Err(cancelled_io()));
+        }
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_write_vectored(cx, bufs) {
+            Poll::Pending => {
+                this.cancel.register(cx.waker());
+                if this.cancel.is_cancelled() {
+                    return Poll::Ready(Err(cancelled_io()));
+                }
+                Poll::Pending
+            }
+            Poll::Ready(Err(_)) if this.cancel.is_cancelled() => Poll::Ready(Err(cancelled_io())),
+            other => other,
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+}
+
+/// 正式连接（持有正式会话）与测试请求（独立接收通道）的建连归属。
+#[derive(Clone)]
+pub(crate) enum Flight {
+    Formal(Arc<Session>),
+    Test(Arc<TestFlight>),
+}
+
+impl Flight {
+    pub(crate) fn is_closed(&self) -> bool {
+        match self {
+            Self::Formal(session) => session.is_closed(),
+            Self::Test(request) => request.is_stopped(),
+        }
+    }
+
+    pub(crate) fn formal_session(&self) -> Option<&Arc<Session>> {
+        match self {
+            Self::Formal(session) => Some(session),
+            Self::Test(_) => None,
+        }
+    }
+
+    fn progress(&self, node: &NodeInfo, stage: Stage) {
+        if let Self::Test(request) = self {
+            request.emit_progress(node, stage);
+        }
+    }
+
+    pub(crate) fn track_stream(&self) -> Option<Arc<ResourceGuard>> {
+        match self {
+            Self::Test(request) => Some(request.track_stream()),
+            Self::Formal(_) => None,
+        }
+    }
+
+    fn track_handler(&self) -> Option<Arc<ResourceGuard>> {
+        match self {
+            Self::Test(request) => Some(request.track_handler()),
+            Self::Formal(_) => None,
+        }
+    }
+
+    async fn ask_host_key(
+        &self,
+        node: &NodeInfo,
+        known_path: Option<&str>,
+        key: &russh::keys::PublicKey,
+        known_kind: &'static str,
+        key_type: &str,
+        fingerprint: &str,
+    ) -> HostKeyAnswer {
+        match self {
+            Self::Formal(session) => {
+                let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+                if !session.register_host_prompt(crate::session::PendingHostKey {
+                    host: node.host.clone(),
+                    port: node.port,
+                    known_hosts_path: known_path.map(str::to_owned),
+                    key: key.clone(),
+                    tx,
+                }) {
+                    return HostKeyAnswer::Aborted;
+                }
+                session.emit_event(
+                    "host_key_prompt",
+                    &serde_json::json!({
+                        "host": node.host,
+                        "port": node.port,
+                        "key_type": key_type,
+                        "fingerprint": fingerprint,
+                        "known_kind": known_kind,
+                    }),
+                );
+                let answer = rx.await;
+                session.prompting.send_replace(false);
+                match answer {
+                    Ok(true) => HostKeyAnswer::Accept,
+                    Ok(false) => HostKeyAnswer::Reject,
+                    Err(_) => HostKeyAnswer::Aborted,
+                }
+            }
+            Self::Test(request) => {
+                request
+                    .ask_host_key(node, known_kind, key_type, fingerprint)
+                    .await
+            }
+        }
+    }
+
+    async fn ask_auth_prompt(
+        &self,
+        ctx: &DiagCtx,
+        name: &str,
+        instruction: &str,
+        prompts: &[russh::client::Prompt],
+        prefill: bool,
+    ) -> Result<Vec<String>, ConnectFailure> {
+        let prompts_json: Vec<serde_json::Value> = prompts
+            .iter()
+            .map(|prompt| {
+                serde_json::json!({
+                    "prompt": prompt.prompt,
+                    "echo": prompt.echo,
+                })
+            })
+            .collect();
+        match self {
+            Self::Formal(session) => {
+                let (tx, rx) = tokio::sync::oneshot::channel::<Vec<String>>();
+                if !session.register_auth_prompt(tx) {
+                    return Err(ConnectFailure::stopped());
+                }
+                session.emit_event(
+                    "auth_prompt",
+                    &serde_json::json!({
+                        "name": name,
+                        "instruction": instruction,
+                        "prompts": prompts_json,
+                        "prefill_password": prefill,
+                    }),
+                );
+                let answer = rx.await;
+                session.prompting.send_replace(false);
+                match answer {
+                    Ok(answers) => Ok(answers),
+                    Err(_) if self.is_closed() => Err(ConnectFailure::stopped()),
+                    Err(_) => Err(ctx.fail(
+                        ScError::new(codes::CONNECT_FAILED, "等待认证应答被中断"),
+                        "auth_failed",
+                        Stage::Auth,
+                    )),
+                }
+            }
+            Self::Test(request) => match request
+                .ask_auth_prompt(
+                    &ctx.node,
+                    name,
+                    instruction,
+                    serde_json::Value::Array(prompts_json),
+                    prefill,
+                )
+                .await
+            {
+                Ok(answers) => Ok(answers),
+                Err(AuthPromptError::Stopped) => Err(ConnectFailure::stopped()),
+                Err(AuthPromptError::Interrupted) => Err(ctx.fail(
+                    ScError::new(codes::CONNECT_FAILED, "等待认证应答被中断"),
+                    "auth_failed",
+                    Stage::Auth,
+                )),
+            },
+        }
+    }
+}
+
+pub(crate) trait NetworkSignals {
+    fn stopping_tx(&self) -> &watch::Sender<bool>;
+    fn prompting_tx(&self) -> &watch::Sender<bool>;
+    fn is_cancelled(&self) -> bool;
+}
+
+impl NetworkSignals for Session {
+    fn stopping_tx(&self) -> &watch::Sender<bool> {
+        &self.stopping
+    }
+
+    fn prompting_tx(&self) -> &watch::Sender<bool> {
+        &self.prompting
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.is_closed() || *self.stopping.borrow()
+    }
+}
+
+impl NetworkSignals for Flight {
+    fn stopping_tx(&self) -> &watch::Sender<bool> {
+        match self {
+            Self::Formal(session) => &session.stopping,
+            Self::Test(request) => request.stopping_tx(),
+        }
+    }
+
+    fn prompting_tx(&self) -> &watch::Sender<bool> {
+        match self {
+            Self::Formal(session) => &session.prompting,
+            Self::Test(request) => request.prompting_tx(),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.is_closed() || *self.stopping_tx().borrow()
+    }
+}
+
+/// 建连失败：同时保留既有错误码/消息与第 5 版诊断；stopped 表示主动停止不派发结果。
+#[derive(Debug, Clone)]
+pub(crate) struct ConnectFailure {
+    pub(crate) error: ScError,
+    pub(crate) diagnostic: Box<Diagnostic>,
+    pub(crate) stopped: bool,
+}
+
+impl ConnectFailure {
+    fn new(error: ScError, mut diagnostic: Diagnostic) -> Self {
+        diagnostic.code = error.code;
+        Self {
+            error,
+            diagnostic: Box::new(diagnostic),
+            stopped: false,
+        }
+    }
+
+    pub(crate) fn stopped() -> Self {
+        let error = ScError::new(codes::PEER_CLOSED, "建连已取消");
+        Self {
+            diagnostic: Box::new(Diagnostic::new(error.code, "other", Stage::Connect, Role::Target)),
+            error,
+            stopped: true,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct DiagCtx {
+    node: NodeInfo,
+    auth_method: Option<&'static str>,
+}
+
+impl DiagCtx {
+    fn new(node: &NodeInfo) -> Self {
+        Self {
+            node: node.clone(),
+            auth_method: None,
+        }
+    }
+
+    fn auth(node: &NodeInfo, method: &'static str) -> Self {
+        Self {
+            node: node.clone(),
+            auth_method: Some(method),
+        }
+    }
+
+    fn diag(&self, kind: &'static str, stage: Stage) -> Diagnostic {
+        let mut diagnostic =
+            Diagnostic::new(0, kind, stage, self.node.role).with_node(&self.node);
+        if let Some(method) = self.auth_method {
+            diagnostic = diagnostic.with_auth_method(method);
+        }
+        diagnostic
+    }
+
+    fn fail(&self, error: ScError, kind: &'static str, stage: Stage) -> ConnectFailure {
+        ConnectFailure::new(error, self.diag(kind, stage))
+    }
+
+    fn timeout(&self, message: String, stage: Stage) -> ConnectFailure {
+        self.fail(ScError::new(codes::TIMEOUT, message), "timeout", stage)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct HostKeyFailure {
+    known_kind: &'static str,
+    rejected: bool,
+}
+
+/// russh 客户端 Handler：host key 校验经正式会话或测试通道交用户决策
 pub struct SquallHandler {
-    session: Arc<Session>,
-    host: String,
-    port: u16,
+    flight: Flight,
+    node: NodeInfo,
     known_hosts_path: Option<String>,
+    host_key_failure: Arc<Mutex<Option<HostKeyFailure>>>,
+    _resource_guard: Option<Arc<ResourceGuard>>,
+}
+
+fn make_handler(
+    flight: &Flight,
+    node: &NodeInfo,
+    known_path: Option<String>,
+    host_key_failure: Arc<Mutex<Option<HostKeyFailure>>>,
+) -> SquallHandler {
+    SquallHandler {
+        flight: flight.clone(),
+        node: node.clone(),
+        known_hosts_path: known_path,
+        host_key_failure,
+        _resource_guard: flight.track_handler(),
+    }
 }
 
 impl Handler for SquallHandler {
@@ -100,7 +606,7 @@ impl Handler for SquallHandler {
         server_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         use russh::keys::PublicKeyOrCertificate;
-        if self.session.is_closed() {
+        if self.flight.is_closed() {
             return Ok(false);
         }
         let key = match server_key {
@@ -113,36 +619,47 @@ impl Handler for SquallHandler {
         let key_type = format!("{:?}", key.key_data().algorithm());
 
         // M1 范围：明文（非哈希）known_hosts 比对
-        let known_kind = known_hosts_check(&self.host, self.port, self.known_hosts_path.as_deref(), &key);
+        let known_kind = known_hosts_check(
+            &self.node.host,
+            self.node.port,
+            self.known_hosts_path.as_deref(),
+            &key,
+        );
         if known_kind == "same" {
             // 已知且一致的指纹：静默接受（对齐 ssh 默认行为）
             return Ok(true);
         }
 
-        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-        if !self.session.register_host_prompt(crate::session::PendingHostKey {
-            host: self.host.clone(),
-            port: self.port,
-            known_hosts_path: self.known_hosts_path.clone(),
-            key,
-            tx,
-        }) {
-            return Ok(false);
+        let answer = self
+            .flight
+            .ask_host_key(
+                &self.node,
+                self.known_hosts_path.as_deref(),
+                &key,
+                known_kind,
+                &key_type,
+                &fingerprint,
+            )
+            .await;
+        match answer {
+            HostKeyAnswer::Accept => Ok(true),
+            HostKeyAnswer::Reject => {
+                *self.host_key_failure.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some(HostKeyFailure {
+                        known_kind,
+                        rejected: true,
+                    });
+                Ok(false)
+            }
+            HostKeyAnswer::Aborted => {
+                *self.host_key_failure.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some(HostKeyFailure {
+                        known_kind,
+                        rejected: false,
+                    });
+                Ok(false)
+            }
         }
-
-        self.session.emit_event(
-            "host_key_prompt",
-            &serde_json::json!({
-                "host": self.host,
-                "port": self.port,
-                "key_type": key_type,
-                "fingerprint": fingerprint,
-                "known_kind": known_kind,
-            }),
-        );
-        let answer = rx.await.unwrap_or(false);
-        self.session.prompting.send_replace(false);
-        Ok(answer)
     }
 
     /// R 转发回连：服务端发起的 forwarded-tcpip 通道路由到本地目标（M3）
@@ -157,8 +674,16 @@ impl Handler for SquallHandler {
         _session: &mut russh::client::Session,
     ) -> Result<(), Self::Error> {
         let _ = (connected_address, originator_address, originator_port);
-        let Some(tunnel) = self.session.tunnel_for_remote_port(connected_port) else {
-            reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
+        let Some(session) = self.flight.formal_session() else {
+            reply
+                .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        };
+        let Some(tunnel) = session.tunnel_for_remote_port(connected_port) else {
+            reply
+                .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
             return Ok(());
         };
         reply.accept().await;
@@ -181,15 +706,21 @@ impl Session {
 
         let worker = Arc::clone(&session);
         let cfg = cfg.clone();
+        let cancel = CancelToken::new();
+        let cancel_task = cancel.clone();
         runtime().spawn(async move {
             let mut stopping = worker.stopping.subscribe();
-            let result = if *stopping.borrow() {
-                Err(ScError::new(codes::PEER_CLOSED, "建连已取消"))
+            let result: Result<_, ConnectFailure> = if *stopping.borrow() {
+                cancel_task.cancel();
+                Err(ConnectFailure::stopped())
             } else {
                 tokio::select! {
                     biased;
-                    _ = stopping.changed() => Err(ScError::new(codes::PEER_CLOSED, "建连已取消")),
-                    result = run_ssh_connect(&cfg, &ssh_cfg, &worker) => result,
+                    _ = stopping.changed() => {
+                        cancel_task.cancel();
+                        Err(ConnectFailure::stopped())
+                    }
+                    result = run_ssh_connect(&cfg, &ssh_cfg, &worker, &cancel_task) => result,
                 }
             };
             match result {
@@ -200,7 +731,8 @@ impl Session {
                         let _ = tokio::time::timeout(
                             Duration::from_secs(1),
                             handle.disconnect(Disconnect::ByApplication, "", "en"),
-                        ).await;
+                        )
+                        .await;
                         return;
                     }
                     worker.attach_ssh(
@@ -215,10 +747,22 @@ impl Session {
                         &serde_json::json!({ "kind": "ssh", "host": ssh_cfg.host }),
                     );
                 }
-                Err(e) => {
+                Err(failure) => {
+                    // 取消令牌唤醒尚未返回句柄的握手任务，先释放传输再报告失败。
+                    cancel_task.cancel();
                     // 自然失败可在不可用后补投；显式关闭的回调门抑制迟到结果。
                     worker.mark_closed();
-                    worker.emit_closed_once("error", e.code as u32, Some(&e.message));
+                    worker.emit_closed_once_with_diagnostic(
+                        "error",
+                        failure.error.code as u32,
+                        // 认证错误保留既有固定文案，网络错误不透传远端或库返回的原文。
+                        if (2000..3000).contains(&failure.error.code) {
+                            Some(&failure.error.message)
+                        } else {
+                            failure.diagnostic.detail.or(Some("连接失败"))
+                        },
+                        Some(&failure.diagnostic),
+                    );
                 }
             }
         });
@@ -226,163 +770,902 @@ impl Session {
     }
 }
 
-/// 每个网络阶段分别使用连接预算；拨号、代理、跳板和通道请求都受限。
-/// 主机确认期间暂停计时，交互回答在此网络预算外等待。
-/// russh 的处理器可能独立于本 future 存活，结束后由 mark_closed 关闭提示发送端。
-async fn network_ready<T>(
-    session: &Session,
+/// 单个网络阶段使用连接预算；用户等待不计时，停止信号始终生效。
+async fn wait_network<N, T, E>(
+    signals: &N,
     budget: Duration,
-    future: impl std::future::Future<Output = Result<T, ScError>>,
-) -> Result<T, ScError> {
-    let mut stopping = session.stopping.subscribe();
-    let mut prompting = session.prompting.subscribe();
+    future: impl Future<Output = Result<T, E>>,
+) -> Result<T, WaitFailure<E>>
+where
+    N: NetworkSignals + ?Sized,
+{
+    let mut stopping = signals.stopping_tx().subscribe();
+    let mut prompting = signals.prompting_tx().subscribe();
     let mut remaining = budget;
     tokio::pin!(future);
     loop {
-        if *stopping.borrow() {
-            return Err(ScError::new(codes::PEER_CLOSED, "建连已取消"));
+        if signals.is_cancelled() || *stopping.borrow() {
+            return Err(WaitFailure::Stopped);
         }
         let paused = *prompting.borrow_and_update();
         let started = tokio::time::Instant::now();
         tokio::select! {
             biased;
             _ = stopping.changed() => {
-                return Err(ScError::new(codes::PEER_CLOSED, "建连已取消"));
+                return Err(WaitFailure::Stopped);
             }
-            result = &mut future => return result,
+            result = &mut future => return result.map_err(WaitFailure::Inner),
             _ = prompting.changed() => {
                 if !paused { remaining = remaining.saturating_sub(started.elapsed()); }
             }
             _ = tokio::time::sleep(remaining), if !paused => {
-                return Err(ScError::new(codes::TIMEOUT, "SSH 网络连接超时"));
+                return Err(WaitFailure::Timeout);
             }
         }
     }
 }
 
-/// 连接全过程（在后台 tokio 任务中执行）
+enum WaitFailure<E> {
+    Stopped,
+    Timeout,
+    Inner(E),
+}
+
+/// 兼容原有网络预算入口（正式会话/测试辅助）。
+#[cfg(test)]
+async fn network_ready<T>(
+    session: &Session,
+    budget: Duration,
+    future: impl Future<Output = Result<T, ScError>>,
+) -> Result<T, ScError> {
+    match wait_network(session, budget, future).await {
+        Ok(value) => Ok(value),
+        Err(WaitFailure::Stopped) => Err(ScError::new(codes::PEER_CLOSED, "建连已取消")),
+        Err(WaitFailure::Timeout) => Err(ScError::new(codes::TIMEOUT, "SSH 网络连接超时")),
+        Err(WaitFailure::Inner(error)) => Err(error),
+    }
+}
+
+/// 带诊断的网络阶段包装：超时保留实际阶段，内层失败已自带分类。
+async fn guarded<N, T, F>(
+    signals: &N,
+    budget: Duration,
+    timeout_message: &str,
+    ctx: &DiagCtx,
+    stage: Stage,
+    future: F,
+) -> Result<T, ConnectFailure>
+where
+    N: NetworkSignals + ?Sized,
+    F: Future<Output = Result<T, ConnectFailure>>,
+{
+    match wait_network(signals, budget, future).await {
+        Ok(value) => Ok(value),
+        Err(WaitFailure::Stopped) => Err(ConnectFailure::stopped()),
+        Err(WaitFailure::Timeout) => Err(ctx.timeout(timeout_message.to_string(), stage)),
+        Err(WaitFailure::Inner(failure)) => {
+            if failure.stopped || signals.is_cancelled() {
+                Err(ConnectFailure::stopped())
+            } else {
+                Err(failure)
+            }
+        }
+    }
+}
+
+
+fn transport_failure(
+    ctx: &DiagCtx,
+    prefix: &str,
+    error: russh::Error,
+    kind: &'static str,
+    stage: Stage,
+) -> ConnectFailure {
+    let timeout = matches!(&error, russh::Error::ConnectionTimeout | russh::Error::Elapsed(_))
+        || matches!(&error, russh::Error::IO(io) if io.kind() == std::io::ErrorKind::TimedOut);
+    let message = format!("{prefix}{error}");
+    if timeout {
+        ConnectFailure::new(
+            ScError::new(codes::TIMEOUT, message),
+            ctx.diag("timeout", stage),
+        )
+    } else {
+        ConnectFailure::new(ScError::new(codes::CONNECT_FAILED, message), ctx.diag(kind, stage))
+    }
+}
+
+fn signature_hash_failure(ctx: &DiagCtx, error: ScError) -> ConnectFailure {
+    let kind = if error.code == codes::AUTH_FAILED {
+        "rsa_sha2"
+    } else if error.code == codes::TIMEOUT {
+        "timeout"
+    } else {
+        "auth_failed"
+    };
+    ctx.fail(error, kind, Stage::Auth)
+}
+
+fn agent_failure(
+    ctx: &DiagCtx,
+    error: ScError,
+    reason: &'static str,
+    detail: &'static str,
+) -> ConnectFailure {
+    let mut diagnostic = ctx
+        .diag("agent", Stage::Auth)
+        .with_agent_reason(reason);
+    diagnostic.detail = Some(detail);
+    ConnectFailure::new(error, diagnostic)
+}
+
+fn handshake_failure(
+    ctx: &DiagCtx,
+    prefix: &str,
+    error: russh::Error,
+    host_key: Option<HostKeyFailure>,
+) -> ConnectFailure {
+    let message = format!("{prefix}{error}");
+    if let Some(host_key) = host_key {
+        let error = ScError::new(codes::CONNECT_FAILED, message);
+        let diagnostic = Diagnostic::new(error.code, "host_key", Stage::HostKey, ctx.node.role)
+            .with_node(&ctx.node)
+            .with_host_key(host_key.known_kind, host_key.rejected);
+        return ConnectFailure::new(error, diagnostic);
+    }
+    let timeout = matches!(&error, russh::Error::ConnectionTimeout | russh::Error::Elapsed(_))
+        || matches!(&error, russh::Error::IO(io) if io.kind() == std::io::ErrorKind::TimedOut);
+    if timeout {
+        return ConnectFailure::new(
+            ScError::new(codes::TIMEOUT, message),
+            ctx.diag("timeout", Stage::Handshake),
+        );
+    }
+    let kind = match &error {
+        russh::Error::NoCommonAlgo { .. }
+        | russh::Error::Kex
+        | russh::Error::KexInit
+        | russh::Error::StrictKeyExchangeViolation { .. } => "key_exchange",
+        _ => "handshake",
+    };
+    ConnectFailure::new(
+        ScError::new(codes::CONNECT_FAILED, message),
+        ctx.diag(kind, Stage::Handshake),
+    )
+}
+
+const PHASE_RESOLVE: u8 = 0;
+const PHASE_CONNECT: u8 = 1;
+const PHASE_PROXY: u8 = 2;
+const PHASE_HANDSHAKE: u8 = 3;
+
+fn phase_for_dial(stage: Stage) -> u8 {
+    if matches!(stage, Stage::Proxy) {
+        PHASE_PROXY
+    } else {
+        PHASE_CONNECT
+    }
+}
+
+fn timeout_stage(phase: u8, dial_stage: Stage) -> Stage {
+    match phase {
+        PHASE_RESOLVE => Stage::Resolve,
+        PHASE_HANDSHAKE => Stage::Handshake,
+        PHASE_PROXY => Stage::Proxy,
+        _ => dial_stage,
+    }
+}
+
+/// 分离本地解析与多地址拨号；解析失败归 dns，拒绝/不可达/超时按系统错误归类。
+async fn dial_tcp_for(
+    ctx: &DiagCtx,
+    host: &str,
+    port: u16,
+    prefix: &str,
+    phase: &AtomicU8,
+    dial_stage: Stage,
+) -> Result<tokio::net::TcpStream, ConnectFailure> {
+    phase.store(PHASE_RESOLVE, Ordering::SeqCst);
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|error| {
+            let error = ScError::new(codes::CONNECT_FAILED, format!("{prefix}{error}"));
+            ConnectFailure::new(error, ctx.diag("dns", Stage::Resolve))
+        })?
+        .collect::<Vec<_>>();
+    if addrs.is_empty() {
+        let error = ScError::new(
+            codes::CONNECT_FAILED,
+            format!("{prefix}未解析到目标地址"),
+        );
+        return Err(ConnectFailure::new(
+            error,
+            ctx.diag("dns", Stage::Resolve),
+        ));
+    }
+    phase.store(phase_for_dial(dial_stage), Ordering::SeqCst);
+    let mut last_error = None;
+    for addr in addrs {
+        match tokio::net::TcpStream::connect(addr).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    let error = last_error
+        .unwrap_or_else(|| std::io::Error::other("连接失败"));
+    let (kind, code) = match error.kind() {
+        std::io::ErrorKind::ConnectionRefused => ("refused", codes::CONNECT_FAILED),
+        std::io::ErrorKind::TimedOut => ("timeout", codes::TIMEOUT),
+        _ => ("unreachable", codes::CONNECT_FAILED),
+    };
+    Err(ConnectFailure::new(
+        ScError::new(code, format!("{prefix}{error}")),
+        ctx.diag(kind, dial_stage),
+    ))
+}
+
+fn wrap_stream<S>(
+    flight: &Flight,
+    cancel: &CancelToken,
+    stream: S,
+) -> CancellableStream<S> {
+    CancellableStream::new(stream, cancel.clone(), flight.track_stream())
+}
+
+async fn connect_direct(
+    config: Arc<russh::client::Config>,
+    node: &NodeInfo,
+    known_path: Option<String>,
+    prefix: &str,
+    flight: &Flight,
+    cancel: &CancelToken,
+    ready_timeout: Duration,
+) -> Result<Handle<SquallHandler>, ConnectFailure> {
+    let ctx = DiagCtx::new(node);
+    let phase = AtomicU8::new(PHASE_RESOLVE);
+    let host_key_failure = Arc::new(Mutex::new(None));
+    let handler = make_handler(flight, node, known_path, Arc::clone(&host_key_failure));
+    let future = async {
+        flight.progress(node, Stage::Connect);
+        let stream =
+            dial_tcp_for(&ctx, &node.host, node.port, prefix, &phase, Stage::Connect).await?;
+        flight.progress(node, Stage::Handshake);
+        phase.store(PHASE_HANDSHAKE, Ordering::SeqCst);
+        let stream = wrap_stream(flight, cancel, stream);
+        match russh::client::connect_stream(config, stream, handler).await {
+            Ok(handle) => Ok(handle),
+            Err(error) => {
+                if flight.is_cancelled() {
+                    return Err(ConnectFailure::stopped());
+                }
+                let host_key = host_key_failure
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take();
+                Err(handshake_failure(&ctx, prefix, error, host_key))
+            }
+        }
+    };
+    match wait_network(flight, ready_timeout, future).await {
+        Ok(handle) => Ok(handle),
+        Err(WaitFailure::Stopped) => Err(ConnectFailure::stopped()),
+        Err(WaitFailure::Timeout) => {
+            let stage = timeout_stage(phase.load(Ordering::SeqCst), Stage::Connect);
+            Err(ctx.timeout("SSH 网络连接超时".to_string(), stage))
+        }
+        Err(WaitFailure::Inner(failure)) => {
+            if failure.stopped || flight.is_cancelled() {
+                Err(ConnectFailure::stopped())
+            } else {
+                Err(failure)
+            }
+        }
+    }
+}
+
+async fn connect_over_stream<S>(
+    config: Arc<russh::client::Config>,
+    stream: S,
+    node: &NodeInfo,
+    known_path: Option<String>,
+    flight: &Flight,
+    cancel: &CancelToken,
+    ready_timeout: Duration,
+) -> Result<Handle<SquallHandler>, ConnectFailure>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let ctx = DiagCtx::new(node);
+    let prefix = match node.role {
+        Role::Hop => format!("跳板握手失败 {}: ", node.host),
+        _ => format!("目标握手失败 {}: ", node.host),
+    };
+    let host_key_failure = Arc::new(Mutex::new(None));
+    let handler = make_handler(flight, node, known_path, Arc::clone(&host_key_failure));
+    let future = async {
+        flight.progress(node, Stage::Handshake);
+        let stream = wrap_stream(flight, cancel, stream);
+        match russh::client::connect_stream(config, stream, handler).await {
+            Ok(handle) => Ok(handle),
+            Err(error) => {
+                if flight.is_cancelled() {
+                    return Err(ConnectFailure::stopped());
+                }
+                let host_key = host_key_failure
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take();
+                Err(handshake_failure(&ctx, &prefix, error, host_key))
+            }
+        }
+    };
+    match wait_network(flight, ready_timeout, future).await {
+        Ok(handle) => Ok(handle),
+        Err(WaitFailure::Stopped) => Err(ConnectFailure::stopped()),
+        Err(WaitFailure::Timeout) => {
+            Err(ctx.timeout("SSH 网络连接超时".to_string(), Stage::Handshake))
+        }
+        Err(WaitFailure::Inner(failure)) => {
+            if failure.stopped || flight.is_cancelled() {
+                Err(ConnectFailure::stopped())
+            } else {
+                Err(failure)
+            }
+        }
+    }
+}
+
+async fn open_forward_channel(
+    handle: &Handle<SquallHandler>,
+    node: &NodeInfo,
+    prefix: &str,
+    flight: &Flight,
+    ready_timeout: Duration,
+) -> Result<russh::Channel<russh::client::Msg>, ConnectFailure> {
+    let ctx = DiagCtx::new(node);
+    let future = async {
+        flight.progress(node, Stage::Forward);
+        match handle
+            .channel_open_direct_tcpip(&node.host, node.port as u32, "127.0.0.1", 0)
+            .await
+        {
+            Ok(channel) => Ok(channel),
+            Err(error) => {
+                let error = ScError::new(codes::CONNECT_FAILED, format!("{prefix}{error}"));
+                Err(ConnectFailure::new(
+                    error,
+                    ctx.diag("forward", Stage::Forward),
+                ))
+            }
+        }
+    };
+    guarded(
+        flight,
+        ready_timeout,
+        "SSH 网络连接超时",
+        &ctx,
+        Stage::Forward,
+        future,
+    )
+    .await
+}
+
+struct ProxySpec {
+    scheme: String,
+    host: String,
+    port: u16,
+}
+
+fn parse_proxy(proxy: &str) -> Result<ProxySpec, ConnectFailure> {
+    let config_error = |message: &str| {
+        ConnectFailure::new(
+            ScError::new(codes::INVALID_CONFIG, message),
+            Diagnostic::new(
+                codes::INVALID_CONFIG,
+                "invalid_config",
+                Stage::Config,
+                Role::Proxy,
+            ),
+        )
+    };
+    let (scheme, rest) = proxy
+        .split_once("://")
+        .ok_or_else(|| config_error("代理地址需为 scheme://host:port"))?;
+    if rest.contains('@') {
+        return Err(config_error("代理地址不支持认证信息"));
+    }
+    let (host, port) = rest
+        .rsplit_once(':')
+        .ok_or_else(|| config_error("代理缺少端口"))?;
+    let port: u16 = port
+        .parse()
+        .map_err(|_| config_error("代理端口非法"))?;
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if !matches!(
+        scheme_lower.as_str(),
+        "socks5" | "socks5h" | "http" | "https" | "http-connect"
+    ) {
+        let error = ScError::new(
+            codes::INVALID_CONFIG,
+            "不支持的代理类型",
+        );
+        return Err(ConnectFailure::new(
+            error,
+            Diagnostic::new(
+                codes::INVALID_CONFIG,
+                "invalid_config",
+                Stage::Config,
+                Role::Proxy,
+            ),
+        ));
+    }
+    Ok(ProxySpec {
+        scheme: scheme_lower,
+        host: host.to_string(),
+        port,
+    })
+}
+
+async fn negotiate_proxy<S>(
+    stream: &mut S,
+    spec: &ProxySpec,
+    target: &NodeInfo,
+    ctx: &DiagCtx,
+) -> Result<(), ConnectFailure>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+    let proxy_failure = |message: String| {
+        ConnectFailure::new(
+            ScError::new(codes::CONNECT_FAILED, message),
+            ctx.diag("proxy", Stage::Proxy),
+        )
+    };
+    match spec.scheme.as_str() {
+        "socks5" | "socks5h" => {
+            // 问候：无认证
+            stream
+                .write_all(&[0x05, 0x01, 0x00])
+                .await
+                .map_err(|e| proxy_failure(format!("代理握手失败: {e}")))?;
+            let mut method = [0u8; 2];
+            stream
+                .read_exact(&mut method)
+                .await
+                .map_err(|e| proxy_failure(format!("代理应答失败: {e}")))?;
+            if method[0] != 5 || method[1] != 0 {
+                return Err(proxy_failure(
+                    "SOCKS5 代理要求认证（暂不支持）".to_string(),
+                ));
+            }
+            // CONNECT（域名型）
+            let host = target.host.as_bytes();
+            let mut request = vec![0x05, 0x01, 0x00, 0x03, host.len() as u8];
+            request.extend_from_slice(host);
+            request.extend_from_slice(&target.port.to_be_bytes());
+            stream
+                .write_all(&request)
+                .await
+                .map_err(|e| proxy_failure(format!("代理请求失败: {e}")))?;
+            let mut head = [0u8; 4];
+            stream
+                .read_exact(&mut head)
+                .await
+                .map_err(|e| proxy_failure(format!("代理应答失败: {e}")))?;
+            if head[1] != 0 {
+                return Err(proxy_failure(format!(
+                    "SOCKS5 CONNECT 被拒: {}",
+                    head[1]
+                )));
+            }
+            // 跳过绑定地址
+            match head[3] {
+                0x01 => {
+                    let mut skip = [0u8; 4 + 2];
+                    stream
+                        .read_exact(&mut skip)
+                        .await
+                        .map_err(|e| proxy_failure(format!("代理应答失败: {e}")))?;
+                }
+                0x03 => {
+                    let mut len = [0u8; 1];
+                    stream
+                        .read_exact(&mut len)
+                        .await
+                        .map_err(|e| proxy_failure(format!("代理应答失败: {e}")))?;
+                    let mut skip = vec![0u8; len[0] as usize + 2];
+                    stream
+                        .read_exact(&mut skip)
+                        .await
+                        .map_err(|e| proxy_failure(format!("代理应答失败: {e}")))?;
+                }
+                0x04 => {
+                    let mut skip = [0u8; 16 + 2];
+                    stream
+                        .read_exact(&mut skip)
+                        .await
+                        .map_err(|e| proxy_failure(format!("代理应答失败: {e}")))?;
+                }
+                _ => return Err(proxy_failure("SOCKS5 应答地址类型非法".to_string())),
+            }
+        }
+        _ => {
+            let request =
+                format!("CONNECT {}:{} HTTP/1.1\r\nHost: {}:{}\r\n\r\n", target.host, target.port, target.host, target.port);
+            stream
+                .write_all(request.as_bytes())
+                .await
+                .map_err(|e| proxy_failure(format!("代理请求失败: {e}")))?;
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            loop {
+                stream
+                    .read_exact(&mut byte)
+                    .await
+                    .map_err(|e| proxy_failure(format!("代理应答失败: {e}")))?;
+                buf.push(byte[0]);
+                if buf.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+                if buf.len() > 8192 {
+                    return Err(proxy_failure("HTTP 代理应答过长".to_string()));
+                }
+            }
+            let head = String::from_utf8_lossy(&buf);
+            if !head.starts_with("HTTP/1.1 2") && !head.starts_with("HTTP/1.0 2") {
+                return Err(proxy_failure("HTTP CONNECT 被拒".to_string()));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn connect_via_proxy_path(
+    config: Arc<russh::client::Config>,
+    proxy: &str,
+    target_node: &NodeInfo,
+    known_path: Option<String>,
+    flight: &Flight,
+    cancel: &CancelToken,
+    ready_timeout: Duration,
+) -> Result<Handle<SquallHandler>, ConnectFailure> {
+    let spec = parse_proxy(proxy)?;
+    let proxy_node = NodeInfo::proxy(spec.host.clone(), spec.port);
+    let proxy_ctx = DiagCtx::new(&proxy_node);
+    let target_ctx = DiagCtx::new(target_node);
+    let phase = AtomicU8::new(PHASE_RESOLVE);
+    let host_key_failure = Arc::new(Mutex::new(None));
+    let handler = make_handler(
+        flight,
+        target_node,
+        known_path,
+        Arc::clone(&host_key_failure),
+    );
+    let future = async {
+        flight.progress(&proxy_node, Stage::Proxy);
+        let stream = dial_tcp_for(
+            &proxy_ctx,
+            &spec.host,
+            spec.port,
+            "连接代理失败: ",
+            &phase,
+            Stage::Proxy,
+        )
+        .await?;
+        phase.store(PHASE_PROXY, Ordering::SeqCst);
+        let mut stream = wrap_stream(flight, cancel, stream);
+        negotiate_proxy(&mut stream, &spec, target_node, &proxy_ctx).await?;
+        phase.store(PHASE_HANDSHAKE, Ordering::SeqCst);
+        flight.progress(target_node, Stage::Handshake);
+        match russh::client::connect_stream(config, stream, handler).await {
+            Ok(handle) => Ok(handle),
+            Err(error) => {
+                if flight.is_cancelled() {
+                    return Err(ConnectFailure::stopped());
+                }
+                let host_key = host_key_failure
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take();
+                Err(handshake_failure(
+                    &target_ctx,
+                    "代理内 SSH 握手失败: ",
+                    error,
+                    host_key,
+                ))
+            }
+        }
+    };
+    match wait_network(flight, ready_timeout, future).await {
+        Ok(handle) => Ok(handle),
+        Err(WaitFailure::Stopped) => Err(ConnectFailure::stopped()),
+        Err(WaitFailure::Timeout) => {
+            let phase = phase.load(Ordering::SeqCst);
+            if phase == PHASE_HANDSHAKE {
+                Err(target_ctx.timeout("SSH 网络连接超时".to_string(), Stage::Handshake))
+            } else {
+                Err(proxy_ctx.timeout(
+                    "SSH 网络连接超时".to_string(),
+                    timeout_stage(phase, Stage::Proxy),
+                ))
+            }
+        }
+        Err(WaitFailure::Inner(failure)) => {
+            if failure.stopped || flight.is_cancelled() {
+                Err(ConnectFailure::stopped())
+            } else {
+                Err(failure)
+            }
+        }
+    }
+}
+
+/// 共享建连与认证：返回已完成目标主机身份认证的 SSH 连接，不打开终端通道。
+pub(crate) async fn connect_authenticated(
+    cfg: &crate::session::SessionConfig,
+    ssh_cfg: &SshConfig,
+    flight: &Flight,
+    cancel: &CancelToken,
+) -> Result<Handle<SquallHandler>, ConnectFailure> {
+    let result = connect_authenticated_inner(cfg, ssh_cfg, flight, cancel).await;
+    if result.is_err() {
+        // 自然失败也释放已建立的上游连接与在途驱动。
+        cancel.cancel();
+    }
+    result
+}
+
+async fn connect_authenticated_inner(
+    cfg: &crate::session::SessionConfig,
+    ssh_cfg: &SshConfig,
+    flight: &Flight,
+    cancel: &CancelToken,
+) -> Result<Handle<SquallHandler>, ConnectFailure> {
+    let host = ssh_cfg.host.clone();
+    let port = ssh_cfg.port.unwrap_or(22);
+    let ready_timeout = Duration::from_millis(cfg.ssh_ready_timeout);
+    let username = ssh_cfg.username.clone();
+    let config = Arc::new(russh::client::Config {
+        keepalive_interval: Some(Duration::from_millis(cfg.keepalive_interval_ms)),
+        keepalive_max: cfg.keepalive_count_max as usize,
+        ..Default::default()
+    });
+    let known_path = ssh_cfg.known_hosts_path.clone();
+    let target_node = NodeInfo::target(host.clone(), port);
+
+    if ssh_cfg.hops.is_empty() {
+        let mut handle = if let Some(proxy) = ssh_cfg.proxy.as_deref() {
+            connect_via_proxy_path(
+                Arc::clone(&config),
+                proxy,
+                &target_node,
+                known_path.clone(),
+                flight,
+                cancel,
+                ready_timeout,
+            )
+            .await?
+        } else {
+            connect_direct(
+                Arc::clone(&config),
+                &target_node,
+                known_path.clone(),
+                "SSH 连接失败: ",
+                flight,
+                cancel,
+                ready_timeout,
+            )
+            .await?
+        };
+        authenticate(
+            &mut handle,
+            &ssh_cfg.auth,
+            &username,
+            flight,
+            &target_node,
+            ready_timeout,
+        )
+        .await?;
+        return Ok(handle);
+    }
+
+    // 首跳沿用现有直拨规则（配置代理时也不串到跳板前）。
+    let hop0 = &ssh_cfg.hops[0];
+    let hop0_port = hop0.port.unwrap_or(22);
+    let hop0_node = NodeInfo::hop(1, hop0.host.clone(), hop0_port);
+    let hop0_known = hop0
+        .known_hosts_path
+        .clone()
+        .or_else(|| known_path.clone());
+    let mut handle = connect_direct(
+        Arc::clone(&config),
+        &hop0_node,
+        hop0_known,
+        &format!("跳板连接失败 {}: ", hop0.host),
+        flight,
+        cancel,
+        ready_timeout,
+    )
+    .await?;
+    authenticate(
+        &mut handle,
+        &hop0.auth,
+        &hop0.username,
+        flight,
+        &hop0_node,
+        ready_timeout,
+    )
+    .await?;
+
+    for (idx, hop) in ssh_cfg.hops.iter().enumerate().skip(1) {
+        let hop_port = hop.port.unwrap_or(22);
+        let node = NodeInfo::hop((idx + 1) as u32, hop.host.clone(), hop_port);
+        let known = hop
+            .known_hosts_path
+            .clone()
+            .or_else(|| known_path.clone());
+        let channel = open_forward_channel(
+            &handle,
+            &node,
+            &format!("跳板通道失败 {}: ", hop.host),
+            flight,
+            ready_timeout,
+        )
+        .await?;
+        let mut next = connect_over_stream(
+            Arc::clone(&config),
+            channel.into_stream(),
+            &node,
+            known,
+            flight,
+            cancel,
+            ready_timeout,
+        )
+        .await?;
+        authenticate(
+            &mut next,
+            &hop.auth,
+            &hop.username,
+            flight,
+            &node,
+            ready_timeout,
+        )
+        .await?;
+        handle = next;
+    }
+
+    let channel = open_forward_channel(
+        &handle,
+        &target_node,
+        &format!("目标通道失败 {}: ", host),
+        flight,
+        ready_timeout,
+    )
+    .await?;
+    let mut target = connect_over_stream(
+        Arc::clone(&config),
+        channel.into_stream(),
+        &target_node,
+        known_path,
+        flight,
+        cancel,
+        ready_timeout,
+    )
+    .await?;
+    authenticate(
+        &mut target,
+        &ssh_cfg.auth,
+        &username,
+        flight,
+        &target_node,
+        ready_timeout,
+    )
+    .await?;
+    Ok(target)
+}
+
+/// 连接全过程（在后台 tokio 任务中执行）；认证通过后按正式流程打开 PTY 与 shell。
 async fn run_ssh_connect(
     cfg: &crate::session::SessionConfig,
     ssh_cfg: &SshConfig,
     session: &Arc<Session>,
-) -> Result<(Handle<SquallHandler>, russh::ChannelWriteHalf<russh::client::Msg>, russh::ChannelReadHalf), ScError> {
-    let host = ssh_cfg.host.clone();
-    let port = ssh_cfg.port.unwrap_or(22);
-    let term = ssh_cfg.term.clone();
+    cancel: &CancelToken,
+) -> Result<
+    (
+        Handle<SquallHandler>,
+        russh::ChannelWriteHalf<russh::client::Msg>,
+        russh::ChannelReadHalf,
+    ),
+    ConnectFailure,
+> {
+    let result = run_ssh_connect_inner(cfg, ssh_cfg, session, cancel).await;
+    if result.is_err() {
+        cancel.cancel();
+    }
+    result
+}
+
+async fn run_ssh_connect_inner(
+    cfg: &crate::session::SessionConfig,
+    ssh_cfg: &SshConfig,
+    session: &Arc<Session>,
+    cancel: &CancelToken,
+) -> Result<
+    (
+        Handle<SquallHandler>,
+        russh::ChannelWriteHalf<russh::client::Msg>,
+        russh::ChannelReadHalf,
+    ),
+    ConnectFailure,
+> {
+    let flight = Flight::Formal(Arc::clone(session));
     let ready_timeout = Duration::from_millis(cfg.ssh_ready_timeout);
-    let username = ssh_cfg.username.clone();
-    let config = Arc::new(russh::client::Config {
-                keepalive_interval: Some(Duration::from_millis(cfg.keepalive_interval_ms)),
-                keepalive_max: cfg.keepalive_count_max as usize,
-                ..Default::default()
-            });
-    // 构造 per-hop Handler 工厂闭包（host key 确认经同一会话事件回路；
-    // 跳板可用自己的 known_hosts 路径，缺省与目标共用同一文件——按 host:port 区分条目）
-    let known_path = ssh_cfg.known_hosts_path.clone();
-    let mk_handler = |host: String, port: u16, kh: Option<String>| SquallHandler {
-        session: Arc::clone(session),
-        host,
-        port,
-        known_hosts_path: kh,
+    let handle = connect_authenticated(cfg, ssh_cfg, &flight, cancel).await?;
+    let target_node = NodeInfo::target(ssh_cfg.host.clone(), ssh_cfg.port.unwrap_or(22));
+    let ctx = DiagCtx::new(&target_node);
+
+    // 打开 shell 通道
+    let channel = match tokio::time::timeout(ready_timeout, handle.channel_open_session()).await {
+        Err(_) => return Err(ctx.timeout("打开通道超时".to_string(), Stage::Channel)),
+        Ok(Err(error)) => {
+            let error = ScError::new(codes::CONNECT_FAILED, format!("打开通道失败: {error}"));
+            return Err(ctx.fail(error, "other", Stage::Channel));
+        }
+        Ok(Ok(channel)) => channel,
     };
-
-    // 首段：直连目标，或先连第一跳（M5b：配置代理时先拨代理流）
-    let mut handle: Handle<SquallHandler> = if ssh_cfg.hops.is_empty() {
-        let h = network_ready(session, ready_timeout, async {
-            if let Some(proxy) = ssh_cfg.proxy.as_deref() {
-                connect_via_proxy(Arc::clone(&config), proxy, &host, port, mk_handler(host.clone(), port, known_path.clone())).await
-            } else {
-                russh::client::connect(Arc::clone(&config), (host.as_str(), port), mk_handler(host.clone(), port, known_path.clone()))
-                    .await
-                    .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("SSH 连接失败: {e}")))
-            }
-        }).await?;
-        let mut h = h;
-        authenticate(&mut h, &ssh_cfg.auth, &username, session, ready_timeout, host.clone(), port).await?;
-        h
-    } else {
-        let hop0 = &ssh_cfg.hops[0];
-        let hop0_port = hop0.port.unwrap_or(22);
-        let mut h = network_ready(session, ready_timeout, async { russh::client::connect(
-            Arc::clone(&config),
-            (hop0.host.as_str(), hop0_port),
-            mk_handler(hop0.host.clone(), hop0_port, hop0.known_hosts_path.clone().or_else(|| known_path.clone())),
-        )
-        .await
-        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("跳板连接失败 {}: {e}", hop0.host)))
-        }).await?;
-        authenticate(
-            &mut h,
-            &hop0.auth,
-            &hop0.username,
-            session,
-            ready_timeout,
-            hop0.host.clone(),
-            hop0_port,
-        )
-        .await?;
-        h
-    };
-
-    // 中间跳板与最终目标：direct-tcpip 嵌套 + connect_stream
-    for (idx, hop) in ssh_cfg.hops.iter().enumerate().skip(1) {
-        let hop_port = hop.port.unwrap_or(22);
-        let channel = network_ready(session, ready_timeout, async { handle
-            .channel_open_direct_tcpip(&hop.host, hop_port as u32, "127.0.0.1", 0)
-            .await
-            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("跳板通道失败 {}: {e}", hop.host)))
-        }).await?;
-        let mut h: Handle<SquallHandler> = network_ready(session, ready_timeout, async { russh::client::connect_stream(
-            Arc::clone(&config),
-            channel.into_stream(),
-            mk_handler(hop.host.clone(), hop_port, hop.known_hosts_path.clone().or_else(|| known_path.clone())),
-        )
-        .await
-        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("跳板握手失败 {}: {e}", hop.host)))
-        }).await?;
-        let _ = idx;
-        authenticate(&mut h, &hop.auth, &hop.username, session, ready_timeout, hop.host.clone(), hop_port).await?;
-        handle = h;
-    }
-    if !ssh_cfg.hops.is_empty() {
-        let channel = network_ready(session, ready_timeout, async { handle
-            .channel_open_direct_tcpip(&host, port as u32, "127.0.0.1", 0)
-            .await
-            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("目标通道失败 {host}: {e}")))
-        }).await?;
-        let mut h: Handle<SquallHandler> = network_ready(session, ready_timeout, async { russh::client::connect_stream(
-            Arc::clone(&config),
-            channel.into_stream(),
-            mk_handler(host.clone(), port, known_path.clone()),
-        )
-        .await
-        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("目标握手失败 {host}: {e}")))
-        }).await?;
-        authenticate(&mut h, &ssh_cfg.auth, &username, session, ready_timeout, host.clone(), port).await?;
-        handle = h;
-    }
-
-            // 打开 shell 通道
-            let channel = tokio::time::timeout(ready_timeout, handle.channel_open_session())
+    guarded(
+        &flight,
+        ready_timeout,
+        "SSH 网络连接超时",
+        &ctx,
+        Stage::Pty,
+        async {
+            channel
+                .request_pty(
+                    false,
+                    &ssh_cfg.term,
+                    cfg.cols as u32,
+                    cfg.rows as u32,
+                    0,
+                    0,
+                    &[],
+                )
                 .await
-                .map_err(|_| ScError::new(codes::TIMEOUT, "打开通道超时"))?
-                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("打开通道失败: {e}")))?;
-            network_ready(session, ready_timeout, async { channel
-                .request_pty(false, &term, cfg.cols as u32, cfg.rows as u32, 0, 0, &[])
-                .await
-                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("请求 PTY 失败: {e}")))
-            }).await?;
-            network_ready(session, ready_timeout, async { channel
-                .request_shell(true)
-                .await
-                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("请求 shell 失败: {e}")))
-            }).await?;
+                .map_err(|error| {
+                    ctx.fail(
+                        ScError::new(codes::CONNECT_FAILED, format!("请求 PTY 失败: {error}")),
+                        "other",
+                        Stage::Pty,
+                    )
+                })
+        },
+    )
+    .await?;
+    guarded(
+        &flight,
+        ready_timeout,
+        "SSH 网络连接超时",
+        &ctx,
+        Stage::Shell,
+        async {
+            channel.request_shell(true).await.map_err(|error| {
+                ctx.fail(
+                    ScError::new(codes::CONNECT_FAILED, format!("请求 shell 失败: {error}")),
+                    "other",
+                    Stage::Shell,
+                )
+            })
+        },
+    )
+    .await?;
 
     let (read_half, write_half) = channel.split();
     Ok((handle, write_half, read_half))
 }
 
-
+#[cfg(all(test, unix))]
+pub(crate) static TEST_AGENT_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 /// 连接本机 ssh-agent：Unix 走 SSH_AUTH_SOCK；Windows 优先 OpenSSH 命名管道，退回 Pageant。
 async fn connect_agent() -> Result<
     russh::keys::agent::client::AgentClient<
@@ -392,7 +1675,15 @@ async fn connect_agent() -> Result<
 > {
     #[cfg(unix)]
     {
-        let client = russh::keys::agent::client::AgentClient::connect_env()
+        #[cfg(not(test))]
+        let connection = russh::keys::agent::client::AgentClient::connect_env();
+        #[cfg(test)]
+        let connection = {
+            let path = TEST_AGENT_PATH.lock().unwrap().clone()
+                .ok_or_else(|| ScError::new(codes::CONNECT_FAILED, "未配置测试代理"))?;
+            russh::keys::agent::client::AgentClient::connect_uds(path)
+        };
+        let client = connection
             .await
             .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("连接 ssh-agent 失败: {e}")))?;
         Ok(client.dynamic())
@@ -443,12 +1734,18 @@ async fn signature_hash(
     };
     match hash {
         Some(hash) => Ok(Some(hash)),
-        None => Err(ScError::new(codes::AUTH_FAILED, "服务器不支持 RSA SHA-2 签名")),
+        None => Err(ScError::new(
+            codes::AUTH_FAILED,
+            "服务器不支持 RSA SHA-2 签名",
+        )),
     }
 }
 
 fn key_format_invalid() -> ScError {
-    ScError::new(codes::KEY_FORMAT_INVALID, "私钥格式不受支持或文件已损坏")
+    ScError::new(
+        codes::KEY_FORMAT_INVALID,
+        "私钥格式不受支持或文件已损坏",
+    )
 }
 
 fn key_passphrase_required() -> ScError {
@@ -456,7 +1753,10 @@ fn key_passphrase_required() -> ScError {
 }
 
 fn key_decrypt_failed() -> ScError {
-    ScError::new(codes::KEY_DECRYPT_FAILED, "私钥解密失败，请检查口令和文件")
+    ScError::new(
+        codes::KEY_DECRYPT_FAILED,
+        "私钥解密失败，请检查口令和文件",
+    )
 }
 
 fn has_prefix_ignore_ascii_case(text: &str, prefix: &str) -> bool {
@@ -563,231 +1863,366 @@ async fn authenticate(
     handle: &mut Handle<SquallHandler>,
     auth: &SshAuth,
     username: &str,
-    session: &Arc<Session>,
+    flight: &Flight,
+    node: &NodeInfo,
     ready_timeout: Duration,
-    host: String,
-    port: u16,
-) -> Result<(), ScError> {
+) -> Result<(), ConnectFailure> {
+    flight.progress(node, Stage::Auth);
+    let timeout_message = format!("认证超时 {}:{}", node.host, node.port);
     match auth {
         SshAuth::Password { password } => {
             let mut pw = password.clone();
-            let step = tokio::time::timeout(ready_timeout, async {
-                handle.authenticate_password(username, &pw).await
-            })
-            .await
-            .map_err(|_| ScError::new(codes::TIMEOUT, format!("认证超时 {host}:{port}")))??;
-            match step {
-                AuthResult::Success => {}
-                AuthResult::Failure { .. } => {
-                    interactive_auth(handle, session, username, Some(&pw), ready_timeout).await?;
+            let ctx = DiagCtx::auth(node, "password");
+            let step = guarded(
+                flight,
+                ready_timeout,
+                &timeout_message,
+                &ctx,
+                Stage::Auth,
+                async {
+                    handle
+                        .authenticate_password(username, &pw)
+                        .await
+                        .map_err(|error| {
+                            transport_failure(
+                                &ctx,
+                                "SSH 传输错误: ",
+                                error,
+                                "auth_failed",
+                                Stage::Auth,
+                            )
+                        })
+                },
+            )
+            .await;
+            let result = match step {
+                Ok(AuthResult::Success) => Ok(()),
+                Ok(AuthResult::Failure { .. }) => {
+                    interactive_auth(
+                        handle,
+                        flight,
+                        username,
+                        Some(&pw),
+                        ready_timeout,
+                        node,
+                    )
+                    .await
                 }
-            }
+                Err(failure) => Err(failure),
+            };
             crate::zeroize::zeroize_string(&mut pw);
+            result
         }
-        SshAuth::Key { private_key, passphrase } => {
-            let key = parse_private_key(private_key, passphrase.as_deref())?;
-            let step = tokio::time::timeout(ready_timeout, async {
-                let hash = signature_hash(key.algorithm(), &mut None, handle.best_supported_rsa_hash()).await?;
-                let with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
-                handle.authenticate_publickey(username, with_alg).await.map_err(ScError::from)
-            })
+        SshAuth::Key {
+            private_key,
+            passphrase,
+        } => {
+            let ctx = DiagCtx::auth(node, "key");
+            let key = parse_private_key(private_key, passphrase.as_deref()).map_err(|error| {
+                let kind = match error.code {
+                    codes::KEY_FORMAT_INVALID => "key_format",
+                    codes::KEY_PASSPHRASE_REQUIRED => "key_passphrase_required",
+                    codes::KEY_DECRYPT_FAILED => "key_decrypt",
+                    _ => "other",
+                };
+                ctx.fail(error, kind, Stage::Auth)
+            })?;
+            guarded(
+                flight,
+                ready_timeout,
+                &timeout_message,
+                &ctx,
+                Stage::Auth,
+                async {
+                    let hash = match signature_hash(
+                        key.algorithm(),
+                        &mut None,
+                        handle.best_supported_rsa_hash(),
+                    )
+                    .await
+                    {
+                        Ok(hash) => hash,
+                        Err(error) => return Err(signature_hash_failure(&ctx, error)),
+                    };
+                    let with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+                    match handle.authenticate_publickey(username, with_alg).await {
+                        Ok(AuthResult::Success) => Ok(()),
+                        Ok(AuthResult::Failure { .. }) => {
+                            let kind = if handle.is_closed() {
+                                "auth_failed"
+                            } else {
+                                "auth_rejected"
+                            };
+                            Err(ctx.fail(
+                                ScError::new(codes::AUTH_FAILED, "公钥认证被拒绝"),
+                                kind,
+                                Stage::Auth,
+                            ))
+                        }
+                        Err(error) => Err(transport_failure(
+                            &ctx,
+                            "SSH 传输错误: ",
+                            error,
+                            "auth_failed",
+                            Stage::Auth,
+                        )),
+                    }
+                },
+            )
             .await
-            .map_err(|_| ScError::new(codes::TIMEOUT, format!("认证超时 {host}:{port}")))??;
-            match step {
-                AuthResult::Success => {}
-                AuthResult::Failure { .. } => {
-                    return Err(ScError::new(codes::AUTH_FAILED, "公钥认证被拒绝"));
-                }
-            }
         }
         SshAuth::Agent => {
-            let mut agent = connect_agent().await?;
-            let identities = agent.request_identities().await.map_err(|e| {
-                ScError::new(codes::CONNECT_FAILED, format!("枚举 agent 身份失败: {e}"))
-            })?;
-            let mut rsa_hash = None;
-            let mut unsupported = None;
-            let mut attempted = false;
+            let ctx = DiagCtx::auth(node, "agent");
+            let mut agent = guarded(
+                flight,
+                ready_timeout,
+                &timeout_message,
+                &ctx,
+                Stage::Auth,
+                async {
+                    connect_agent().await.map_err(|error| {
+                        agent_failure(&ctx, error, "unavailable", "无法连接 ssh-agent")
+                    })
+                },
+            )
+            .await?;
+            let identities = guarded(
+                flight,
+                ready_timeout,
+                &timeout_message,
+                &ctx,
+                Stage::Auth,
+                async {
+                    agent.request_identities().await.map_err(|error| {
+                        let error = ScError::new(
+                            codes::CONNECT_FAILED,
+                            format!("枚举 agent 身份失败: {error}"),
+                        );
+                        agent_failure(
+                            &ctx,
+                            error,
+                            "enumeration",
+                            "读取 ssh-agent 身份列表失败",
+                        )
+                    })
+                },
+            )
+            .await?;
+            let mut keys = Vec::new();
             for identity in identities {
-                let key = match &identity {
-                    russh::keys::agent::AgentIdentity::PublicKey { key, .. } => key.clone(),
-                    russh::keys::agent::AgentIdentity::Certificate { .. } => continue,
-                };
-                let step = tokio::time::timeout(ready_timeout, async {
-                    let hash = signature_hash(key.algorithm(), &mut rsa_hash, handle.best_supported_rsa_hash()).await?;
-                    attempted = true;
-                    Ok::<_, ScError>(handle.authenticate_publickey_with(username, key, hash, &mut agent).await)
-                })
-                .await
-                .map_err(|_| ScError::new(codes::TIMEOUT, format!("认证超时 {host}:{port}")))?;
+                if let russh::keys::agent::AgentIdentity::PublicKey { key, .. } = identity {
+                    keys.push(key);
+                }
+            }
+            if keys.is_empty() {
+                let error = ScError::new(
+                    codes::AUTH_FAILED,
+                    "ssh-agent 无可用身份或全部被拒",
+                );
+                return Err(agent_failure(
+                    &ctx,
+                    error,
+                    "no_identity",
+                    "ssh-agent 无可用身份",
+                ));
+            }
+
+            let mut rsa_hash = None;
+            let mut attempted = false;
+            let mut unsupported: Option<ScError> = None;
+            let mut causes: Vec<&'static str> = Vec::new();
+            for key in keys {
+                let step = guarded(
+                    flight,
+                    ready_timeout,
+                    &timeout_message,
+                    &ctx,
+                    Stage::Auth,
+                    async {
+                        let hash = match signature_hash(
+                            key.algorithm(),
+                            &mut rsa_hash,
+                            handle.best_supported_rsa_hash(),
+                        )
+                        .await
+                        {
+                            Ok(hash) => hash,
+                            Err(error) => return Err(signature_hash_failure(&ctx, error)),
+                        };
+                        attempted = true;
+                        let outcome = handle
+                            .authenticate_publickey_with(username, key, hash, &mut agent)
+                            .await;
+                        Ok(outcome)
+                    },
+                )
+                .await;
                 match step {
+                    Err(failure) => {
+                        if failure.stopped {
+                            return Err(failure);
+                        }
+                        if failure.diagnostic.kind == "rsa_sha2" {
+                            if unsupported.is_none() {
+                                unsupported = Some(failure.error);
+                            }
+                            causes.push("rsa_sha2");
+                            continue;
+                        }
+                        // 超时与传输/查询失败保留原即时返回语义。
+                        return Err(failure);
+                    }
                     Ok(Ok(AuthResult::Success)) => return Ok(()),
-                    Ok(_) => continue,
-                    Err(e) if e.code == codes::AUTH_FAILED => unsupported = Some(e),
-                    Err(e) => return Err(e),
+                    Ok(Ok(AuthResult::Failure { .. })) => {
+                        if handle.is_closed() {
+                            causes.push("auth_failed");
+                        } else {
+                            causes.push("auth_rejected");
+                        }
+                    }
+                    Ok(Err(russh::AgentAuthError::Key(_))) => {
+                        causes.push("sign_failed");
+                    }
+                    Ok(Err(russh::AgentAuthError::Send(_))) => {
+                        causes.push("auth_failed");
+                    }
                 }
             }
-            if !attempted && let Some(error) = unsupported {
-                return Err(error);
+
+            if !attempted
+                && let Some(error) = unsupported
+            {
+                return Err(ctx.fail(error, "rsa_sha2", Stage::Auth));
             }
-            return Err(ScError::new(codes::AUTH_FAILED, "ssh-agent 无可用身份或全部被拒"));
+            let mut unique: Vec<&'static str> = Vec::new();
+            for cause in &causes {
+                if !unique.contains(cause) {
+                    unique.push(*cause);
+                }
+            }
+            let generic_message = "ssh-agent 无可用身份或全部被拒";
+            if unique.len() == 1 {
+                match unique[0] {
+                    "auth_rejected" => {
+                        return Err(ctx.fail(
+                            ScError::new(codes::AUTH_FAILED, generic_message),
+                            "auth_rejected",
+                            Stage::Auth,
+                        ));
+                    }
+                    "sign_failed" => {
+                        return Err(agent_failure(
+                            &ctx,
+                            ScError::new(codes::AUTH_FAILED, generic_message),
+                            "sign_failed",
+                            "ssh-agent 本地签名失败",
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            if unique.len() == 1 && unique[0] == "rsa_sha2"
+                && let Some(error) = unsupported
+            {
+                return Err(ctx.fail(error, "rsa_sha2", Stage::Auth));
+            }
+            Err(ctx.fail(
+                ScError::new(codes::AUTH_FAILED, generic_message),
+                "auth_failed",
+                Stage::Auth,
+            ))
         }
     }
-    Ok(())
 }
 
-/// 经代理连接（M5b）：SOCKS5/HTTP CONNECT 拨号后走 connect_stream
-async fn connect_via_proxy(
-    config: Arc<russh::client::Config>,
-    proxy: &str,
-    host: &str,
-    port: u16,
-    handler: SquallHandler,
-) -> Result<Handle<SquallHandler>, ScError> {
-    // 解析 scheme://host:port
-    let (scheme, rest) = proxy
-        .split_once("://")
-        .ok_or_else(|| ScError::new(codes::INVALID_CONFIG, "代理地址需为 scheme://host:port"))?;
-    let (proxy_host, proxy_port) = rest
-        .rsplit_once(':')
-        .ok_or_else(|| ScError::new(codes::INVALID_CONFIG, "代理缺少端口"))?;
-    let proxy_port: u16 = proxy_port
-        .parse()
-        .map_err(|_| ScError::new(codes::INVALID_CONFIG, "代理端口非法"))?;
-    let mut stream = tokio::net::TcpStream::connect((proxy_host, proxy_port))
-        .await
-        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("连接代理失败: {e}")))?;
-    use tokio::io::AsyncReadExt;
-    use tokio::io::AsyncWriteExt;
-    match scheme.to_ascii_lowercase().as_str() {
-        "socks5" | "socks5h" => {
-            // 问候：无认证
-            stream.write_all(&[0x05, 0x01, 0x00]).await
-                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理握手失败: {e}")))?;
-            let mut m = [0u8; 2];
-            stream.read_exact(&mut m).await
-                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理应答失败: {e}")))?;
-            if m[0] != 5 || m[1] != 0 {
-                return Err(ScError::new(codes::CONNECT_FAILED, "SOCKS5 代理要求认证（暂不支持）"));
-            }
-            // CONNECT（域名型）
-            let host_b = host.as_bytes();
-            let mut req = vec![0x05, 0x01, 0x00, 0x03, host_b.len() as u8];
-            req.extend_from_slice(host_b);
-            req.extend_from_slice(&port.to_be_bytes());
-            stream.write_all(&req).await
-                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理请求失败: {e}")))?;
-            let mut head = [0u8; 4];
-            stream.read_exact(&mut head).await
-                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理应答失败: {e}")))?;
-            if head[1] != 0 {
-                return Err(ScError::new(codes::CONNECT_FAILED, format!("SOCKS5 CONNECT 被拒: {}", head[1])));
-            }
-            // 跳过绑定地址
-            match head[3] {
-                0x01 => {
-                    let mut b = [0u8; 4 + 2];
-                    stream.read_exact(&mut b).await.map_err(|e| ScError::new(codes::CONNECT_FAILED, e.to_string()))?;
-                }
-                0x03 => {
-                    let mut len = [0u8; 1];
-                    stream.read_exact(&mut len).await.map_err(|e| ScError::new(codes::CONNECT_FAILED, e.to_string()))?;
-                    let mut b = vec![0u8; len[0] as usize + 2];
-                    stream.read_exact(&mut b).await.map_err(|e| ScError::new(codes::CONNECT_FAILED, e.to_string()))?;
-                }
-                0x04 => {
-                    let mut b = [0u8; 16 + 2];
-                    stream.read_exact(&mut b).await.map_err(|e| ScError::new(codes::CONNECT_FAILED, e.to_string()))?;
-                }
-                _ => return Err(ScError::new(codes::CONNECT_FAILED, "SOCKS5 应答地址类型非法")),
-            }
-        }
-        "http" | "https" | "http-connect" => {
-            let req = format!(
-                "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n"
-            );
-            stream.write_all(req.as_bytes()).await
-                .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理请求失败: {e}")))?;
-            // 读到空行
-            let mut buf = Vec::new();
-            let mut byte = [0u8; 1];
-            loop {
-                stream.read_exact(&mut byte).await
-                    .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理应答失败: {e}")))?;
-                buf.push(byte[0]);
-                if buf.ends_with(b"\r\n\r\n") {
-                    break;
-                }
-                if buf.len() > 8192 {
-                    return Err(ScError::new(codes::CONNECT_FAILED, "HTTP 代理应答过长"));
-                }
-            }
-            let head = String::from_utf8_lossy(&buf);
-            if !head.starts_with("HTTP/1.1 2") && !head.starts_with("HTTP/1.0 2") {
-                return Err(ScError::new(codes::CONNECT_FAILED, "HTTP CONNECT 被拒"));
-            }
-        }
-        other => {
-            return Err(ScError::new(codes::INVALID_CONFIG, format!("不支持的代理类型: {other}")));
-        }
-    }
-    russh::client::connect_stream(config, stream, handler)
-        .await
-        .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("代理内 SSH 握手失败: {e}")))
-}
-
-/// 键盘交互认证循环：每个 InfoRequest 发 auth_prompt 事件并等 Swift 回填
+/// 键盘交互认证循环：每个 InfoRequest 发 auth_prompt 事件并等待回答
 async fn interactive_auth(
     handle: &mut Handle<SquallHandler>,
-    session: &Arc<Session>,
+    flight: &Flight,
     username: &str,
     initial_password: Option<&str>,
     ready_timeout: Duration,
-) -> Result<(), ScError> {
+    node: &NodeInfo,
+) -> Result<(), ConnectFailure> {
+    let ctx = DiagCtx::auth(node, "password");
+    let timeout_message = format!("认证超时 {}:{}", node.host, node.port);
     let mut first = true;
-    let mut resp = network_ready(session, ready_timeout, async {
-        handle.authenticate_keyboard_interactive_start(username, None).await
-            .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("键盘交互启动失败: {e}")))
-    }).await?;
+    let mut resp = guarded(
+        flight,
+        ready_timeout,
+        &timeout_message,
+        &ctx,
+        Stage::Auth,
+        async {
+            handle
+                .authenticate_keyboard_interactive_start(username, None)
+                .await
+                .map_err(|error| {
+                    transport_failure(
+                        &ctx,
+                        "键盘交互启动失败: ",
+                        error,
+                        "auth_failed",
+                        Stage::Auth,
+                    )
+                })
+        },
+    )
+    .await?;
     loop {
         match resp {
             KeyboardInteractiveAuthResponse::Success => return Ok(()),
             KeyboardInteractiveAuthResponse::Failure { .. } => {
-                return Err(ScError::new(codes::AUTH_FAILED, "认证被拒绝"));
-            }
-            KeyboardInteractiveAuthResponse::InfoRequest { name, instructions, prompts } => {
-                let (tx, rx) = tokio::sync::oneshot::channel::<Vec<String>>();
-                if !session.register_auth_prompt(tx) {
-                    return Err(ScError::new(codes::PEER_CLOSED, "会话已关闭"));
-                }
-
-                session.emit_event(
-                    "auth_prompt",
-                    &serde_json::json!({
-                        "name": name,
-                        "instruction": instructions,
-                        "prompts": prompts.iter().map(|p| serde_json::json!({
-                            "prompt": p.prompt, "echo": p.echo,
-                        })).collect::<Vec<_>>(),
-                        // 首轮若有预填密码，Swift 端可默认填入（契约扩展字段，未知字段忽略）
-                        "prefill_password": first && initial_password.is_some(),
-                    }),
-                );
-                first = false;
-
-                let answers = match rx.await {
-                    Ok(a) => a,
-                    Err(_) => return Err(ScError::new(codes::CONNECT_FAILED, "等待认证应答被中断")),
+                let kind = if handle.is_closed() {
+                    "auth_failed"
+                } else {
+                    "auth_rejected"
                 };
-                session.prompting.send_replace(false);
+                return Err(ctx.fail(
+                    ScError::new(codes::AUTH_FAILED, "认证被拒绝"),
+                    kind,
+                    Stage::Auth,
+                ));
+            }
+            KeyboardInteractiveAuthResponse::InfoRequest {
+                name,
+                instructions,
+                prompts,
+            } => {
+                let prefill = first && initial_password.is_some();
+                let answers = flight
+                    .ask_auth_prompt(&ctx, &name, &instructions, &prompts, prefill)
+                    .await?;
+                first = false;
                 if answers.is_empty() && !prompts.is_empty() {
-                    return Err(ScError::new(codes::AUTH_FAILED, "认证已取消"));
+                    return Err(ctx.fail(
+                        ScError::new(codes::AUTH_FAILED, "认证已取消"),
+                        "auth_failed",
+                        Stage::Auth,
+                    ));
                 }
-                resp = network_ready(session, ready_timeout, async { handle
-                    .authenticate_keyboard_interactive_respond(answers)
-                    .await
-                    .map_err(|e| ScError::new(codes::CONNECT_FAILED, format!("认证应答失败: {e}")))
-                }).await?;
+                resp = guarded(
+                    flight,
+                    ready_timeout,
+                    &timeout_message,
+                    &ctx,
+                    Stage::Auth,
+                    async {
+                        handle
+                            .authenticate_keyboard_interactive_respond(answers)
+                            .await
+                            .map_err(|error| {
+                                transport_failure(
+                                    &ctx,
+                                    "认证应答失败: ",
+                                    error,
+                                    "auth_failed",
+                                    Stage::Auth,
+                                )
+                            })
+                    },
+                )
+                .await?;
             }
         }
     }
@@ -1264,9 +2699,11 @@ pub(crate) mod lifecycle_tests {
         let mut cfg = config(port);
         cfg.ssh_ready_timeout = 500;
         let session = Session::new_shell_state(80, 24);
+        let cancel = CancelToken::new();
+        let cancel_run = cancel.clone();
         let worker = Arc::clone(&session);
         let connect = runtime().spawn(async move {
-            run_ssh_connect(&cfg, cfg.ssh.as_ref().unwrap(), &worker).await
+            run_ssh_connect(&cfg, cfg.ssh.as_ref().unwrap(), &worker, &cancel_run).await
         });
         wait_for(&session, || has_event(&session, "host_key_prompt")).await;
         session.confirm_host_key(true, false).unwrap();
@@ -1369,10 +2806,17 @@ pub(crate) mod lifecycle_tests {
     async fn 独立主机校验处理器关闭后不能晚登记等待() {
         let session = Session::new_shell_state(80, 24);
         let key = PrivateKey::from_openssh(TEST_KEY).unwrap().public_key().clone();
-        let mut handler = SquallHandler {
-            session: Arc::clone(&session), host: "127.0.0.1".into(), port: 1,
-            known_hosts_path: Some(std::env::temp_dir().join("unused-known-hosts").to_string_lossy().into_owned()),
-        };
+        let mut handler = make_handler(
+            &Flight::Formal(Arc::clone(&session)),
+            &NodeInfo::target("127.0.0.1", 1),
+            Some(
+                std::env::temp_dir()
+                    .join("unused-known-hosts")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            Arc::new(Mutex::new(None)),
+        );
         session.close();
         let (tx, rx) = tokio::sync::oneshot::channel();
         assert!(!session.register_host_prompt(test_host_prompt(tx)));

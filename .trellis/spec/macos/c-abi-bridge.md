@@ -9,6 +9,7 @@
 | 拿到 `sc_value` 后先 `defer { sc_value_free(&value) }` 再解析 JSON | `app/Sources/Squall/Session/TerminalSession.swift` 的 `sftpCallBridge` |
 | 含网络往返或阻塞的桥接方法标 `nonisolated`，调用方放 `Task.detached { ... }.value`，不得在主线程直接调 | `app/Sources/Squall/Session/TerminalSession.swift` 的 `sftpCallBridge`、`app/Sources/Squall/Features/Sftp/SftpStore.swift` 的 `call` |
 | C 回调入口必须是 `nonisolated static`，回调内只拷贝并经 `Relay.queue` 转发 | `app/Sources/Squall/Session/TerminalSession.swift` 的 `relayData`、`relayEvent` |
+| 连接测试不进入 `TerminalSession`，走 `SshTestCRequest` 和 `SshTestBridge`。启动前先 `passRetained` 回调上下文，回调内只复制数据并经专用串行队列入队。`close()` 等核心返回静默后，再在同一队列上结束事件流并配对释放上下文，重复关闭安全 | `app/Sources/Squall/Session/SshTestTransport.swift`；`SshTestControllerTests` 的真实桥接用例 |
 
 ## 事件订阅
 

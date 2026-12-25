@@ -30,6 +30,8 @@ struct ConnectionManagerView: View {
     /// 新建/编辑表单草稿
     @State private var draft: Bookmark?
     @State private var draftPassword = ""
+    /// 当前草稿已保存凭据的读取状态（测试连接区分加载/缺失/失败；新建草稿为 missing）
+    @State private var draftCredentialState: TestCredentialRead = .missing
     /// 正在编辑的既有书签 id（nil 表示新建草稿）；用于删除后清理失效草稿
     @State private var editingBookmarkID: UUID?
     /// 新建文件夹输入弹层
@@ -54,6 +56,7 @@ struct ConnectionManagerView: View {
                         bookmarks: bookmarks,
                         draft: $draft,
                         draftPassword: $draftPassword,
+                        draftCredentialState: $draftCredentialState,
                         // 分类下拉候选：已有分类 ∪ 空文件夹，排序去重（新建分类弹窗可即时新增）
                         categories: Array(Set(bookmarks.allCategories)
                                             .union(bookmarks.emptyFolders)).sorted(),
@@ -147,6 +150,7 @@ struct ConnectionManagerView: View {
             if draft == nil || editingBookmarkID == nil {
                 draft = nil
                 draftPassword = ""
+                draftCredentialState = .missing
             }
         }
         // 待预填分类失效：清掉预填分类（真正的新建草稿仍保留，仅回到未分组）
@@ -444,14 +448,17 @@ struct ConnectionManagerView: View {
         selected = .bookmark(bookmark.id)
         draft = nil
         draftPassword = ""   // 防上一书签密码残留进后续新建表单（review P1-2）
+        draftCredentialState = .missing
         editingBookmarkID = nil
     }
 
-    /// 打开编辑表单（行内「编辑」按钮）：装载完整草稿 + 密码
+    /// 打开编辑表单（行内「编辑」按钮）：装载完整草稿 + 密码读取状态
     private func editHost(_ bookmark: Bookmark) {
         selected = .bookmark(bookmark.id)
         draft = bookmark
-        draftPassword = bookmarks.password(for: bookmark)
+        let credential = bookmarks.testCredential(for: bookmark)
+        draftCredentialState = credential
+        draftPassword = credential.loadedValue ?? ""
         editingBookmarkID = bookmark.id
     }
 
@@ -460,6 +467,7 @@ struct ConnectionManagerView: View {
         draft = nil
         selected = nil
         draftPassword = ""
+        draftCredentialState = .missing
         editingBookmarkID = nil
     }
 
@@ -472,6 +480,7 @@ struct ConnectionManagerView: View {
             // 新建：空白草稿（端口默认 22，用户名不预填）；选中文件夹时分类预填
             editingBookmarkID = nil
             draftPassword = ""   // 清上一书签装载的密码（review P1-2）
+            draftCredentialState = .missing
             draft = Bookmark(title: "", host: "", port: 22,
                              username: "", authKind: "password")
             draft?.category = pendingCategory
@@ -479,6 +488,7 @@ struct ConnectionManagerView: View {
             editingBookmarkID = nil
             draft = nil
             draftPassword = ""   // 同 P1-2
+            draftCredentialState = .missing
         }
     }
 }
