@@ -62,6 +62,7 @@ Squall/
 ## GIT 规则
 
 - 禁止使用 `git_stage` / `git_commit` 工具，一律原生 `git add` / `git commit` / `git push`。
+- 提交前必须检查暂存内容（`git diff --cached`），确认不含敏感信息；私钥、口令、Token、Cookie、真实主机与账号、内部路径/文档等一律禁止进入 git，发现即撤销暂存并清理。
 - 提交格式：`[FEAT]:中文一句话` / `[FIX]:…` / `[REFACTOR]:…`，无正文无 emoji。
 - push 需用户明示。
 
