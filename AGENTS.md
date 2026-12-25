@@ -139,7 +139,7 @@ Squall/
 - **2.1.3 PEM 私钥任务已验收，按用户要求归档**。[执行记录](.trellis/tasks/archive/2026-12/12-24-ssh-pem-key-auth/implement.md)记录常见 PEM 私钥支持、2002 至 2004 停止重试、40 项离线专项及测试隔离修复。用户确认正确密钥文件可在 Mac 安装版登录腾讯云；Windows 实机、真实多跳和加密私钥真实登录未测。验收包为升版前 2.1.2，源码对齐 main 已有 2.1.3，不另升版。双端方案在 `agent_docs/archive/`，按 `2.1.3-` 前缀查找。
 - **2.1.1 已归档**。[执行记录](.trellis/tasks/archive/2026-12/12-23-mac-session-reclamation/implement.md)第 6、7 节记录 M02 会话回收、本地 PTY 关闭阻塞、验证边界及安装结果。[本地方案](agent_docs/archive/2.1.1-Mac端-会话内存回收改造方案.md)已归档。Windows 共用核心修复，未做实机验证。
 - **2.1.0 已归档**。[Mac 执行记录](.trellis/tasks/archive/2026-12/12-21-ui-polish/implement.md)保留界面走查和用户确认结果。[Windows 执行记录](.trellis/tasks/archive/2026-12/12-22-ui-polish-210-windows/implement.md)第九节列出双端功能同步清单、安装版专项、Mac 核心复验和升版结果。两端方案、走查及 HTML 对照页在 `agent_docs/archive/`，按 `2.1.0-` 前缀查找。
-- **2.2.0 进行中（SSH 连接测试与错误诊断，Issue #2、#4）**。[执行记录](.trellis/tasks/12-25-ssh-connection-test/implement.md)第 3 至 5 节记录双端自动化结果、主模型修复和未覆盖范围。两端代码、事件第 5 版和版本号 2.2.0 已落地。Mac 已安装 2.2.0 待手测，Windows 安装版未验收。方案在 `agent_docs/`，按 `2.2.0-` 前缀查找。2.0.0 的评审、修复和验收记录见 [归档任务](.trellis/tasks/archive/2026-12/12-19-squall-2-0-0-project-review/implement.md)，第 14.2 节记录测试隔离，第 18 节记录双端复验，第 19 节记录升版。
+- **2.2.0 已归档（SSH 连接测试与错误诊断，Issue #2、#4）**。[执行记录](.trellis/tasks/archive/2026-12/12-25-ssh-connection-test/implement.md)第 3 至 5 节记录双端自动化结果、主模型修复和未覆盖范围，第 6 节记录 Windows 核心单测修复。两端代码、事件第 5 版和版本号 2.2.0 已落地。Mac 已安装 2.2.0 界面手测未完成，Windows 安装版未验收，Windows 核心单测修复后 CI 待复验。三份方案在 `agent_docs/archive/`，按 `2.2.0-` 前缀查找。2.0.0 的评审、修复和验收记录见 [归档任务](.trellis/tasks/archive/2026-12/12-19-squall-2-0-0-project-review/implement.md)，第 14.2 节记录测试隔离，第 18 节记录双端复验，第 19 节记录升版。
 - **2.0.0 本地文档**在 `agent_docs/archive/`，按 `2.0.0-` 前缀查找。问题裁决见 `2.0.0-全项目代码评审反向复核清单.md`，安装验收修复见 `2.0.0-Mac端-第11批安装验收改造方案.md` 和 `2.0.0-Windows端-第11批安装验收改造方案.md`。
 - **历史方案（已归档）**：`agent_docs/archive/1.3.2-Windows端-终端粘贴修复改造方案.md`、`agent_docs/archive/1.3.2-Mac端-终端输出有序投递改造方案.md`、`agent_docs/archive/1.3.1-Mac端-快速命令层级与全屏修复改造方案.md`、`agent_docs/archive/1.3.1-Windows端-快速命令层级下拉与全屏同步改造方案.md`（第 12.5 章全屏暂停结论）；更早版本同目录按版本号查找
 - **契约文件**：`common/events.schema.json`、`common/error-codes.md`、`rust/crates/core/include/squall_core.h`
@@ -149,13 +149,13 @@ Squall/
 
 - **目录改名（2026-11-16）**：项目根目录由 `ssh-client` 改名为 `Squall`（`/Users/yangming/pycharm-workspace/Squall`）；历史文档中出现的旧目录名一律按新路径换算；git 仓库、远程、构建脚本不受影响。
 - **远程**。`origin = git@github.com:Nicolas-is-nic/Squall.git`。项目根目录的 `AGENTS.md` 已纳入版本管理，Trellis 任务记录随仓库提交。`agent_docs/` 和 `agent_scripts/` 按 `.gitignore` 仅在本地维护。
-- **行为基准**：功能对齐 Electerm 5.3.14；逆向证据包在 `agent_scripts/tmp/`（勿删勿提交）。
+- **行为基准**：功能对齐 Electerm 5.3.14。
 - **SwiftTerm 锁死 v1.20.0**：上游 main 需 tools 6.2，本机 Xcode 16.2 只有 6.0。
 - **改 Rust 后忘跑 `build-core.sh`** 是最常见翻车点（Swift 链接旧 .a）。
 - 大改文件优先整文件重写，小改后立即 build；批量改写后必须 grep 复验 + 编译。
 - **GUI 调试**：AX/System Events 对 Squall 失灵；用「NSLog + `log show --process Squall` + 用户复现」，定位后删诊断日志。
 - 删除文件用 `trash`；临时文件放 `agent_scripts/tmp/`。
-- **导出解密核对**：`agent_scripts/tmp/decrypt_export.py`；CommonCrypto 的 PBKDF2 与标准/openssl 不一致，勿用于密钥推导。
+- **导出解密核对**：`agent_scripts/decrypt_export.py`；CommonCrypto 的 PBKDF2 与标准/openssl 不一致，勿用于密钥推导。
 - **打包口径**：macOS = `./scripts/build-app.sh`（装 `/Applications`）；分发给他人 = `./scripts/build-dmg.sh`（先跑 build-app 再出 `app/dist/Squall-<版本>-arm64.dmg`，含拖拽安装布局；仅 Apple Silicon，Apple Development 签名未公证，接收方首次需右键→打开放行一次）；Windows = `scripts/build-windows.ps1`（需 Windows）。macOS 上 `tauri build --bundles app` 只是临时预览，不正式。两端 bundle id 同为 `com.yangming.squall`。
 - **CI 成本**：`windows-arm64.yml` 只认手动触发与 tag；用户额度 $12/月；job 级 `if` 不能引用 matrix（已拆双 job）。
 - **Windows 分发**：NSIS 包未做代码签名，Chrome 会以「已屏蔽危险的下载内容」拦截（Safe Browsing 对未签名 exe + 新哈希的启发式判定，非代码问题）；放行方式：`chrome://downloads` 保留、换 Edge、或用命令行下载。长期需 Azure Trusted Signing 或 OV/EV 证书。
