@@ -1123,7 +1123,7 @@ mod tests {
         let known = TempFile::new("kh-formal");
         let cfg_json = json!({
             "kind": "ssh",
-            "ssh_ready_timeout": 500,
+            "ssh_ready_timeout": 5000,
             "ssh": {
                 "host": "127.0.0.1",
                 "port": port,
@@ -1134,7 +1134,7 @@ mod tests {
         });
         let cfg: SessionConfig = serde_json::from_value(cfg_json).unwrap();
         let session = Session::new_ssh(&cfg, cfg.ssh.clone().unwrap());
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(6);
         let mut closed = None;
         while Instant::now() < deadline {
             if let Some(value) = session.test_pending_events().iter().find_map(|raw| {

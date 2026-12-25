@@ -1,6 +1,6 @@
 # 2.2.0 SSH 连接测试与错误诊断实施计划
 
-已批准开发，任务处于 `in_progress`。需求编号见 [PRD](prd.md)，接口和回收顺序见 [设计](design.md)。项目本地另存 `agent_docs/2.2.0-Mac端-SSH连接测试与错误诊断改造方案.md` 和 `agent_docs/2.2.0-Windows端-SSH连接测试与错误诊断改造方案.md`，仓库内的三份任务文档可独立阅读。
+任务已按用户要求归档。需求编号见 [PRD](prd.md)，接口和回收顺序见 [设计](design.md)。项目本地 `agent_docs/archive/` 另有三份 2.2.0 方案，按 `2.2.0-` 前缀查找；仓库内的三份任务文档可独立阅读。
 
 ## 1. 启动条件
 
@@ -85,3 +85,18 @@ release 构建中，本轮文件只有与基线同类的尾随闭包弃用告警
 | Windows 宿主 | 装配直接序列化核心配置结构，配置和表单口令用 `Zeroizing` 包裹。结果派发后或通道断开时在回调外释放请求。成功耗时加上宿主装配耗时。本地装配失败信封改用核心 `event_envelope`，删除重复的版本常量 |
 | Windows 前端 | 新建草稿的空凭据不再停留在加载状态。按递增的 `prompt_id` 丢弃旧提示。诊断只在 SSH 的 `reason=error` 时用于选择文案，重试只看原因和错误码。凭据加载中禁用测试按钮 |
 | Mac | 测试替身使用控制器生成的请求号。凭据加载中且未输入时禁用测试按钮。修改保活参数使旧测试失效。端口只接受十进制整数。新增真实 C 桥接用例 |
+
+## 6. Windows 核心单测修复
+
+推送 `v2.2.0` 标签触发 `windows-build`，核心单元测试 100 通过、3 失败。根因认定与改动见项目本地 `agent_docs/2.2.0-共享核心-Windows核心单测修复改造方案.md`。
+
+| 用例 | 根因 | 改动 |
+|---|---|---|
+| `pem_auth::明文样本忽略残留口令并兼容两类换行`、`pem_auth::加密样本正确口令解析并兼容两类换行` | Windows runner `autocrlf=true` 把 `.pem` 样本检出为 CRLF，测试辅助 `crlf()` 再转成 `\r\r\n`，`lines()` 剥一个 `\r` 后首行标签校验失败返回 2002 | `.gitattributes` 固定 `*.pem text eol=lf`；`crlf()` 先归一化再转换 |
+| `ssh_test::tests::测试正式建连失败事件带第五版诊断与一致错误码` | Windows 对 `127.0.0.1` 无人监听端口的 connect 重发 SYN，约 2 秒才返回拒绝；500 ms 预算先到期返回 3002 | 预算 500 改 5000 ms，等待窗口 2 秒改 6 秒 |
+
+两条均为测试与 fixture 问题，生产解析、超时分类和 C ABI 未改。
+
+验证：macOS `cargo test -p squall-core --lib` 110 项通过，`cargo clippy --all-targets` 零告警。把 8 个 `.pem` 样本临时转 CRLF 后跑 `pem_auth` 8 项通过，证明 `crlf()` 修复独立于 `.gitattributes` 有效；样本已还原。Windows CI 结果待推送后回填。
+
+提交：`bd0c8ae [FIX]:修复 Windows 核心单测换行与超时预算`，已推送 `origin/dev`。

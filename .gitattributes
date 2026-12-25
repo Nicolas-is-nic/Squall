@@ -7,3 +7,6 @@
 # picking either side (task state lives in task.json, not index.md). See
 # .trellis/spec/cli/backend/directory-structure.md for details.
 .trellis/workspace/*/journal-*.md merge=union
+
+# PEM 测试样本固定 LF 检出，避免 Windows autocrlf 把合成密钥转成 CRLF 后干扰换行用例
+rust/crates/core/src/ssh_pem_samples/*.pem text eol=lf
