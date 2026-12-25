@@ -1,4 +1,9 @@
 import type { Translate } from "./L10n";
+import { diagnosticSummary } from "./SshDiagnostics";
+import type { SshDiagnostic } from "./types";
+
+/// 事件信封版本（契约 2）：当前核心发 5；不匹配只记日志，不硬拒。
+export const CONTRACT_VER = 5;
 
 /// SSH 私钥错误与 session_closed 处理：纯逻辑层，供 TerminalPane 调用并离线单测。
 /// 同步建连失败与既有私钥路径错误映射，仅精确匹配 RSA 2001 与宿主 6002。
@@ -28,6 +33,8 @@ export type SessionClosedInput = {
   reason: string;
   code: number;
   message: string;
+  /// 第 5 版可选诊断；旧载荷缺省时沿用原提示与重试判定。
+  diagnostic?: SshDiagnostic;
   /// 私钥错误判定沿用窗格初始连接的链路类型（与原实现一致）。
   keyConnectionKind: "local" | "ssh";
   /// 重连调度判定读取当前连接引用。
@@ -51,6 +58,7 @@ export function handleSessionClosed(input: SessionClosedInput, deps: SessionClos
     reason,
     code,
     message,
+    diagnostic,
     keyConnectionKind,
     retryConnectionKind,
     autoReconnect,
@@ -58,6 +66,9 @@ export function handleSessionClosed(input: SessionClosedInput, deps: SessionClos
     attempt,
     t,
   } = input;
+  // reason=normal 时 code 是远端退出码，诊断不参与显示与重试。
+  const activeDiagnostic = reason === "error" && keyConnectionKind === "ssh" ? diagnostic : undefined;
+  const diagSummary = activeDiagnostic ? diagnosticSummary(activeDiagnostic, t) : undefined;
   const privateKeyError = asyncPrivateKeyErrorText(reason, code, keyConnectionKind, t);
   const keyError =
     privateKeyError ??
@@ -72,9 +83,12 @@ export function handleSessionClosed(input: SessionClosedInput, deps: SessionClos
         : reason
           ? t("pane.closed", reason)
           : undefined;
+  const authFailedText = diagSummary
+    ? t("ssh.reconnect.authFailedReason", diagSummary)
+    : t("ssh.reconnect.authFailed");
   // 新增 2002-2004 只经 abandon 弹出一次提示，侧栏明细留空避免重复；
   // 2001/6002 保留原有「明细 + 提示」行为。
-  deps.reportClosed(privateKeyError ? undefined : (keyError ?? detail));
+  deps.reportClosed(privateKeyError ? undefined : (keyError ?? diagSummary ?? detail));
   deps.cleanup();
   if (keyError) {
     deps.abandon(keyError);
@@ -87,13 +101,13 @@ export function handleSessionClosed(input: SessionClosedInput, deps: SessionClos
   if (inFlight) {
     // 这次断开的是「重连尝试新建的会话」：推进下一次
     if (authFailed) {
-      deps.abandon(t("ssh.reconnect.authFailed"));
+      deps.abandon(authFailedText);
       return;
     }
     if (retryable && autoReconnect) {
       deps.scheduleReconnect(attempt + 1);
     } else {
-      deps.abandon(reason === "normal" ? undefined : t("ssh.reconnect.failed"));
+      deps.abandon(reason === "normal" ? undefined : (diagSummary ?? t("ssh.reconnect.failed")));
     }
     return;
   }
@@ -109,9 +123,9 @@ export function handleSessionClosed(input: SessionClosedInput, deps: SessionClos
   }
   deps.abandon(
     authFailed
-      ? t("ssh.reconnect.authFailed")
+      ? authFailedText
       : reason === "error"
-        ? message || undefined
+        ? (diagSummary ?? (message || undefined))
         : undefined,
   );
 }

@@ -19,6 +19,7 @@
 | 隧道面板 | `app/Sources/Squall/Features/Tunnel/TunnelPanel.swift` | `app-windows/src/TunnelPanel.tsx` |
 | 遥测 | `app/Sources/Squall/Features/Terminal/TelemetryStore.swift` | `app-windows/src/TelemetryRail.tsx`、`app-windows/src/TelemetryDialog.tsx` |
 | 连接管理器 | `app/Sources/Squall/Features/Connect/ConnectionManagerView.swift` | `app-windows/src/ManagerView.tsx` |
+| SSH 测试与诊断 | `Features/Connect/ManagerFormView.swift`、`SshTestController.swift`、`SshTestModel.swift` | `ManagerView.tsx`、`SshTest.ts`、`SshDiagnostics.ts` |
 | 设置界面 | `app/Sources/Squall/Features/Settings/SettingsDrawer.swift` | `app-windows/src/SettingsDrawer.tsx` |
 
 ## 数据与契约对应物

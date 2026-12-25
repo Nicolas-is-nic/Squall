@@ -51,7 +51,7 @@ export type AuthPrompt = {
 };
 
 export type Envelope = {
-  /// 信封版本（契约 2）：当前核心发 4；不匹配只记日志，不硬拒
+  /// 信封版本（契约 2）：当前核心发 5；不匹配只记日志，不硬拒
   ver?: number;
   type?: string;
   payload?: Record<string, unknown>;
@@ -59,6 +59,79 @@ export type Envelope = {
   reason?: string;
   message?: string;
   code?: number;
+};
+
+/// 第 5 版 SSH 建连诊断节点与原因（字段对齐 common/events.schema.json）
+export type SshDiagnosticRole = "target" | "hop" | "proxy";
+export type SshDiagnosticStage =
+  | "config"
+  | "resolve"
+  | "connect"
+  | "proxy"
+  | "forward"
+  | "handshake"
+  | "host_key"
+  | "auth"
+  | "channel"
+  | "pty"
+  | "shell";
+export type SshAgentReason = "unavailable" | "enumeration" | "no_identity" | "sign_failed";
+export type SshKeyReason = "empty" | "directory" | "notFound" | "permission" | "unreadable";
+export type SshKnownKind = "unknown" | "changed" | "conflict";
+
+export type SshDiagnostic = {
+  code: number;
+  kind: string;
+  stage: SshDiagnosticStage | string;
+  role: SshDiagnosticRole;
+  hop_index?: number;
+  host?: string;
+  port?: number;
+  auth_method?: string;
+  agent_reason?: SshAgentReason;
+  key_reason?: SshKeyReason;
+  known_kind?: SshKnownKind;
+  rejected?: boolean;
+  detail?: string;
+};
+
+/// 测试事件平铺节点字段（role/host/port/hop_index/stage 与诊断同层）
+export type SshTestNodePayload = {
+  role?: SshDiagnosticRole;
+  hop_index?: number;
+  host?: string;
+  port?: number;
+  stage?: string;
+};
+
+export type SshTestProgressPayload = SshTestNodePayload & {
+  request_id: string;
+  stage: string;
+};
+
+export type SshTestHostKeyPromptPayload = SshTestNodePayload & {
+  request_id: string;
+  prompt_id: number;
+  host: string;
+  port: number;
+  key_type: string;
+  fingerprint: string;
+  known_kind: string;
+};
+
+export type SshTestAuthPromptPayload = SshTestNodePayload & {
+  request_id: string;
+  prompt_id: number;
+  name: string;
+  instruction: string;
+  prompts: { prompt: string; echo: boolean }[];
+};
+
+export type SshTestResultPayload = {
+  request_id: string;
+  ok: boolean;
+  elapsed_ms?: number;
+  diagnostic?: SshDiagnostic;
 };
 
 export type BookmarkAuthKind = "password" | "key" | "agent";

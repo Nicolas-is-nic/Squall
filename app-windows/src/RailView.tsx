@@ -93,7 +93,7 @@ export default function RailView({ target, disconnected, onDismissDetail, teleme
       {telemetry && <TelemetryRail sessionId={telemetry.sessionId} clientKey={telemetry.clientKey} />}
 
       <div className="rail-spacer" />
-      <div className="rail-footer">Squall v2.1.3</div>
+      <div className="rail-footer">Squall v2.2.0</div>
       <button className="rail-settings" onClick={onOpenSettings}>
         {t("rail.settings")}
       </button>

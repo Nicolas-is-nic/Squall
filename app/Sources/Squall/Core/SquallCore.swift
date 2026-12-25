@@ -21,10 +21,10 @@ func scCheck(_ result: inout sc_result) throws {
     throw ScErrorFfi(code: code, message: message)
 }
 
-/// 事件信封（契约：common/events.schema.json ver 4；信封 ver 与 schema、Rust emit_event 三层同步）
+/// 事件信封（契约：common/events.schema.json ver 5；信封 ver 与 schema、Rust emit_event 三层同步）
 struct ScEvent: Sendable {
     /// 当前契约版本（D6 第三层：不匹配记日志不硬拒，保持前向兼容）
-    static let contractVer = 4
+    static let contractVer = 5
     let ver: Int
     let type: String
     let payload: [String: Any]
@@ -45,7 +45,7 @@ struct ScEvent: Sendable {
 }
 
 /// 会话配置（cfg_json 的 Swift 侧形态；契约见 Rust SessionConfig）
-struct SessionConfigSwift: Codable {
+struct SessionConfigSwift: Codable, Equatable {
     var kind: String
     var command: String?
     var args: [String] = []
@@ -60,7 +60,7 @@ struct SessionConfigSwift: Codable {
     var keepaliveIntervalMs: UInt64 = 10000
     var keepaliveCountMax: UInt32 = 10
 
-    struct SshParamsSwift: Codable {
+    struct SshParamsSwift: Codable, Equatable {
         var host: String
         var port: UInt16?
         var username: String
@@ -80,7 +80,7 @@ struct SessionConfigSwift: Codable {
     }
 
     /// 单跳板（Rust SshHop 对齐）
-    struct SshHopSwift: Codable {
+    struct SshHopSwift: Codable, Equatable {
         var host: String
         var port: UInt16?
         var username: String
@@ -95,7 +95,7 @@ struct SessionConfigSwift: Codable {
 
     /// 认证形态：与 Rust SshAuth 的 serde 外部标签一致
     /// （{"Password":{"password":...}} / {"Key":{...}} / "Agent"）
-    enum SshAuthSwift: Codable {
+    enum SshAuthSwift: Codable, Equatable {
         case password(String)
         case key(privateKey: String, passphrase: String?)
         case agent

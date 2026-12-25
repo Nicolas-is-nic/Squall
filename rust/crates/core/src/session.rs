@@ -558,6 +558,17 @@ impl Session {
 
     /// 断开通知只发一次（读泵/看门狗/溢出路径竞争时以先到者为准）
     pub(crate) fn emit_closed_once(&self, reason: &str, code: u32, message: Option<&str>) {
+        self.emit_closed_once_with_diagnostic(reason, code, message, None);
+    }
+
+    /// 正式 SSH 建连失败时附带第 5 版诊断；其余断开路径保持原载荷。
+    pub(crate) fn emit_closed_once_with_diagnostic(
+        &self,
+        reason: &str,
+        code: u32,
+        message: Option<&str>,
+        diagnostic: Option<&crate::diagnostic::Diagnostic>,
+    ) {
         if self
             .close_emitted
             .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -567,6 +578,11 @@ impl Session {
         let mut payload = serde_json::json!({ "reason": reason, "code": code });
         if let Some(message) = message {
             payload["message"] = serde_json::json!(message);
+        }
+        if reason == "error"
+            && let Some(diagnostic) = diagnostic
+        {
+            payload["diagnostic"] = diagnostic.to_json();
         }
         self.emit_event("session_closed", &payload);
     }
@@ -780,13 +796,8 @@ impl Session {
 
     /// 投递事件：回调已注册则直发，否则入待发队列
     pub(crate) fn emit_event(&self, type_name: &str, payload: &serde_json::Value) {
-        let envelope = serde_json::json!({
-            // 信封版本（契约 2）：与 common/events.schema.json 同步
-            // （2026-11-14 升 4：新增 telemetry_disks，session_closed 开始实际发 normal）
-            "ver": 4,
-            "type": type_name,
-            "payload": payload,
-        });
+        // 信封版本（契约 2）：与 common/events.schema.json 同步，v5 起与测试通道共用构造
+        let envelope = crate::diagnostic::event_envelope(type_name, payload.clone());
         let json = envelope.to_string();
         let _callback = self.callbacks.lock().unwrap();
         if self.callbacks_stopped.load(std::sync::atomic::Ordering::SeqCst)

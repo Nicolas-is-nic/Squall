@@ -2725,6 +2725,148 @@ mark {
   border-top: 1px solid var(--line);
 }
 
+/* 2.2.0 表单内 SSH 连接测试：进度、提示与结果（窄面板可换行、详情内滚动） */
+.manager-field-hint {
+  margin-left: 66px;
+}
+
+.manager-test-panel {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--ink1);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.manager-test-progress,
+.manager-test-prompt,
+.manager-test-result {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.manager-test-line,
+.manager-test-node {
+  color: var(--fog);
+  font-size: 11px;
+}
+
+.manager-test-title {
+  color: var(--snow);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.manager-test-result.ok .manager-test-title {
+  color: var(--signal);
+}
+
+.manager-test-result.failed .manager-test-title,
+.manager-test-result.failed .manager-test-reason {
+  color: var(--red);
+}
+
+.manager-test-reason {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.manager-test-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.manager-test-actions button {
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.manager-test-actions .text-button {
+  min-height: 0;
+  padding: 0;
+}
+
+.manager-test-detail {
+  display: flex;
+  max-height: 140px;
+  flex-direction: column;
+  gap: 4px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--ink0);
+  user-select: text;
+}
+
+.manager-test-detail-row {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+}
+
+.manager-test-detail-row > span {
+  color: var(--fog);
+  font-size: 11px;
+}
+
+.manager-test-detail-row > b {
+  min-width: 0;
+  color: var(--snow);
+  font-size: 11px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.manager-test-mono {
+  font-family: "IBM Plex Mono", monospace;
+  word-break: break-all;
+}
+
+.manager-test-answer {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--fog);
+  font-size: 11px;
+}
+
+.manager-test-answer input {
+  height: 26px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  outline: none;
+  background: var(--ink0);
+  color: var(--snow);
+  font-family: inherit;
+  font-size: 12px;
+  user-select: text;
+}
+
+.manager-test-answer input:focus {
+  border-color: var(--wave);
+}
+
+.manager-test-btn.danger {
+  border-color: var(--alert);
+  color: var(--red);
+}
+
 .manager-foot {
   display: flex;
   height: 32px;

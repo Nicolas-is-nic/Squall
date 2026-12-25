@@ -1,0 +1,12 @@
+{"file":".trellis/tasks/12-25-ssh-connection-test/research/建连与诊断现状.md","reason":"逐项比对正式连接路径和已知副作用"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"核查事件版本、错误码、ABI、宿主和双端一致性"}
+{"file":".trellis/spec/core/testing.md","reason":"检查回环服务、隔离验证及生命周期证据"}
+{"file":".trellis/spec/core/ffi-and-session.md","reason":"检查提示、晚到事件、回调静默和资源回收"}
+{"file":".trellis/spec/core/errors-and-events.md","reason":"检查错误码语义、消息脱敏和事件兼容"}
+{"file":".trellis/spec/macos/c-abi-bridge.md","reason":"核对 Swift 回调持有和释放"}
+{"file":".trellis/spec/macos/storage.md","reason":"核对偏好、书签、历史和凭据隔离"}
+{"file":".trellis/spec/macos/swiftui-and-state.md","reason":"检查重复点击、切换表单和提示可操作性"}
+{"file":".trellis/spec/macos/l10n-and-theme.md","reason":"检查中英文键与可见文案"}
+{"file":".trellis/spec/windows/tauri-host.md","reason":"检查后台执行、关闭请求和宿主日志"}
+{"file":".trellis/spec/windows/persistence-and-types.md","reason":"核对命令序列化及凭据处理"}
+{"file":".trellis/spec/windows/react-ui.md","reason":"检查卸载、过期消息和正式连接重试"}

@@ -82,6 +82,96 @@ fn 仅命令提示符使用代码页启动参数() {
         assert!(windows_shell_args(shell).is_empty());
     }
 }
+
+/// 正式关闭日志只允许记录会话标识、原因和错误码，排除诊断详情、提示原文和远端消息。
+fn closed_event_log(session_id: u64, event: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(event).ok()?;
+    if value.get("type").and_then(|item| item.as_str()) != Some("session_closed") {
+        return None;
+    }
+    let payload = value.get("payload")?;
+    let reason = payload
+        .get("reason")
+        .and_then(|item| item.as_str())
+        .filter(|reason| {
+            matches!(
+                *reason,
+                "normal" | "error" | "peer_closed" | "panic" | "buffer_overflow"
+            )
+        })
+        .unwrap_or("unknown");
+    let code = payload.get("code").and_then(|item| item.as_i64()).unwrap_or(0);
+    Some(format!(
+        "[event] session={session_id} type=session_closed reason={reason} code={code}"
+    ))
+}
+
+#[test]
+fn 正式关闭日志只记录白名单字段() {
+    let event = serde_json::json!({
+        "ver": 5,
+        "type": "session_closed",
+        "payload": {
+            "reason": "error",
+            "code": 2003,
+            "message": "SECRET_MESSAGE",
+            "diagnostic": {
+                "code": 2003,
+                "kind": "key_passphrase_required",
+                "stage": "auth",
+                "role": "hop",
+                "hop_index": 1,
+                "host": "SECRET_HOST",
+                "detail": "SECRET_DETAIL"
+            }
+        }
+    })
+    .to_string();
+    let line = closed_event_log(7, &event).unwrap();
+    assert_eq!(line, "[event] session=7 type=session_closed reason=error code=2003");
+    for secret in ["SECRET_MESSAGE", "SECRET_HOST", "SECRET_DETAIL", "diagnostic"] {
+        assert!(!line.contains(secret));
+    }
+    // 正常退出码保留原值
+    let normal = serde_json::json!({
+        "ver": 5,
+        "type": "session_closed",
+        "payload": { "reason": "normal", "code": 42 }
+    })
+    .to_string();
+    assert_eq!(
+        closed_event_log(1, &normal).unwrap(),
+        "[event] session=1 type=session_closed reason=normal code=42"
+    );
+    // 旧版无诊断字段仍按原字段记录
+    let legacy = serde_json::json!({
+        "ver": 4,
+        "type": "session_closed",
+        "payload": { "reason": "peer_closed", "code": 3003 }
+    })
+    .to_string();
+    assert_eq!(
+        closed_event_log(2, &legacy).unwrap(),
+        "[event] session=2 type=session_closed reason=peer_closed code=3003"
+    );
+    // 非关闭事件（即便消息里含 session_closed 字样）不落盘
+    assert!(closed_event_log(
+        3,
+        r#"{"ver":5,"type":"log","payload":{"message":"session_closed"}}"#
+    )
+    .is_none());
+    // 畸形原因不写入日志
+    let weird = serde_json::json!({
+        "ver": 5,
+        "type": "session_closed",
+        "payload": { "reason": "evil\ninject", "code": 1 }
+    })
+    .to_string();
+    assert_eq!(
+        closed_event_log(4, &weird).unwrap(),
+        "[event] session=4 type=session_closed reason=unknown code=1"
+    );
+}
 impl SessionHub {
     pub fn new() -> Self {
         Self {
@@ -381,8 +471,8 @@ extern "C" fn event_trampoline(user: *mut c_void, json: *const std::ffi::c_char,
     let bytes = unsafe { std::slice::from_raw_parts(json as *const u8, len) };
     let event = String::from_utf8_lossy(bytes).into_owned();
     // 断线事件落盘（含原因，排障刚需）；其余事件高频不写
-    if event.contains("\"session_closed\"") {
-        crate::logging::log(&format!("[event] session={} {event}", ctx.session_id));
+    if let Some(line) = closed_event_log(ctx.session_id, &event) {
+        crate::logging::log(&line);
     }
     let _ = ctx.app.emit(
         "squall://event",

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "squall:events",
-  "title": "Squall 事件契约（ver 4）",
-  "description": "ver 4 变更（2026-11-14）：新增 telemetry_disks（挂载盘用量，独立 60s 采样链路）与 session_unstable（保活中间态）两个类型；session_closed.reason 开始实际发送 normal（远端 ExitStatus 结束，UI 不自动重连）；keepalive 默认上限由 10 降为 3（约 30s 判定断开）。 Rust 核心经 on_event_json 回调投递给 Swift 侧的事件信封与负载。两侧共享本文件作为契约；变更需升 ver 字段。Swift 侧对未知 type 一律忽略并记日志。 ver 3 变更（2026-11-09）：新增 telemetry_sample 类型（遥测采样，独立 exec 通道周期上报 CPU/内存；设计见 agent_docs/2026-11-09-Squall遥测侧栏设计方案.md）；信封 ver 与 Rust 侧 emit_event 三层同步（顺带消除 ver:1 vs ver:2 历史漂移）。 ver 2 变更：sftp_task_done 新增可选 data 字段（list 任务结果经此送达），其余不变。",
+  "title": "Squall 事件契约（ver 5）",
+  "description": "ver 5 新增独立 SSH 测试进度、结果和逐轮提示。正式 SSH 建连失败可附带诊断。ver 4 变更（2026-11-14）：新增 telemetry_disks（挂载盘用量，独立 60s 采样链路）与 session_unstable（保活中间态）两个类型；session_closed.reason 开始实际发送 normal（远端 ExitStatus 结束，UI 不自动重连）；keepalive 默认上限由 10 降为 3（约 30s 判定断开）。 Rust 核心经 on_event_json 回调投递给 Swift 侧的事件信封与负载。两侧共享本文件作为契约；变更需升 ver 字段。Swift 侧对未知 type 一律忽略并记日志。 ver 3 变更（2026-11-09）：新增 telemetry_sample 类型（遥测采样，独立 exec 通道周期上报 CPU/内存；设计见 agent_docs/2026-11-09-Squall遥测侧栏设计方案.md）；信封 ver 与 Rust 侧 emit_event 三层同步（顺带消除 ver:1 vs ver:2 历史漂移）。 ver 2 变更：sftp_task_done 新增可选 data 字段（list 任务结果经此送达），其余不变。",
   "type": "object",
   "required": [
     "ver",
@@ -12,7 +12,7 @@
   "properties": {
     "ver": {
       "type": "integer",
-      "const": 4
+      "const": 5
     },
     "type": {
       "$ref": "#/$defs/eventType"
@@ -21,6 +21,24 @@
       "type": "object"
     }
   },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "ssh_test_progress" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/ssh_test_progress" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "ssh_test_result" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/ssh_test_result" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "session_closed" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/session_closed" } } }
+    },
+    {
+      "if": { "properties": { "type": { "enum": ["auth_prompt", "host_key_prompt"] } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/ssh_prompt_context" } } }
+    }
+  ],
   "$defs": {
     "eventType": {
       "type": "string",
@@ -28,6 +46,8 @@
         "session_opened",
         "session_closed",
         "session_unstable",
+        "ssh_test_progress",
+        "ssh_test_result",
         "auth_prompt",
         "host_key_prompt",
         "sftp_result",
@@ -83,6 +103,60 @@
       },
       "required": ["unstable"]
     },
+    "ssh_node": {
+      "type": "object",
+      "required": ["role"],
+      "properties": {
+        "role": { "enum": ["target", "hop", "proxy"] },
+        "hop_index": { "type": "integer", "minimum": 1 },
+        "host": { "type": "string" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "stage": { "enum": ["config", "resolve", "connect", "proxy", "forward", "handshake", "host_key", "auth", "channel", "pty", "shell"] }
+      }
+    },
+    "ssh_diagnostic": {
+      "$ref": "#/$defs/ssh_node",
+      "required": ["code", "kind", "stage"],
+      "properties": {
+        "code": { "type": "integer" },
+        "kind": { "type": "string" },
+        "auth_method": { "type": "string" },
+        "agent_reason": { "enum": ["unavailable", "enumeration", "no_identity", "sign_failed"] },
+        "key_reason": { "enum": ["empty", "directory", "notFound", "permission", "unreadable"] },
+        "known_kind": { "enum": ["unknown", "changed", "conflict"] },
+        "rejected": { "type": "boolean" },
+        "detail": { "type": "string" }
+      }
+    },
+    "ssh_test_progress": {
+      "$ref": "#/$defs/ssh_node",
+      "required": ["request_id", "stage"],
+      "properties": { "request_id": { "type": "string", "minLength": 1 } }
+    },
+    "ssh_test_result": {
+      "type": "object",
+      "required": ["request_id", "ok"],
+      "properties": {
+        "request_id": { "type": "string", "minLength": 1 },
+        "ok": { "type": "boolean" },
+        "elapsed_ms": { "type": "integer", "minimum": 0 },
+        "diagnostic": { "$ref": "#/$defs/ssh_diagnostic" }
+      },
+      "if": { "properties": { "ok": { "const": true } } },
+      "then": { "required": ["elapsed_ms"] },
+      "else": { "required": ["diagnostic"] }
+    },
+    "ssh_prompt_context": {
+      "type": "object",
+      "properties": {
+        "request_id": { "type": "string", "minLength": 1 },
+        "prompt_id": { "type": "integer", "minimum": 1 }
+      },
+      "dependentSchemas": {
+        "request_id": { "$ref": "#/$defs/ssh_node", "required": ["prompt_id"] },
+        "prompt_id": { "required": ["request_id"] }
+      }
+    },
     "session_closed": {
       "type": "object",
       "required": [
@@ -104,12 +178,14 @@
           "type": "integer",
           "description": "reason=normal 时为远端退出码，其余为 common/error-codes.md 的错误码"
         },
+        "diagnostic": { "$ref": "#/$defs/ssh_diagnostic" },
         "message": {
           "type": "string"
         }
       }
     },
     "auth_prompt": {
+      "$ref": "#/$defs/ssh_prompt_context",
       "type": "object",
       "required": [
         "name",
@@ -144,6 +220,7 @@
       }
     },
     "host_key_prompt": {
+      "$ref": "#/$defs/ssh_prompt_context",
       "type": "object",
       "required": [
         "host",

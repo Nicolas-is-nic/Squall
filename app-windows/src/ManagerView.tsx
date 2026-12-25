@@ -1,13 +1,41 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useT } from "./L10n";
-import type { Bookmark } from "./types";
+import { CONTRACT_VER } from "./SshSessionEvents";
+import {
+  diagnosticCopyText,
+  diagnosticDetailLines,
+  diagnosticSuggestion,
+  diagnosticSummary,
+  formatElapsed,
+  hostKeyKnownText,
+  nodeLine,
+  stageLabel,
+} from "./SshDiagnostics";
+import {
+  applyTestEnvelope,
+  buildTestBookmark,
+  initialTestView,
+  isTestingStatus,
+  makeDiagnostic,
+  newTestRequestId,
+  parseTestPort,
+  promptMatches,
+  testCredentialFromForm,
+  type CredentialStatus,
+  type TestViewState,
+} from "./SshTest";
+import type { Bookmark, Envelope } from "./types";
 
 type Props = {
   bookmarks: Bookmark[];
   folders: string[];
   draft: Bookmark;
   password: string;
+  /// 当前认证方式的凭据状态（R02、R03）
+  credentialStatus: CredentialStatus;
+  credentialErrorCode?: number;
   error: string;
   onDraft: (bookmark: Bookmark) => void;
   onPassword: (password: string) => void;
@@ -86,6 +114,8 @@ export default function ManagerView({
   folders,
   draft,
   password,
+  credentialStatus,
+  credentialErrorCode,
   error,
   onDraft,
   onPassword,
@@ -514,6 +544,8 @@ export default function ManagerView({
               key={formSeq}
               draft={draft}
               password={password}
+              credentialStatus={credentialStatus}
+              credentialErrorCode={credentialErrorCode}
               categories={allCategories}
               error={staleEdit ? t("manager.staleEdit") : error}
               busy={saving || !!deleteRequest || retryingRefresh || frozen.has(draft.id) || staleEdit}
@@ -663,6 +695,8 @@ function ManagerForm({
   bookmarks,
   draft,
   password,
+  credentialStatus,
+  credentialErrorCode,
   categories,
   error,
   busy,
@@ -675,6 +709,8 @@ function ManagerForm({
   bookmarks: Bookmark[];
   draft: Bookmark;
   password: string;
+  credentialStatus: CredentialStatus;
+  credentialErrorCode?: number;
   categories: string[];
   error: string;
   busy: boolean;
@@ -696,6 +732,28 @@ function ManagerForm({
   const hopsBodyRef = useRef<HTMLDivElement | null>(null);
   const advancedBodyRef = useRef<HTMLDivElement | null>(null);
 
+  // 测试状态：独立通道接收，不经过窗口广播，也不进入正式会话路由。
+  const [testView, setTestView] = useState<TestViewState>(initialTestView);
+  const testViewRef = useRef(testView);
+  const testRequestRef = useRef<{
+    id: string;
+    prepMs: number;
+    active: boolean;
+    cancelled: boolean;
+  } | null>(null);
+  const testInFlightRef = useRef(false);
+  const testVerWarnedRef = useRef(false);
+  const [authAnswers, setAuthAnswers] = useState<string[]>([]);
+  const [promptBusy, setPromptBusy] = useState(false);
+  const promptBusyRef = useRef(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+
+  function updateTestView(next: TestViewState) {
+    testViewRef.current = next;
+    setTestView(next);
+  }
+
   useEffect(() => {
     // 切换到另一条书签时重置本地输入
     if (draftIdRef.current !== draft.id) {
@@ -706,6 +764,20 @@ function ManagerForm({
       setAdvancedOpen(false);
     }
   }, [draft.id, draft.port, draft.keepaliveInterval]);
+
+  useEffect(() => {
+    // 卸载（关闭、换选、Esc）时作废旧请求并通知宿主释放
+    return () => {
+      const req = testRequestRef.current;
+      testRequestRef.current = null;
+      testInFlightRef.current = false;
+      if (req) {
+        req.active = false;
+        req.cancelled = true;
+        void invoke("close_ssh_test", { requestId: req.id }).catch(() => {});
+      }
+    };
+  }, []);
 
   // 展开后仅在首个新增操作被底部遮挡时最小滚动，长列表不强滚到底
   useEffect(() => {
@@ -733,10 +805,25 @@ function ManagerForm({
   }, [advancedOpen]);
 
   const keepalive = parseKeepalive(keepaliveText);
-
   const categoryValue = draft.category || t("manager.uncategorized");
+  const testing = isTestingStatus(testView.status);
+  const prompt = testView.prompt;
+  useLayoutEffect(() => {
+    const panel = scrollRef.current?.querySelector<HTMLElement>(".manager-test-panel");
+    panel?.scrollIntoView({ block: "nearest" });
+  }, [testView.status, prompt?.promptId, detailsOpen]);
+  const successElapsed =
+    testView.status === "success" && testView.result?.ok ? testView.result.elapsedMs : null;
+  const failureDiagnostic =
+    testView.status === "failure" && testView.result && !testView.result.ok
+      ? testView.result.diagnostic
+      : null;
+  const stageText = testView.stage ? stageLabel(testView.stage, t) : t("sshTest.preparing");
+  const nodeText = testView.node ? nodeLine(testView.node, t) : "";
+  const progressText = nodeText ? t("sshTest.progress", stageText, nodeText) : stageText;
 
   function setHops(next: string[]) {
+    resetTestForEdit();
     onDraft({ ...draft, hops: next });
   }
 
@@ -750,8 +837,235 @@ function ManagerForm({
     setHops(next);
   }
 
+  /// 关闭当前测试请求并回到空闲（参数变化或关闭时直接清理，不显示旧提示）。
+  function resetTestState() {
+    const req = testRequestRef.current;
+    testRequestRef.current = null;
+    testInFlightRef.current = false;
+    if (req) {
+      req.active = false;
+      req.cancelled = true;
+      void invoke("close_ssh_test", { requestId: req.id }).catch(() => {});
+    }
+    promptBusyRef.current = false;
+    setPromptBusy(false);
+    setAuthAnswers([]);
+    setDetailsOpen(false);
+    setCopyState("idle");
+    updateTestView(initialTestView());
+  }
+
+  /// 修改连接参数：中止旧测试并清空结果。
+  function resetTestForEdit() {
+    const req = testRequestRef.current;
+    const view = testViewRef.current;
+    if (!req && view.status === "idle" && view.notice === null) return;
+    resetTestState();
+  }
+
+  function handleTestEnvelope(requestId: string, envelope: Envelope) {
+    const req = testRequestRef.current;
+    if (!req || req.id !== requestId || !req.active) return;
+    if (
+      typeof envelope.ver === "number" &&
+      envelope.ver !== CONTRACT_VER &&
+      !testVerWarnedRef.current
+    ) {
+      testVerWarnedRef.current = true;
+      console.warn(`[squall] 事件信封版本 ${envelope.ver} 与客户端 ${CONTRACT_VER} 不一致`);
+    }
+    const outcome = applyTestEnvelope(testViewRef.current, requestId, req.prepMs, envelope);
+    if (!outcome.changed) return;
+    updateTestView(outcome.state);
+    if (outcome.promptChanged) {
+      promptBusyRef.current = false;
+      setPromptBusy(false);
+      const nextPrompt = outcome.state.prompt;
+      if (nextPrompt && nextPrompt.kind === "auth") {
+        setAuthAnswers(new Array(nextPrompt.prompts.length).fill(""));
+      } else {
+        setAuthAnswers([]);
+      }
+    }
+    if (outcome.state.status === "success" || outcome.state.status === "failure") {
+      req.active = false;
+      if (testRequestRef.current === req) testRequestRef.current = null;
+      testInFlightRef.current = false;
+      promptBusyRef.current = false;
+      setPromptBusy(false);
+      setAuthAnswers([]);
+      setDetailsOpen(false);
+      setCopyState("idle");
+    }
+  }
+
+  function startTest() {
+    if (testInFlightRef.current || busy) return;
+    const clickAt = performance.now();
+    const parsedPort = parseTestPort(portText);
+    const base = initialTestView();
+    updateTestView(base);
+    setAuthAnswers([]);
+    setDetailsOpen(false);
+    setCopyState("idle");
+    promptBusyRef.current = false;
+    setPromptBusy(false);
+    if (!parsedPort.ok) {
+      updateTestView({
+        ...base,
+        status: "failure",
+        result: {
+          ok: false,
+          diagnostic: makeDiagnostic({
+            code: 1002,
+            kind: "invalid_port",
+            stage: "config",
+            role: "target",
+            host: draft.host || undefined,
+          }),
+        },
+      });
+      return;
+    }
+    const cred = testCredentialFromForm(
+      draft.authKind,
+      password,
+      credentialStatus,
+      credentialErrorCode,
+    );
+    if (!cred.ready) {
+      if (cred.reason === "loading") {
+        updateTestView({ ...base, notice: t("sshTest.credentialLoading") });
+        return;
+      }
+      updateTestView({
+        ...base,
+        status: "failure",
+        result: {
+          ok: false,
+          diagnostic: makeDiagnostic({
+            code: cred.code,
+            kind: "credential_read",
+            stage: "config",
+            role: "target",
+            host: draft.host || undefined,
+            port: parsedPort.port,
+          }),
+        },
+      });
+      return;
+    }
+    const requestId = newTestRequestId();
+    const prepMs = performance.now() - clickAt;
+    const channel = new Channel<Envelope>();
+    channel.onmessage = (envelope) => handleTestEnvelope(requestId, envelope);
+    const req = { id: requestId, prepMs, active: true, cancelled: false };
+    testRequestRef.current = req;
+    testInFlightRef.current = true;
+    updateTestView({ ...base, status: "running" });
+    const testBookmark = buildTestBookmark({
+      ...draft,
+      keepaliveInterval: keepalive.kind === "valid" ? keepalive.value : undefined,
+    }, parsedPort.port);
+    void invoke("start_ssh_test", {
+      requestId,
+      bookmark: testBookmark,
+      password: cred.value,
+      onEvent: channel,
+    })
+      .then(() => {
+        // 调用返回晚于取消：补做释放
+        if (req.cancelled) void invoke("close_ssh_test", { requestId }).catch(() => {});
+      })
+      .catch(() => {
+        // 宿主 reject 只显示安全通用提示，不展示原始错误文本
+        if (testRequestRef.current !== req || !req.active || req.cancelled) return;
+        req.active = false;
+        testRequestRef.current = null;
+        testInFlightRef.current = false;
+        updateTestView({
+          ...testViewRef.current,
+          status: "failure",
+          prompt: null,
+          notice: null,
+          result: {
+            ok: false,
+            diagnostic: makeDiagnostic({
+              code: 9001,
+              kind: "start_failed",
+              stage: "config",
+              role: "target",
+              host: draft.host || undefined,
+              port: parsedPort.port,
+            }),
+          },
+        });
+      });
+  }
+
+  function stopTest() {
+    const req = testRequestRef.current;
+    testRequestRef.current = null;
+    testInFlightRef.current = false;
+    if (req) {
+      req.active = false;
+      req.cancelled = true;
+      void invoke("close_ssh_test", { requestId: req.id }).catch(() => {});
+    }
+    promptBusyRef.current = false;
+    setPromptBusy(false);
+    setAuthAnswers([]);
+    setDetailsOpen(false);
+    setCopyState("idle");
+    updateTestView({ ...initialTestView(), status: "stopped" });
+  }
+
+  async function respond(current: NonNullable<TestViewState["prompt"]>, accept?: boolean) {
+    const req = testRequestRef.current;
+    if (!req?.active || req.id !== current.requestId || promptBusyRef.current) return;
+    const hostKey = current.kind === "host_key";
+    const type = hostKey ? "host_key_prompt" : "auth_prompt";
+    if (!promptMatches(testViewRef.current.prompt, req.id, current.promptId, type)) return;
+    promptBusyRef.current = true;
+    setPromptBusy(true);
+    const ids = { requestId: req.id, promptId: current.promptId };
+    try {
+      if (hostKey) {
+        await invoke("confirm_ssh_test_host_key", { ...ids, accept });
+      } else {
+        await invoke("answer_ssh_test", { ...ids, answers: authAnswers });
+      }
+      const view = testViewRef.current;
+      if (view.prompt === current) {
+        setAuthAnswers([]);
+        updateTestView({ ...view, prompt: null, notice: null, status: "running" });
+      }
+    } catch {
+      const view = testViewRef.current;
+      if (view.prompt === current) updateTestView({ ...view, notice: t("sshTest.answerFailed") });
+    } finally {
+      if (testRequestRef.current === req && (!testViewRef.current.prompt || testViewRef.current.prompt === current)) {
+        promptBusyRef.current = false;
+        setPromptBusy(false);
+      }
+    }
+  }
+
+
+  async function copyTestError() {
+    const result = testViewRef.current.result;
+    if (!result || result.ok) return;
+    const text = diagnosticCopyText(result.diagnostic, t);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+  }
+
   async function save() {
-    if (busy) return;
+    if (busy || testing || testInFlightRef.current) return;
     const port = Math.min(65535, Math.max(1, Number(portText.trim()) || 22));
     // 展示与提交共用解析结果：无效或空白不写入秒数
     const keepaliveResult = parseKeepalive(keepaliveText);
@@ -779,28 +1093,38 @@ function ManagerForm({
       <Field label={t("manager.field.host")}>
         <input
           value={draft.host}
-          onChange={(event) => onDraft({ ...draft, host: event.target.value })}
+          onChange={(event) => {
+            resetTestForEdit();
+            onDraft({ ...draft, host: event.target.value });
+          }}
         />
       </Field>
       <Field label={t("manager.field.port")}>
         <input
           value={portText}
           inputMode="numeric"
-          onChange={(event) => setPortText(event.target.value)}
+          onChange={(event) => {
+            resetTestForEdit();
+            setPortText(event.target.value);
+          }}
         />
       </Field>
       <Field label={t("manager.field.user")}>
         <input
           value={draft.username}
-          onChange={(event) => onDraft({ ...draft, username: event.target.value })}
+          onChange={(event) => {
+            resetTestForEdit();
+            onDraft({ ...draft, username: event.target.value });
+          }}
         />
       </Field>
       <Field label={t("manager.field.auth")}>
         <select
           value={draft.authKind}
-          onChange={(event) =>
-            onDraft({ ...draft, authKind: event.target.value as Bookmark["authKind"] })
-          }
+          onChange={(event) => {
+            resetTestForEdit();
+            onDraft({ ...draft, authKind: event.target.value as Bookmark["authKind"] });
+          }}
         >
           {AUTH_OPTIONS.map((option) => (
             <option key={option.key} value={option.key}>
@@ -811,13 +1135,26 @@ function ManagerForm({
       </Field>
 
       {draft.authKind === "password" && (
-        <Field label={t("manager.auth.password")}>
-          <input
-            type="password"
-            value={password}
-            onChange={(event) => onPassword(event.target.value)}
-          />
-        </Field>
+        <>
+          <Field label={t("manager.auth.password")}>
+            <input
+              type="password"
+              value={password}
+              onChange={(event) => {
+                resetTestForEdit();
+                onPassword(event.target.value);
+              }}
+            />
+          </Field>
+          {credentialStatus === "loading" && (
+            <div className="form-hint manager-field-hint">{t("sshTest.credentialLoading")}</div>
+          )}
+          {credentialStatus === "error" && (
+            <div className="form-hint field-warn manager-field-hint">
+              {t("sshTest.credentialReadFailed")}
+            </div>
+          )}
+        </>
       )}
       {draft.authKind === "key" && (
         <>
@@ -825,15 +1162,29 @@ function ManagerForm({
             key={draft.id}
             value={draft.keyPath ?? ""}
             busy={busy}
-            onChange={(keyPath) => onDraft({ ...draft, keyPath })}
+            onChange={(keyPath) => {
+              resetTestForEdit();
+              onDraft({ ...draft, keyPath });
+            }}
           />
           <Field label={t("manager.field.passphrase")}>
             <input
               type="password"
               value={password}
-              onChange={(event) => onPassword(event.target.value)}
+              onChange={(event) => {
+                resetTestForEdit();
+                onPassword(event.target.value);
+              }}
             />
           </Field>
+          {credentialStatus === "loading" && (
+            <div className="form-hint manager-field-hint">{t("sshTest.credentialLoading")}</div>
+          )}
+          {credentialStatus === "error" && (
+            <div className="form-hint field-warn manager-field-hint">
+              {t("sshTest.credentialReadFailed")}
+            </div>
+          )}
         </>
       )}
 
@@ -926,7 +1277,10 @@ function ManagerForm({
                     value={keepaliveText}
                     inputMode="numeric"
                     aria-invalid={keepalive.kind === "invalid"}
-                    onChange={(event) => setKeepaliveText(event.target.value)}
+                    onChange={(event) => {
+                      resetTestForEdit();
+                      setKeepaliveText(event.target.value);
+                    }}
                   />
                   {keepalive.kind === "global" && <span className="form-hint">{t("manager.keepaliveGlobal")}</span>}
                   {keepalive.kind === "valid" && <span className="form-hint">{t("manager.seconds")}</span>}
@@ -940,14 +1294,163 @@ function ManagerForm({
         )}
       </div>
 
+      {(testView.status !== "idle" || testView.notice) && (
+        <div className="manager-test-panel" role="status" aria-live="polite">
+          {testView.notice && <div className="form-hint manager-test-notice">{testView.notice}</div>}
+          {testing && (
+            <div className="manager-test-progress">
+              <div className="manager-test-line">{progressText}</div>
+              {prompt && prompt.kind === "host_key" && (
+                <div className="manager-test-prompt">
+                  <div className="manager-test-title">{t("sshTest.hostKey.title")}</div>
+                  <div className="manager-test-node">
+                    {nodeLine(
+                      {
+                        role: prompt.node.role,
+                        hop_index: prompt.node.hop_index,
+                        host: prompt.host,
+                        port: prompt.port,
+                      },
+                      t,
+                    )}
+                  </div>
+                  <div className="form-hint">{hostKeyKnownText(prompt.knownKind, t)}</div>
+                  <div className="manager-test-detail-row">
+                    <span>{t("sshTest.hostKey.keyType")}</span>
+                    <b>{prompt.keyType || "--"}</b>
+                  </div>
+                  <div className="manager-test-detail-row">
+                    <span>{t("sshTest.hostKey.fingerprint")}</span>
+                    <b className="manager-test-mono">{prompt.fingerprint}</b>
+                  </div>
+                  <div className="form-hint">{t("sshTest.hostKey.note")}</div>
+                  <div className="manager-test-actions">
+                    <button disabled={promptBusy} onClick={() => void respond(prompt, false)}>
+                      {t("sshTest.hostKey.reject")}
+                    </button>
+                    <button
+                      className="primary"
+                      disabled={promptBusy}
+                      onClick={() => void respond(prompt, true)}
+                    >
+                      {t("sshTest.hostKey.acceptOnce")}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {prompt && prompt.kind === "auth" && (
+                <div className="manager-test-prompt">
+                  <div className="manager-test-title">{t("sshTest.auth.title")}</div>
+                  <div className="manager-test-node">{nodeLine(prompt.node, t)}</div>
+                  {prompt.name && <div className="form-hint">{prompt.name}</div>}
+                  {prompt.instruction && <div className="form-hint">{prompt.instruction}</div>}
+                  {prompt.prompts.map((item, index) => (
+                    <label className="manager-test-answer" key={index}>
+                      <span>{item.prompt || t("sshTest.auth.answer", index + 1)}</span>
+                      <input
+                        type={item.echo ? "text" : "password"}
+                        value={authAnswers[index] ?? ""}
+                        autoComplete="off"
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setAuthAnswers((prev) => {
+                            const next = [...prev];
+                            next[index] = value;
+                            return next;
+                          });
+                        }}
+                      />
+                    </label>
+                  ))}
+                  <div className="manager-test-actions">
+                    <button disabled={promptBusy} onClick={() => stopTest()}>
+                      {t("sshTest.auth.cancel")}
+                    </button>
+                    <button
+                      className="primary"
+                      disabled={promptBusy}
+                      onClick={() => void respond(prompt)}
+                    >
+                      {t("sshTest.auth.submit")}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {successElapsed !== null && (
+            <div className="manager-test-result ok">
+              <div className="manager-test-title">{t("sshTest.success")}</div>
+              <div className="form-hint">
+                {t("sshTest.elapsed", formatElapsed(successElapsed, t))}
+              </div>
+              <div className="manager-test-actions">
+                <button className="text-button" disabled={busy || credentialStatus === "loading"} onClick={() => startTest()}>
+                  {t("sshTest.retest")}
+                </button>
+              </div>
+            </div>
+          )}
+          {failureDiagnostic && (
+            <div className="manager-test-result failed">
+              <div className="manager-test-title">{t("sshTest.failed")}</div>
+              <div className="manager-test-reason">{diagnosticSummary(failureDiagnostic, t)}</div>
+              <div className="manager-test-node">{nodeLine(failureDiagnostic, t)}</div>
+              <div className="form-hint">{diagnosticSuggestion(failureDiagnostic, t)}</div>
+              <div className="manager-test-actions">
+                <button className="text-button" onClick={() => setDetailsOpen((value) => !value)}>
+                  {detailsOpen ? t("sshTest.details.hide") : t("sshTest.details.show")}
+                </button>
+                <button className="text-button" onClick={() => void copyTestError()}>
+                  {t("sshTest.copy")}
+                </button>
+                <button className="text-button" disabled={busy || credentialStatus === "loading"} onClick={() => startTest()}>
+                  {t("sshTest.retest")}
+                </button>
+              </div>
+              {copyState === "copied" && <div className="form-hint">{t("sshTest.copied")}</div>}
+              {copyState === "failed" && (
+                <div className="form-hint field-warn">{t("sshTest.copyFailed")}</div>
+              )}
+              {detailsOpen && (
+                <div className="manager-test-detail" tabIndex={0}>
+                  {diagnosticDetailLines(failureDiagnostic, t).map(([label, value]) => (
+                    <div className="manager-test-detail-row" key={label}>
+                      <span>{label}</span>
+                      <b>{value}</b>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {testView.status === "stopped" && (
+            <div className="manager-test-result stopped">
+              <div className="manager-test-title">{t("sshTest.stopped")}</div>
+              <div className="manager-test-actions">
+                <button className="text-button" disabled={busy || credentialStatus === "loading"} onClick={() => startTest()}>
+                  {t("sshTest.retest")}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {error && <div className="modal-error">{error}</div>}
       </div>
 
       <div className="manager-actions">
+        <button
+          className={`manager-test-btn ${testing ? "danger" : ""}`}
+          disabled={!testing && (busy || credentialStatus === "loading")}
+          onClick={() => (testing ? stopTest() : startTest())}
+        >
+          {testing ? t("sshTest.stop") : t("sshTest.action")}
+        </button>
         <span className="spacer" />
         <button onClick={onCancel}>{t("common.cancel")}</button>
-        <button className="primary" disabled={busy} onClick={() => void save()}>
+        <button className="primary" disabled={busy || testing} onClick={() => void save()}>
           {t("common.save")}
         </button>
       </div>

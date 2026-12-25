@@ -16,6 +16,8 @@
 | 信封 `ver` 与 `CONTRACT_VER` 不一致只告警一次，不硬拒；未知事件类型走忽略分支 | `app-windows/src/TerminalPane.tsx` 的 `CONTRACT_VER` |
 | 事件负载字段在 `types.ts` 声明（`Envelope`、`HostKeyPrompt`、`AuthPrompt`） | `app-windows/src/types.ts` |
 | 控制台输出只保留版本不匹配那一处 `console.warn`，不加其他输出 | `app-windows/src/TerminalPane.tsx` |
+| 连接测试事件经 `start_ssh_test` 的专用 `Channel` 送达 `ManagerView`，不经过 `squall://event`。`applyTestEnvelope` 只接受当前请求标识，按递增的 `prompt_id` 丢弃旧提示，终态后忽略迟到事件 | `app-windows/src/SshTest.ts`；`app-windows/tests/sshTest.test.mjs` |
+| `handleSessionClosed` 只在 SSH 的 `reason=error` 时用 `diagnostic` 选择文案，重试仍由 `reason` 和 `code` 决定 | `app-windows/src/SshSessionEvents.ts`；`app-windows/tests/sshKeyAuth.test.mjs` |
 
 ## 状态
 

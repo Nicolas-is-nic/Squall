@@ -44,6 +44,14 @@ struct BookmarkKeyError: LocalizedError, Equatable {
     }
 }
 
+extension Bookmark {
+    /// 测试连接装配使用的最小快照（不携带凭据）。
+    var testRecord: SshTestHostRecord {
+        SshTestHostRecord(id: id, host: host, port: port, username: username,
+                          authKind: authKind, keyPath: keyPath, hops: hops, proxy: proxy)
+    }
+}
+
 /// 书签存储：GRDB（书签明文 + secret 密文两表）+ 凭据加密经 Rust sc_secret_*（方案 B）
 @MainActor
 final class BookmarkStore: ObservableObject {
@@ -51,11 +59,19 @@ final class BookmarkStore: ObservableObject {
     @Published var searchText = ""
     /// 凭据模块就绪（init + check 自检通过；此前读密码回退 Keychain）
     @Published private(set) var secretReady = false
+    /// 凭据模块首次初始化已结束（成功或失败）；测试连接等待其结束后再判定凭据读取结果
+    @Published private(set) var secretBootstrapSettled = false
+#if DEBUG
+    /// 仅测试：替换测试连接的凭据读取结果（模拟延迟/失败/迟到回填），正式连接不读取该钩子。
+    var testCredentialOverride: ((Bookmark) -> TestCredentialRead)?
+#endif
 
     private var db: DatabaseQueue?
 
     /// 暴露队列（QuickCommandStore 注入同库同队列；1.3.0 条目四）
     var database: DatabaseQueue? { db }
+    /// 测试连接装配私钥路径时使用的当前用户主目录（不触碰个人文件）
+    var testHomeDirectory: String { homeDirectory }
     /// Keychain（仅迁移期与回退读；方案 B 前的旧存储）
     private let keychainService = "local.squall.bookmark"
     private let dataDir: String
@@ -190,12 +206,18 @@ final class BookmarkStore: ObservableObject {
             } catch {
                 // 密钥链断/初始化失败：读路径维持 Keychain 回退，本启不迁移
                 NSLog("[Squall] 凭据模块初始化失败（回退 Keychain 读）: %@", "\(error)")
+                await self?.markSecretBootstrapFailed()
             }
         }
     }
 
     private func markSecretReady() {
         secretReady = true
+        secretBootstrapSettled = true
+    }
+
+    private func markSecretBootstrapFailed() {
+        secretBootstrapSettled = true
     }
 
     // MARK: Keychain → secret 迁移（可幂等、可回滚、回验后延迟删）
@@ -260,6 +282,57 @@ final class BookmarkStore: ObservableObject {
         }
         guard useLegacyKeychain else { return "" }
         return KeychainHelper.get(service: keychainService, account: bookmark.id.uuidString) ?? ""
+    }
+
+    /// 测试连接用：区分已读、确认无值、仍在加载和读取失败；正式连接仍走 `password(for:)`。
+    func testCredential(for bookmark: Bookmark) -> TestCredentialRead {
+#if DEBUG
+        if let override = testCredentialOverride { return override(bookmark) }
+#endif
+        guard let db else { return .failed(code: 6002) }
+        let row: SecretRow?
+        do {
+            row = try db.read { db in try SecretRow.fetchOne(db, key: bookmark.id) }
+        } catch {
+            return .failed(code: 6002)
+        }
+        if let row {
+            if secretReady {
+                do {
+                    return .loaded(try SecretFfi.decrypt(row.blob))
+                } catch {
+                    let code = (error as? ScErrorFfi)?.code ?? 7002
+                    if useLegacyKeychain {
+                        switch KeychainHelper.load(service: keychainService, account: bookmark.id.uuidString) {
+                        case .value(let value): return .loaded(value)
+                        case .notFound, .error: return .failed(code: code)
+                        }
+                    }
+                    return .failed(code: code)
+                }
+            }
+            if !secretBootstrapSettled {
+                return .loading
+            }
+            // 初始化失败：沿用允许的 Keychain 回退；已有密文却无法解密时按本地读取失败处理
+            if useLegacyKeychain {
+                switch KeychainHelper.load(service: keychainService, account: bookmark.id.uuidString) {
+                case .value(let value): return .loaded(value)
+                case .notFound, .error: return .failed(code: 7001)
+                }
+            }
+            return .failed(code: 7001)
+        }
+        if useLegacyKeychain {
+            switch KeychainHelper.load(service: keychainService, account: bookmark.id.uuidString) {
+            case .value(let value): return .loaded(value)
+            case .notFound: return .missing
+            case .error(let status):
+                NSLog("[Squall] 测试连接读取 Keychain 失败: %d", status)
+                return .failed(code: 6002)
+            }
+        }
+        return .missing
     }
 
     /// 未编辑凭据传 nil，明确清空传空串，非空值替换。书签与密文同事务提交。
@@ -379,23 +452,18 @@ final class BookmarkStore: ObservableObject {
     }
 
     private func readPrivateKey(_ path: String?, role: BookmarkKeyError.Role) throws -> String {
-        guard let path, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw BookmarkKeyError(role: role, reason: .empty)
-        }
-        // 仅在读取时展开当前用户的主目录，保留书签中的原始路径。
-        let file = path == "~" || path.hasPrefix("~/") ? homeDirectory + String(path.dropFirst()) : path
-        var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: file, isDirectory: &isDirectory), isDirectory.boolValue {
-            throw BookmarkKeyError(role: role, reason: .directory)
-        }
         do {
-            return try String(contentsOfFile: file, encoding: .utf8)
-        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
-            throw BookmarkKeyError(role: role, reason: .missing)
-        } catch CocoaError.fileReadNoPermission {
-            throw BookmarkKeyError(role: role, reason: .permission)
-        } catch {
-            throw BookmarkKeyError(role: role, reason: .unreadable)
+            return try SshTestKeyFileReader.read(path: path, homeDirectory: homeDirectory)
+        } catch let error as SshTestKeyReadError {
+            let reason: BookmarkKeyError.Reason
+            switch error.reason {
+            case "empty": reason = .empty
+            case "directory": reason = .directory
+            case "notFound": reason = .missing
+            case "permission": reason = .permission
+            default: reason = .unreadable
+            }
+            throw BookmarkKeyError(role: role, reason: reason)
         }
     }
 
@@ -695,7 +763,13 @@ enum KeychainHelper {
         }
     }
 
-    static func get(service: String, account: String) -> String? {
+    enum LoadResult {
+        case value(String)
+        case notFound
+        case error(OSStatus)
+    }
+
+    static func load(service: String, account: String) -> LoadResult {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -705,8 +779,17 @@ enum KeychainHelper {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        if status == errSecItemNotFound { return .notFound }
+        guard status == errSecSuccess, let data = result as? Data,
+              let text = String(data: data, encoding: .utf8) else {
+            return .error(status == errSecSuccess ? errSecParam : status)
+        }
+        return .value(text)
+    }
+
+    static func get(service: String, account: String) -> String? {
+        if case .value(let text) = load(service: service, account: account) { return text }
+        return nil
     }
 
     static func delete(service: String, account: String) {

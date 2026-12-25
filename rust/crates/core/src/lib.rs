@@ -6,6 +6,7 @@
 //! zeroize（凭据材料零化）。
 
 pub mod error;
+pub mod diagnostic;
 pub mod ffi;
 pub mod panic_guard;
 pub mod platform;
@@ -18,3 +19,4 @@ pub mod tunnel;
 pub mod telemetry;
 pub mod xfer;
 pub mod zeroize;
+pub mod ssh_test;

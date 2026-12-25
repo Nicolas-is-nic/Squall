@@ -1,9 +1,11 @@
 mod localfs;
 mod logging;
 mod session_hub;
+mod ssh_test;
 mod store;
 
 use session_hub::SessionHub;
+use ssh_test::SshTestHub;
 use store::Bookmark;
 use store::QuickCommand;
 use store::QuickCommandFolder;
@@ -172,7 +174,7 @@ fn get_bookmark_password(
     store: State<'_, Arc<Store>>,
     id: String,
 ) -> Result<String, String> {
-    store.bookmark_password(&id)
+    store.bookmark_password(&id).map_err(err_text)
 }
 
 #[tauri::command]
@@ -296,6 +298,63 @@ fn create_ssh_session_for_bookmark(
         .map_err(err_text)
 }
 
+/// 发起 SSH 连接测试：测试请求按窗口与请求标识登记，事件走专用 Channel，不进入正式会话
+#[tauri::command]
+async fn start_ssh_test(
+    hub: State<'_, Arc<SshTestHub>>,
+    window: tauri::Window,
+    request_id: String,
+    bookmark: Bookmark,
+    password: String,
+    on_event: Channel<serde_json::Value>,
+) -> Result<(), String> {
+    let hub = hub.inner().clone();
+    hub.start(window.label(), request_id, bookmark, password, on_event)
+        .await
+        .map_err(err_text)
+}
+
+/// 仅本次信任或拒绝测试主机指纹，不写入 known_hosts
+#[tauri::command]
+fn confirm_ssh_test_host_key(
+    hub: State<'_, Arc<SshTestHub>>,
+    window: tauri::Window,
+    request_id: String,
+    prompt_id: u64,
+    accept: bool,
+) -> Result<(), String> {
+    hub.confirm_host_key(window.label(), &request_id, prompt_id, accept)
+        .map_err(err_text)
+}
+
+/// 提交测试交互认证回答（按请求、轮次与提示类型匹配）
+#[tauri::command]
+fn answer_ssh_test(
+    hub: State<'_, Arc<SshTestHub>>,
+    window: tauri::Window,
+    request_id: String,
+    prompt_id: u64,
+    answers: Vec<String>,
+) -> Result<(), String> {
+    hub.answer(window.label(), &request_id, prompt_id, answers)
+        .map_err(err_text)
+}
+
+/// 停止测试并等待回调静默（幂等）
+#[tauri::command]
+async fn close_ssh_test(
+    hub: State<'_, Arc<SshTestHub>>,
+    window: tauri::Window,
+    request_id: String,
+) -> Result<(), String> {
+    let hub = hub.inner().clone();
+    let window = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || hub.close(&window, &request_id))
+        .await
+        .map_err(|err| format!("测试关闭线程失败: {err}"))?
+        .map_err(err_text)
+}
+
 #[tauri::command]
 fn list_folders(store: State<'_, Arc<Store>>) -> Vec<String> {
     store.list_folders()
@@ -383,6 +442,7 @@ pub fn run() {
     crate::logging::init(&store::data_dir());
     // 外部编辑器暂存根：启动清空，避免残留过期副本（暂存目录只存活于单次运行）
     let _ = std::fs::remove_dir_all(store::data_dir().join("editor-staging"));
+    let store = Arc::new(Store::new());
     tauri::Builder::default()
         // 单实例锁必须最先注册：二次启动时取消最小化并聚焦已有窗口
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -393,13 +453,28 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(SessionHub::new()))
-        .manage(Arc::new(Store::new()))
+        .manage(Arc::clone(&store))
+        .manage(Arc::new(SshTestHub::new(store)))
+        .on_window_event(|window, event| {
+            if matches!(
+                event,
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+            ) {
+                if let Some(hub) = window.try_state::<Arc<SshTestHub>>() {
+                    hub.close_window(window.label());
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             create_local_session,
             create_ssh_session,
             create_ssh_session_for_bookmark,
             confirm_host_key,
             answer_auth_prompt,
+            start_ssh_test,
+            confirm_ssh_test_host_key,
+            answer_ssh_test,
+            close_ssh_test,
             write_session,
             zmodem_send,
             trzsz_send,

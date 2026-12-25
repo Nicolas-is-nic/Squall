@@ -46,6 +46,13 @@ sc_result sc_session_telemetry_stop(sc_handle handle);
 sc_result sc_session_confirm_host_key(sc_handle handle, bool accept, bool write_known_hosts);
 sc_result sc_session_answer(sc_handle handle, const char *responses_json);
 
+/* SSH 测试使用每次新建的请求标识，配置格式同 SSH 会话。回调可早于启动返回。
+ * 受理后即使已有结果也须关闭，关闭返回后方可释放 user。提示只可回答一次。 */
+sc_result sc_ssh_test_start(const char *request_id, const char *cfg_json, sc_event_cb cb, void *user);
+sc_result sc_ssh_test_confirm_host_key(const char *request_id, uint64_t prompt_id, bool accept);
+sc_result sc_ssh_test_answer(const char *request_id, uint64_t prompt_id, const char *responses_json);
+sc_result sc_ssh_test_close(const char *request_id);
+
 /* SFTP：轻量操作同步返回，大任务异步经事件回推（进度节流 100ms/1%） */
 typedef struct sc_value {
     char *json; /* 需 sc_value_free 释放；错误时为 NULL */

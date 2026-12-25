@@ -92,7 +92,27 @@ final class TelemetryStoreTests: XCTestCase {
 
     // MARK: 事件信封版本告警（D6 第三层）
 
-    func test事件信封版本常量为4() {
-        XCTAssertEqual(ScEvent.contractVer, 4, "与 schema ver 及 Rust emit_event 同步")
+    func test事件信封版本常量为5() {
+        XCTAssertEqual(ScEvent.contractVer, 5, "与 schema ver 及 Rust emit_event 同步")
+    }
+
+    func test第5版测试结果事件解析() {
+        let json = #"{"ver":5,"type":"ssh_test_result","payload":{"request_id":"r1","ok":true,"elapsed_ms":12}}"#
+        let event = ScEvent.parse(json)
+        XCTAssertEqual(event?.ver, 5)
+        XCTAssertEqual(event?.type, "ssh_test_result")
+        XCTAssertEqual(event?.payload["request_id"] as? String, "r1")
+    }
+
+    /// 保留第 4 版无诊断字段的兼容样例：解析不丢弃事件，诊断缺失由调用方回退旧提示。
+    func test第4版无诊断事件保持兼容解析() {
+        let json = #"{"ver":4,"type":"session_closed","payload":{"reason":"error","code":2002}}"#
+        let event = ScEvent.parse(json)
+        XCTAssertNotNil(event, "旧版本信封不硬拒")
+        XCTAssertEqual(event?.ver, 4)
+        XCTAssertEqual(event?.type, "session_closed")
+        XCTAssertNil(SshTestDiagnostic.parse(event?.payload["diagnostic"]))
+        XCTAssertEqual(L10n.sessionErrorText(code: 2002, message: "旧版原始说明"),
+                       L10n.t("ssh.error.keyUnsupported"))
     }
 }

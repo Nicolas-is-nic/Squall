@@ -35,7 +35,7 @@
 
 | 约束 | 依据 |
 |---|---|
-| 事件只经 `Session::emit_event(type_name, &payload)` 投递，信封在此一处装配 | `rust/crates/core/src/session.rs` 的 `emit_event` |
+| 正式事件经 `Session::emit_event` 投递。连接测试经独立回调投递，两者共用 `diagnostic::event_envelope` | `rust/crates/core/src/session.rs`、`ssh_test.rs`、`diagnostic.rs` |
 | 断开通知只经 `emit_closed_once`；`session_closed` 不受 `is_closed` 抑制 | `rust/crates/core/src/session.rs` 的 `emit_closed_once`、`emit_event` |
 | 回调未注册期间数据进 `BoundedBuffer`、事件进 `pending_events`，注册后先事件后数据补投 | `rust/crates/core/src/session.rs` 的 `set_data_cb`、`set_event_cb`、`rust/crates/core/src/ringbuf.rs` |
 | 回调内不调用 `sc_*`、不阻塞；传入指针仅回调期间有效 | `rust/crates/core/include/squall_core.h` 文件头 |
@@ -97,7 +97,7 @@
 
 Mac 从 `BookmarkStore.config(for:settings:)` 装配，Windows 从 `Store::connection_cfg_json` 装配。核心 `ssh.rs` 的 `signature_hash` 使用当前 `Handle::best_supported_rsa_hash()` 的结果，私钥和代理签名都传入所选哈希。
 
-`SshAuth::Key { private_key: String, passphrase: Option<String> }` 由 `ssh.rs` 的 `parse_private_key(&str, Option<&str>)` 借用解析。失败时由 `emit_closed_once` 投递版本 4 的 `session_closed`，`payload.reason` 为 `error`。两端按整数 `payload.code` 选择本地化提示。Windows 宿主记录关闭事件，`payload.message` 只能包含固定说明，不得拼接原始库错误、私钥或口令。
+`SshAuth::Key { private_key: String, passphrase: Option<String> }` 由 `ssh.rs` 的 `parse_private_key(&str, Option<&str>)` 借用解析。失败时由 `emit_closed_once_with_diagnostic` 投递版本 5 的 `session_closed`，`payload.reason` 为 `error`。两端按整数 `payload.code` 选择本地化提示。Windows 宿主记录关闭事件，`payload.message` 只能包含固定说明，不得拼接原始库错误、私钥或口令。
 
 ### 3. 行为约定
 
@@ -135,3 +135,46 @@ RSA 私钥可用时按服务器能力登录。代理中的 RSA 身份不兼容�
 `PrivateKeyWithHashAlg::new(key, None)` 对 RSA 会请求 `ssh-rsa`。不要将查询结果直接 `flatten()`。先区分未获信息和只匹配旧算法，再将 `Some(hash)` 传给 RSA 认证接口。
 
 明文 PKCS#8 和 SEC1 即使书签有残留口令也必须传 `None`。传入 `Some` 会让 russh 进入解密分支。私钥内容错误若沿用普通 1002，将触发无效重试。专用错误使用上述 2xxx 码，不按提示文字判断是否重试。
+
+## SSH 连接测试与诊断
+
+### 1. 适用范围
+
+两端连接管理器的未保存草稿。`ssh::connect_authenticated` 与正式连接共用建连和认证，参数 `Flight` 区分正式会话与测试请求，只有正式连接在认证后申请终端通道。
+
+### 2. 接口
+
+`SshTest::start(request_id, cfg_json, callback)` 返回 `Arc<SshTest>`，另有 `confirm_host_key(prompt_id, accept)`、`answer(prompt_id, answers)` 和幂等的 `close()`。Mac 经 `sc_ssh_test_start(request_id, cfg_json, cb, user)`、`sc_ssh_test_confirm_host_key`、`sc_ssh_test_answer`、`sc_ssh_test_close` 调用，请求按字符串标识登记在 `ffi.rs` 的 `SSH_TESTS`。Windows 经 `start_ssh_test`、`confirm_ssh_test_host_key`、`answer_ssh_test`、`close_ssh_test` 调用，`ssh_test.rs` 的 `SshTestHub` 按窗口标识和请求标识隔离。
+
+### 3. 数据与生命周期
+
+- 核心输入为 `kind=ssh` 的 `SessionConfig`。`SshAuth` 析构时零化密码、私钥和口令，宿主装配出的 `cfg_json` 和表单口令用 `SensitiveString` 包裹。
+- 信封只由 `diagnostic::event_envelope` 构造，`EVENT_VERSION` 是唯一的版本常量。测试通道发送 `ssh_test_progress`、两类提示和唯一的 `ssh_test_result`。所有负载带 `request_id`，提示带请求内递增的 `prompt_id`。
+- 每段传输都包成 `CancellableStream`。`close()` 先使请求和提示失效，由取消令牌唤醒在途读写，再等待已进入的回调返回，内部不调用 `block_on`。
+- 测试不进入正式会话表和 `graveyard()`，不写书签、凭据、`known_hosts` 和最近连接。主机密钥只允许本次信任。
+
+### 4. 校验与错误
+
+| 条件 | 结果 |
+|---|---|
+| `cfg_json` 无法解析或缺少必填项 | 同步返回 1002，消息不回显配置原文 |
+| 目标或跳板必要凭据读取失败 | 宿主或表单在拨号前生成 `config` 阶段的 `credential_read`，保留 7001、7002 等本地码 |
+| 握手、拨号、代理或转发超时 | 3002，`diagnostic.stage` 指出实际阶段和节点，并取消各段流 |
+| 旧轮次、类型或回答数量错误 | 返回 1004，不取走当前等待者。零问题时 `[]` 有效 |
+| 正式 `session_closed.reason=error` | 带 `diagnostic`。`message` 对 2xxx 保留核心固定文案，其余码与 `diagnostic.detail` 相同，不拼接库或系统错误原文 |
+
+两端重试判定只依据 `reason` 和 `code`，诊断对象只用于选择提示文案。
+
+### 5. 典型场景
+
+零问题轮次提交 `[]` 后继续。用户取消走关闭接口，不产生结果。目标认证通过后立即断开。等待主机确认和验证码不占网络预算，但计入 `elapsed_ms`。第 4 版事件缺少 `diagnostic` 时保留原提示，`normal` 的 2001 仍是远端退出码。
+
+### 6. 必测项
+
+`rust/crates/core/tests/ffi_ssh_test.rs` 走真实 C ABI，在回环服务端确认：版本交换后停止和超时都断开；中间跳板握手时停止会关闭首跳和中间流；逐轮提示只消费匹配的应答，认证后未打开会话通道且主机文件不变；人工等待超过网络预算仍成功；代理拒绝和握手中停止均回收且不回传原文。设置 `SQUALL_VERIFY_SCHEMA=1` 运行可输出全部信封，供 `jsonschema` 按 `common/events.schema.json` 校验。
+
+### 7. 易错点
+
+`russh::client::connect_stream` 返回句柄之前已启动驱动任务，丢弃等待它的 Future 不能释放连接。应唤醒在途读写，并在服务端确认断开。界面显示「已停止」或 `disconnect()` 返回都只是状态更新。
+
+Agent 测试不要修改进程环境变量 `SSH_AUTH_SOCK`。`cfg(test)` 下 `connect_agent` 连接 `ssh::TEST_AGENT_PATH` 指定的套接字。
