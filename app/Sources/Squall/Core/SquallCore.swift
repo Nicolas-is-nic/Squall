@@ -50,7 +50,8 @@ struct SessionConfigSwift: Codable {
     var command: String?
     var args: [String] = []
     /// 本地会话环境变量（Rust SessionConfig.env: Vec<(String, String)> 的 JSON 形态即二维数组）。
-    /// 目前只用于下发 TERM（终端类型设置项）；Rust 侧「缺 TERM 才补默认」逻辑不动
+    /// 下发 TERM（终端类型设置项），以及三项字符环境均缺失或为空时补的 LC_CTYPE；
+    /// Rust 侧「缺 TERM 才补默认」逻辑不动
     var env: [[String]] = []
     var cols: UInt16 = 80
     var rows: UInt16 = 24
@@ -141,11 +142,27 @@ struct SessionConfigSwift: Codable {
         case keepaliveCountMax = "keepalive_count_max"
     }
 
+    /// 生成本地会话的 `env`：始终保留 `TERM`；仅当 `LC_ALL`、`LC_CTYPE`、`LANG`
+    /// 全部缺失或为空字符串时追加 `LC_CTYPE=en_US.UTF-8`。任一非空即保留显式配置（含 `C`/`POSIX`），
+    /// 其他环境键不参与判断也不复制进配置。
+    static func localEnvironment(processEnvironment: [String: String], term: String) -> [[String]] {
+        var env = [["TERM", term]]
+        let hasLocale = ["LC_ALL", "LC_CTYPE", "LANG"].contains { key in
+            !(processEnvironment[key] ?? "").isEmpty
+        }
+        if !hasLocale {
+            env.append(["LC_CTYPE", "en_US.UTF-8"])
+        }
+        return env
+    }
+
     static func local(shell: String? = nil) -> SessionConfigSwift {
         let sh = shell ?? UserDefaults.standard.string(forKey: "execMac") ?? "/bin/zsh"
         // 终端类型下发：GUI 启动的 app 环境无 TERM，Rust 侧缺省时才补 xterm-256color
         let term = UserDefaults.standard.string(forKey: "terminalType") ?? "xterm-256color"
-        return SessionConfigSwift(kind: "local", command: sh, env: [["TERM", term]], ssh: nil)
+        // 只读取进程环境进行判断，不修改进程环境；仅把 TERM 与按需补的 LC_CTYPE 下发
+        let env = localEnvironment(processEnvironment: ProcessInfo.processInfo.environment, term: term)
+        return SessionConfigSwift(kind: "local", command: sh, env: env, ssh: nil)
     }
 
     static func ssh(host: String, port: UInt16?, username: String, password: String,

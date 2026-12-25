@@ -28,6 +28,26 @@
 | 认证形态手写编解码，输出 serde 外部标签形状（`{"Password": {...}}`、`"Agent"`） | `app/Sources/Squall/Core/SquallCore.swift` 的 `SshAuthSwift` |
 | 改 Rust 侧 `SessionConfig`、`SshConfig` 字段时同步改这里的结构体与 `CodingKeys` | `rust/crates/core/src/ssh.rs` 的 `SshConfig` |
 
+### macOS 本地会话字符环境
+
+**适用范围**。`SessionConfigSwift.local(shell:)` 为新标签和空窗格生成配置，克隆标签复用原配置。SSH 与 Windows 不使用此默认值。
+
+**接口**。`SessionConfigSwift.localEnvironment(processEnvironment: [String: String], term: String) -> [[String]]` 只返回要在继承环境上覆盖的键值对。
+
+**环境约定**。按 `LC_ALL`、`LC_CTYPE`、`LANG` 的优先级保留非空配置。三项全部缺失或为空字符串时才补 `LC_CTYPE=en_US.UTF-8`。始终保留 `TERM`，不得将整个进程环境写入会话配置或日志。
+
+**判定和示例**。配置生成不校验地区名称，也不因显式的非 UTF-8 值报错。
+
+| 继承环境示例 | 本地 `env` |
+| --- | --- |
+| 三项均缺失、均为空、缺失与空值混合，或仅设 `LC_TIME` | `[["TERM", term], ["LC_CTYPE", "en_US.UTF-8"]]` |
+| `LANG=zh_CN.UTF-8` 或 `LC_CTYPE=UTF-8` | `[["TERM", term]]` |
+| `LC_ALL=POSIX` 与 `LANG=zh_CN.UTF-8` 并存，或显式 `LC_CTYPE=C` | `[["TERM", term]]`，保留原优先级，中文回显可能仍异常 |
+
+**验证**。`LocalTerminalLocaleTests` 检查配置编码、SSH 边界及本地 PTY。以 `/bin/zsh -f -c` 比较子进程三项均为空和仅补字符类别的结果，检查字符集及「你好」的长度。安装版另验回车前的输入、粘贴、光标和退格。
+
+**常见误判**。仅凭 `locale` 显示 `LC_CTYPE="C"` 无法确认用户显式指定了 `C`，应核对原始导出值。正确的 UTF-8 字节也不能证明编辑时回显正常。
+
 ## 建连提示关闭
 
 `TerminalTabView.promptDismissal` 按提示编号一次性消费关闭操作。主机拒绝、遮罩和 Esc 通过 `SessionStore.disconnectPane` 终止本次会话并清除重试。只清界面会让 Rust 继续等待，等待答复不消耗网络超时。交互问题为零时 `answer([])` 是正常提交。正常提交应先捕获本轮回答，旧关闭回调不可断开下一轮。`SessionLifecycleTests` 核对两类提示、零问题、重复和迟到关闭，`ssh.rs` 的回环测试检查等待解除和重建连接。
