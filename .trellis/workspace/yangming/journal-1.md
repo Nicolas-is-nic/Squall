@@ -299,3 +299,38 @@ RSA 私钥和 ssh-agent 按服务器能力选择 SHA-2 签名，私钥路径支�
 ### Next Steps
 
 - Windows 实机、真实多跳和加密私钥真实登录仍未验证。
+
+
+## Session 9: 2.3.0 SFTP 文件列表多选与批量传输
+<!-- trellis-session: v=2 fp=d4f7f6aadb9b62d7 -->
+
+**Date**: 2026-12-26
+**Task**: 2.3.0 SFTP 文件列表多选与批量传输
+**Branch**: `dev`
+
+### Summary
+
+实现双端双栏多选、批量传输、冲突隔离、目标保护和批次反馈。
+
+### Main Changes
+
+- 共享核心新增只读 probe 操作。两端按会话保留面板，按批次合并刷新。
+- 补充跨层规范、Windows 构建限制和双端验收记录。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c619e19` | [FEAT]:支持双端 SFTP 文件多选与批量传输 |
+
+### Testing
+
+- [OK] Rust 通过 147 项，忽略 2 项，Clippy 零告警。Mac 构建成功，隔离测试通过 59 项。Node 测试通过 59 项，其中 SFTP 17 项。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 待验证 Windows CI、双端实机交互和真实 SFTP 传输，详见归档任务的验收矩阵。
