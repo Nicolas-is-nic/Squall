@@ -6,13 +6,13 @@ import SwiftUI
 struct ConflictDialog: View {
     @Environment(\.palette) private var p
     let request: ConflictRequest
-    let queue: TransferQueue
+    let respond: (ConflictDecision, Bool) -> Void
 
     @State private var applyAll = false
 
     var body: some View {
         SquallModal(title: L10n.t("sftp.conflict.title"), width: 440, onDismiss: {
-            queue.resolveCurrent(.skip, applyAll: applyAll)
+            respond(.skip, false)
         }) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(L10n.t("sftp.conflict.desc", request.name))
@@ -30,29 +30,32 @@ struct ConflictDialog: View {
                                value: FileFormat.size(request.destSize))
                 }
 
-                HStack(spacing: 8) {
-                    // 自绘开关（原生 .switch 与 App 风格不符）
-                    SquallToggle(isOn: $applyAll)
-                    Text(L10n.t("sftp.conflict.applyAll"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.fog)
-                    Spacer()
+                if request.protectedTarget {
+                    Text(L10n.t("sftp.batch.busy")).foregroundStyle(p.amber)
+                } else {
+                    HStack(spacing: 8) {
+                        SquallToggle(isOn: $applyAll)
+                        Text(L10n.t("sftp.conflict.applyAll"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.fog)
+                        Spacer()
+                    }
                 }
 
                 let renamed = renameCandidate(request.name)
 
                 HStack(spacing: 10) {
                     SquallButton(title: L10n.t("sftp.conflict.skip")) {
-                        queue.resolveCurrent(.skip, applyAll: applyAll)
+                        respond(.skip, applyAll)
                     }
-                    SquallButton(title: L10n.t("sftp.conflict.merge")) {
-                        queue.resolveCurrent(.merge, applyAll: applyAll)
+                    if !request.batch && !request.protectedTarget {
+                        SquallButton(title: L10n.t("sftp.conflict.merge")) { respond(.merge, false) }
                     }
                     // 按钮只留短标题（候选名过长会把按钮撑成两行）；
                     // 重命名提示紧邻动作，只说明会自动追加序号，不承诺最终名称
                     VStack(alignment: .leading, spacing: 4) {
                         SquallButton(title: L10n.t("sftp.conflict.rename")) {
-                            queue.resolveCurrent(.renameTo(renamedBase(request.name)), applyAll: applyAll)
+                            respond(.renameTo(renamedBase(request.name)), false)
                         }
                         Text(L10n.t("sftp.conflict.renameHint", renamed))
                             .font(.system(size: 11))
@@ -60,8 +63,8 @@ struct ConflictDialog: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
-                    SquallPrimaryButton(title: L10n.t("sftp.conflict.overwrite")) {
-                        queue.resolveCurrent(.overwrite, applyAll: applyAll)
+                    if !request.protectedTarget {
+                        SquallPrimaryButton(title: L10n.t("sftp.conflict.overwrite")) { respond(.overwrite, applyAll) }
                     }
                 }
             }

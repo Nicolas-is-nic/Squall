@@ -12,6 +12,7 @@ struct FileEntry: Identifiable, Hashable {
     let mtime: Int64
 
     var id: String { name }
+    var byteID: Data { Data(name.utf8) }
 
     var isHidden: Bool { name.hasPrefix(".") }
 

@@ -21,7 +21,21 @@ final class SftpStore: ObservableObject {
     /// 正在受理中的列表任务数：仅该窗口接收早到结果，窗口关闭后清理残留
     private var pendingListCreations = 0
     /// 事件流已结束：迟到的任务号不得重新挂起等待者
-    private var sessionEnded = false
+    private(set) var sessionEnded = false
+    private var generation = 0
+    @Published private(set) var readyPath: String?
+    @Published var preparingCount: Int?
+    @Published var batchConflict: ConflictRequest?
+    @Published var batchReport: SftpReport?
+    var applyBatchDecision = false
+    var ready: Bool { !sessionEnded && !loading && readyPath?.utf8.elementsEqual(path.utf8) == true }
+
+    func answer(_ request: ConflictRequest, _ choice: ConflictDecision, _ apply: Bool) {
+        guard batchConflict?.id == request.id else { return }
+        batchConflict = nil
+        applyBatchDecision = apply && !request.protectedTarget
+        request.continuation?.resume(returning: choice)
+    }
 
     /// 传输队列（窗口级共享）
     let transfers: TransferQueue
@@ -65,6 +79,7 @@ final class SftpStore: ObservableObject {
         }
         // 会话结束：先结束未完成的列表等待并清掉早到结果，迟到任务号不得再挂起
         sessionEnded = true
+        readyPath = nil
         failListWaiters()
         earlyDone.removeAll()
         // 清掉该会话的队列条目与外部编辑暂存
@@ -144,7 +159,7 @@ final class SftpStore: ObservableObject {
     // MARK: - 远程操作（全部经后台线程调 C ABI）
 
     /// 列目录（异步任务经事件往返）
-    func list(path: String) async throws -> [FileEntry] {
+    func list(path: String, showLoading: Bool = true) async throws -> [FileEntry] {
         if sessionEnded { throw sessionUnavailableError() }
         let session = self.session
         pendingListCreations += 1
@@ -165,8 +180,8 @@ final class SftpStore: ObservableObject {
         if let early {
             return try early.get()
         }
-        loading = true
-        defer { loading = false }
+        if showLoading { loading = true }
+        defer { if showLoading { loading = false } }
         return try await withCheckedThrowingContinuation { cont in
             // 同一 MainActor 回合内检查 sessionEnded 后立即登记，不会插入断线清理
             listWaiters[taskId] = cont
@@ -182,7 +197,7 @@ final class SftpStore: ObservableObject {
     }
 
     /// 轻量操作包装（后台线程执行）
-    private func call(_ op: [String: Any]) async throws -> [String: Any] {
+    func call(_ op: [String: Any]) async throws -> [String: Any] {
         let session = self.session
         return try await Task.detached {
             try session.sftpCallBridge(op)
@@ -210,13 +225,21 @@ final class SftpStore: ObservableObject {
 
     /// 首次进入：home = realpath(".")
     func loadHome() async {
+        generation += 1
+        let ticket = generation
+        readyPath = nil
+        loading = true
         do {
             let out = try await call(["op": "realpath", "path": "."])
+            guard generation == ticket, !sessionEnded else { return }
             let home = out["path"] as? String ?? "/"
             backStack.removeAll()
             path = home
             await reload()
         } catch {
+            guard generation == ticket else { return }
+            loading = false
+            entries = []
             errorText = "\(error)"
         }
     }
@@ -227,11 +250,19 @@ final class SftpStore: ObservableObject {
     }
 
     func reload() async {
+        generation += 1
+        let ticket = generation
+        let requested = path
+        readyPath = nil
         errorText = nil
         loading = true
         do {
-            entries = try await list(path: path)
+            let fresh = try await list(path: requested, showLoading: false)
+            guard ticket == generation, path.utf8.elementsEqual(requested.utf8), !sessionEnded else { return }
+            entries = fresh
+            readyPath = requested
         } catch {
+            guard ticket == generation, path.utf8.elementsEqual(requested.utf8) else { return }
             errorText = "\(error)"
             entries = []
         }
@@ -356,7 +387,7 @@ final class SftpStore: ObservableObject {
         let baseSize = baseline.size
         let baseMtime = baseline.mtime
         await transfers.enqueue(.download, localPath: staged.path, remotePath: remotePath,
-                                total: baseSize, offset: 0, session: session) { [weak self] ok in
+                                total: baseSize, offset: 0, session: session, onFinish: { [weak self] ok in
             guard let self else { return }
             self.downloadingEdits.remove(remotePath)
             guard ok else { return }
@@ -365,7 +396,7 @@ final class SftpStore: ObservableObject {
             if let item = self.editor.items.first(where: { $0.id == staged.path }) {
                 self.editor.openStaged(item)
             }
-        }
+        })
     }
 
     /// 回传中的暂存 id：连点/「全部回传」并发时避免同一文件起两条上传
@@ -446,7 +477,7 @@ final class SftpStore: ObservableObject {
         let displayName = item.displayName
         await transfers.enqueue(.upload, localPath: snapshot.url.path, remotePath: remotePath,
                                 total: snapshot.size, offset: 0, session: session,
-                                displayName: displayName) { [weak self] ok in
+                                displayName: displayName, onFinish: { [weak self] ok in
             guard let self else {
                 ExternalEditStore.removeSnapshot(snapshot)
                 return
@@ -468,7 +499,7 @@ final class SftpStore: ObservableObject {
                 ToastManager.shared.show(.success, L10n.t("sftp.edit.uploaded", displayName))
                 await self.reloadSilently()
             }
-        }
+        })
         return true
     }
 

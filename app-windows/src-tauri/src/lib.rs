@@ -511,6 +511,8 @@ pub fn run() {
             telemetry_stop,
             localfs::local_home,
             localfs::local_list,
+            localfs::local_batch_names,
+            localfs::local_batch_probe,
             localfs::local_mkdir,
             localfs::local_mkdir_all,
             localfs::local_rename,

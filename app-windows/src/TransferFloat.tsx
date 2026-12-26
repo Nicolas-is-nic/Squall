@@ -18,6 +18,8 @@ export type TransferItem = {
   transferred: number;
   speed: number;
   state: TransferState;
+  creating?: boolean;
+  batchResult?: (state: "done" | "failed" | "cancelled", message: string) => void;
   message: string;
   /// 完成/失败时间戳（毫秒）：非空即处于 4 秒停留期，由队列清扫
   finishedAt?: number;
@@ -177,7 +179,7 @@ export default function TransferFloat({
               )}
               {item.state === "paused" && (
                 <>
-                  <button disabled={item.taskId !== undefined} onClick={() => onResume(item)}>
+                  <button disabled={item.creating || item.taskId !== undefined} onClick={() => onResume(item)}>
                     {t("transfer.resume")}
                   </button>
                   <button className="danger-text" onClick={() => onCancel(item)}>
@@ -211,7 +213,7 @@ function stateText(item: TransferItem, t: ReturnType<typeof useT>): string {
       return t("transfer.state.running");
     case "paused":
       if (item.stalled) return t("transfer.state.pauseStalled");
-      return item.taskId !== undefined ? t("transfer.state.pausing") : t("transfer.state.paused");
+      return item.creating || item.taskId !== undefined ? t("transfer.state.pausing") : t("transfer.state.paused");
     case "queued":
       return t("transfer.state.queued");
     case "done":

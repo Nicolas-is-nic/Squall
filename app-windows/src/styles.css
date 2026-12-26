@@ -768,6 +768,31 @@ button.danger {
   color: var(--amber);
 }
 
+.sftp-list:focus-visible {
+  outline: 1px solid var(--wave);
+  outline-offset: -1px;
+}
+.sftp-batch-summary {
+  white-space: pre-line;
+  margin-right: auto;
+}
+.sftp-panel .context-menu hr {
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.sftp-batch-details {
+  width: 100%;
+  max-height: 110px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  user-select: text;
+  color: var(--amber);
+}
+.sftp-batch-details summary { cursor: pointer; }
+.sftp-detail-actions button:disabled { opacity: 0.5; cursor: default; }
+
 /* 选中详情：固定在对应面板底部紧凑行，长值可展开或复制 */
 .sftp-detail {
   display: flex;

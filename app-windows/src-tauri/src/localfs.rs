@@ -60,6 +60,63 @@ pub fn local_home() -> String {
         .to_string()
 }
 
+/// 批量遍历分开读取名称和属性，单项属性失败不影响其他文件。
+#[tauri::command]
+pub async fn local_batch_names(path: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(resolve(&path)).map_err(|e| e.to_string())? {
+            let name = entry.map_err(|e| e.to_string())?.file_name();
+            names.push(name.into_string().map_err(|_| "文件名编码无效".to_string())?);
+        }
+        names.sort();
+        Ok(names)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn batch_probe(path: PathBuf) -> Result<Option<LocalEntry>, String> {
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
+    #[cfg(windows)]
+    let link = {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    };
+    #[cfg(not(windows))]
+    let link = meta.is_symlink();
+    Ok(Some(LocalEntry {
+        name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        is_dir: meta.is_dir(),
+        is_symlink: link,
+        size: meta.len(),
+        hidden: false,
+        permissions: permissions_of(&meta),
+        mtime: 0,
+    }))
+}
+
+#[tauri::command]
+pub async fn local_batch_probe(path: String) -> Result<Option<LocalEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || batch_probe(resolve(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+#[test]
+fn 批量属性区分缺失和普通文件() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    assert!(batch_probe(path.with_extension("toml.missing")).unwrap().is_none());
+    let entry = serde_json::to_value(batch_probe(path).unwrap().unwrap()).unwrap();
+    assert_eq!(entry["isSymlink"], false);
+    assert_eq!(entry["isDir"], false);
+}
+
 /// 列目录：目录优先、名称不区分大小写排序（与 macOS FileEntrySort 一致）
 #[tauri::command]
 pub fn local_list(path: String) -> Result<Vec<LocalEntry>, String> {
