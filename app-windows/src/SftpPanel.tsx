@@ -3,8 +3,10 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useT } from "./L10n";
-import TransferFloat, { formatSize } from "./TransferFloat";
+import { formatSize } from "./TransferFloat";
 import type { TransferQueueApi } from "./useTransferQueue";
+import { pick, retain, selectAll, type Selection } from "./SftpSelection";
+import { prepareBatch, type BatchReport, type BatchSource } from "./SftpBatch";
 import type { AppSettings, LocalEntry, StagingSnapshot, StagingVersion } from "./types";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
@@ -42,7 +44,9 @@ type ConflictRequest = {
   isUpload: boolean;
   sourceSize: number;
   destSize: number;
-  resolve: (decision: ConflictDecision) => void;
+  multiple: boolean;
+  protectedPath: boolean;
+  resolve: (decision: ConflictDecision, applyAll: boolean) => void;
 };
 
 
@@ -83,8 +87,10 @@ export default function SftpPanel({
   const [showHiddenLocal, setShowHiddenLocal] = useState(settings.sftpShowHidden);
   const [showHiddenRemote, setShowHiddenRemote] = useState(settings.sftpShowHidden);
   /// 两侧按完整路径独立保存选中，互不继承；详情从当次可见条目派生
-  const [localSelection, setLocalSelection] = useState("");
-  const [remoteSelection, setRemoteSelection] = useState("");
+  const [localSelection, setLocalSelection] = useState<Selection>(() => selectAll());
+  const [remoteSelection, setRemoteSelection] = useState<Selection>(() => selectAll());
+  const [preparing, setPreparing] = useState<number | null>(null);
+  const [report, setReport] = useState<BatchReport | null>(null);
   const [conflict, setConflict] = useState<ConflictRequest | null>(null);
   /// 外部文件拖入窗口时高亮远程栏（视觉反馈；坐标命不中也照常上传）
   const [externalDrag, setExternalDrag] = useState(false);
@@ -107,6 +113,7 @@ export default function SftpPanel({
     y: number;
     side: PaneSide;
     entry: Entry;
+    group: Entry[];
   } | null>(null);
 
   /// 外部编辑：订阅模块级登记表（跨面板重挂保留），并同步设置里的隐藏文件开关
@@ -147,20 +154,18 @@ export default function SftpPanel({
     () => filterVisibleEntries(remoteEntries, showHiddenRemote, false),
     [remoteEntries, showHiddenRemote],
   );
+  const enabled = visible && remoteReady() && localReady() && preparing === null;
 
   /// 选中项消失（删除、改名、被过滤）即清空，解除过滤不复活；加载期间保留路径以等待刷新结果
+  const localOrder = useMemo(() => localVisible.map((entry) => localJoin(localPath, entry.name)), [localVisible, localPath]);
+  const remoteOrder = useMemo(() => remoteVisible.map((entry) => remoteJoin(remotePath, entry.name)), [remoteVisible, remotePath]);
   useEffect(() => {
-    if (localLoading || !localSelection) return;
-    if (!localVisible.some((entry) => localJoin(localPath, entry.name) === localSelection)) {
-      setLocalSelection("");
-    }
-  }, [localVisible, localLoading, localPath, localSelection]);
+    if (!localLoading) setLocalSelection((old) => retain(old, localOrder));
+  }, [localOrder, localLoading]);
   useEffect(() => {
-    if (remoteLoading || !remoteSelection) return;
-    if (!remoteVisible.some((entry) => remoteJoin(remotePath, entry.name) === remoteSelection)) {
-      setRemoteSelection("");
-    }
-  }, [remoteVisible, remoteLoading, remotePath, remoteSelection]);
+    if (!remoteLoading) setRemoteSelection((old) => retain(old, remoteOrder));
+  }, [remoteOrder, remoteLoading]);
+  useEffect(() => { setMenu(null); }, [visible, remoteOrder, localOrder]);
   /// 暂存文件变更监听：2 秒轮询版本（含内容摘要），同长同 mtime 改写也标记 dirty
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -210,7 +215,7 @@ export default function SftpPanel({
     new Map(),
   );
   const earlyDone = useRef<Map<number, { ok: boolean; data?: Entry[]; message?: string }>>(new Map());
-  const batchDecision = useRef<ConflictDecision | null>(null);
+  const deferredRefresh = useRef(new Set<string>());
   /// 完成事件早于 taskId 回填时的缓存
   const doneCache = useRef<Map<number, { ok: boolean; code?: number; message?: string }>>(new Map());
   const settingsRef = useRef(settings);
@@ -229,7 +234,8 @@ export default function SftpPanel({
     void (async () => {
       try {
         const home = await invoke<string>("local_home");
-        const start = settings.startDirectoryLocal.trim() || home;
+        const configured = settings.startDirectoryLocal.trim();
+        const start = /^~[\\/]/.test(configured) ? localJoin(home, configured.slice(2)) : configured || home;
         if (disposed) return;
         setLocalPath(start);
         await refreshLocal(start, true);
@@ -247,9 +253,10 @@ export default function SftpPanel({
 
   // 切到 SFTP 面板时按设置自动刷新
   useEffect(() => {
-    if (!visible || !settings.sftpAutoRefresh) return;
-    if (remotePath) void refreshRemote(remotePath);
-    if (localPath) void refreshLocal(localPath);
+    if (!visible) return;
+    if (remotePath && (settings.sftpAutoRefresh || deferredRefresh.current.has(`upload:${remotePath}`))) void refreshRemote(remotePath);
+    if (localPath && (settings.sftpAutoRefresh || deferredRefresh.current.has(`download:${localPath}`))) void refreshLocal(localPath);
+    deferredRefresh.current.clear();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
@@ -377,9 +384,9 @@ export default function SftpPanel({
     requestedPath.current = path;
     readyPath.current = "";
     setRemotePath(path);
-    setRemoteEntries([]);
+    if (navigate) setRemoteEntries([]);
     setMenu((old) => old?.side === "remote" ? null : old);
-    if (navigate) setRemoteSelection("");
+    if (navigate) setRemoteSelection(selectAll());
     if (navigate) {
       setRenameTarget((old) => old?.side === "remote" ? null : old);
       setPermTarget(null);
@@ -395,7 +402,8 @@ export default function SftpPanel({
     } catch (error) {
       if (request === remoteRequest.current) {
         setRemoteError(String(error));
-        setRemoteSelection("");
+        setRemoteEntries([]);
+        setRemoteSelection(selectAll());
       }
     } finally {
       if (request === remoteRequest.current) setRemoteLoading(false);
@@ -420,9 +428,9 @@ export default function SftpPanel({
     // 与远端一致：发起即切换路径，加载中不保留旧目录；失败后可按新路径手动刷新恢复
     setLocalPath(path);
     setLocalLoading(true);
-    setLocalEntries([]);
+    if (navigate) setLocalEntries([]);
     setMenu((old) => old?.side === "local" ? null : old);
-    if (navigate) setLocalSelection("");
+    if (navigate) setLocalSelection(selectAll());
     try {
       const entries = await invoke<Entry[]>("local_list", { path });
       if (request !== localRequest.current) return;
@@ -433,7 +441,7 @@ export default function SftpPanel({
       if (request !== localRequest.current) return;
       setLocalError(String(error));
       setLocalEntries([]);
-      setLocalSelection("");
+      setLocalSelection(selectAll());
     } finally {
       if (request === localRequest.current) setLocalLoading(false);
     }
@@ -446,7 +454,10 @@ export default function SftpPanel({
 
   async function goRemoteHome() {
     const request = ++remoteRequest.current;
-    setRemoteSelection("");
+    readyPath.current = "";
+    setRemoteLoading(true);
+    setMenu(null);
+    setRemoteSelection(selectAll());
     let home = "/";
     try {
       const out = await remoteCall({ op: "realpath", path: "." });
@@ -454,6 +465,9 @@ export default function SftpPanel({
     } catch (error) {
       if (request !== remoteRequest.current) return;
       setRemoteError(String(error));
+      setRemoteLoading(false);
+      setRemoteEntries([]);
+      return;
     }
     if (request !== remoteRequest.current) return;
     remoteBackRef.current = [];
@@ -495,43 +509,70 @@ export default function SftpPanel({
   }
 
 
-  async function statLocal(path: string): Promise<{ size: number; isDir: boolean } | null> {
-    try {
-      const out = await invoke<{ size: number; isDir: boolean } | null>("local_stat", { path });
-      return out;
-    } catch {
-      return null;
+  function submit(side: PaneSide, group: Entry[], sourcePath: string) {
+    const upload = side === "local";
+    const visibleEntries = upload ? localVisible : remoteVisible;
+    const current = new Map(visibleEntries.map((entry) => [entry.name, entry]));
+    const selected = upload ? localSelection : remoteSelection;
+    const join = upload ? localJoin : remoteJoin;
+    if (!localReady() || !remoteReady() || sourcePath !== (upload ? localPath : remotePath) ||
+        group.some((entry) => current.get(entry.name) !== entry) ||
+        (group.length > 1 && (selected.paths.size !== group.length ||
+          group.some((entry) => !selected.paths.has(join(sourcePath, entry.name)))))) {
+      onToast("info", t("sftp.batch.invalid"));
+      return;
     }
+    startTransfer(upload, group.map((entry) => ({ entry, path: join(sourcePath, entry.name) })));
   }
 
-  async function resolveConflict(
-    name: string,
-    isUpload: boolean,
-    sourceSize: number,
-    destSize: number,
-  ): Promise<ConflictDecision> {
-    if (batchDecision.current) return batchDecision.current;
-    const behavior = settingsRef.current.dragDrop;
-    if (behavior === "overwrite") return { type: "overwrite" };
-    if (behavior === "skip") return { type: "skip" };
-    return new Promise((resolve) => {
-      setConflict({
-        id: crypto.randomUUID(),
-        name,
-        isUpload,
-        sourceSize,
-        destSize,
-        resolve,
-      });
+  function startTransfer(upload: boolean, sources: BatchSource[]) {
+    if (!visibleRef.current || !remoteReady() || (!upload && !localReady()) || transfers.preparing.has(sessionId)) return;
+    const target = upload ? remotePath : localPath;
+    const kind = upload ? "upload" : "download";
+    const localProbe = (path: string) => invoke<Entry | null>("local_batch_probe", { path });
+    void prepareBatch({
+      sessionId, kind, target, sources, queue: transfers, behavior: settingsRef.current.dragDrop, t,
+      sourceInfo: localProbe,
+      probe: upload ? async (path) => {
+        const { entry } = await remoteCall({ op: "probe", path });
+        if (entry === null) return null;
+        if (!entry || typeof entry !== "object" || !("is_symlink" in entry) || !("is_dir" in entry)) {
+          throw new Error(t("sftp.batch.invalid"));
+        }
+        return mapEntry(entry as Record<string, unknown>);
+      } : localProbe,
+      children: upload ? async (path) => {
+        const names = await invoke<string[]>("local_batch_names", { path });
+        return names.map((name) => mapEntry({ name }));
+      } : listRemote,
+      mkdir: async (path) => {
+        if (upload) await remoteCall({ op: "mkdir", path });
+        else await invoke("local_mkdir_all", { path });
+      },
+      ask: (entry, dest, protectedPath, multiple, signal) => new Promise((resolve) => {
+        const id = crypto.randomUUID();
+        const cancel = () => {
+          setConflict((old) => old?.id === id ? null : old);
+          resolve({ choice: "skip", apply: false });
+        };
+        signal.addEventListener("abort", cancel, { once: true });
+        setConflict({ id, name: entry.name, isUpload: upload, sourceSize: entry.size, destSize: dest?.size ?? 0,
+          protectedPath, multiple, resolve: (decision, apply) => {
+            signal.removeEventListener("abort", cancel);
+            setConflict((old) => old?.id === id ? null : old);
+            resolve({ choice: decision.type, apply });
+          } });
+      }),
+      progress: setPreparing,
+      finish: (result, changed) => {
+        if (!listening.current) return;
+        if (result) setReport(result);
+        if (!changed) return;
+        if (!visibleRef.current) deferredRefresh.current.add(`${kind}:${target}`);
+        else if (upload) void refreshRemote(target);
+        else void refreshLocal(target);
+      },
     });
-  }
-
-  function decideConflict(decision: ConflictDecision, applyAll: boolean) {
-    if (!conflict) return;
-    if (applyAll && decision.type !== "rename") batchDecision.current = decision;
-    const resolve = conflict.resolve;
-    setConflict(null);
-    resolve(decision);
   }
 
   async function uniqueRemoteName(dir: string, preferred: string): Promise<string> {
@@ -544,220 +585,9 @@ export default function SftpPanel({
     return candidate;
   }
 
-  async function uniqueLocalName(dir: string, preferred: string): Promise<string> {
-    let candidate = preferred;
-    let n = 1;
-    while (
-      (await invoke<boolean>("local_exists", { path: localJoin(dir, candidate) })) ||
-      (await invoke<boolean>("local_exists", { path: `${localJoin(dir, candidate)}.part` }))
-    ) {
-      n += 1;
-      candidate = bumpedName(preferred, n);
-    }
-    return candidate;
-  }
-
-  async function uploadFile(fullLocal: string, fullRemote: string) {
-    const size = await invoke<number>("local_size", { path: fullLocal });
-    const dest = await statRemote(fullRemote);
-    if (dest) {
-      const decision = await resolveConflict(baseName(fullLocal), true, size, dest.size);
-      if (decision.type === "skip") return;
-      if (decision.type === "merge") {
-        if (dest.size >= size) {
-          transfers.pushHistory(
-            { id: "", sessionId, kind: "upload", name: baseName(fullLocal), localPath: fullLocal,
-              remotePath: fullRemote, total: size, offset: 0, transferred: size, speed: 0,
-              state: "done", message: "" },
-            true,
-            t("sftp.skipSameSize"),
-          );
-          return;
-        }
-        transfers.enqueue(sessionId, "upload", fullLocal, fullRemote, size, dest.size);
-        return;
-      }
-      if (decision.type === "rename") {
-        const dir = remoteParent(fullRemote);
-        const unique = await uniqueRemoteName(dir, decision.name);
-        transfers.enqueue(sessionId, "upload", fullLocal, remoteJoin(dir, unique), size, 0);
-        return;
-      }
-      transfers.enqueue(sessionId, "upload", fullLocal, fullRemote, size, 0);
-      return;
-    }
-    transfers.enqueue(sessionId, "upload", fullLocal, fullRemote, size, 0);
-  }
-
-  /// 只处理最终名冲突，残片身份与续传位置由核心在打开远端后核对。
-  /// 弹窗之前不得发起远端 stat，大小用目录列表已知值。silent 供目录递归使用：
-  /// 不弹冲突窗，按拖放设置静默处理，本地已是完整文件视同跳过。
-  async function downloadFile(
-    fullRemote: string,
-    fullLocal: string,
-    knownSize = 0,
-    silent = false,
-  ) {
-    const size = knownSize;
-    const localDest = await statLocal(fullLocal);
-
-    if (localDest) {
-      if (silent) {
-        const behavior = settingsRef.current.dragDrop;
-        if (behavior === "skip") return;
-        if (behavior !== "overwrite" && !localDest.isDir && size > 0 && localDest.size >= size) return;
-        transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
-        return;
-      }
-      const decision = await resolveConflict(baseName(fullRemote), false, size, localDest.size);
-      if (decision.type === "skip") return;
-      if (decision.type === "merge") {
-        // 目录无法做种子；常驻错误条会滞留，用瞬时 toast
-        if (localDest.isDir) {
-          onToast("err", t("sftp.mergeDirConflict"));
-          return;
-        }
-        // 已知大小且本地已不短于远端：直接记「同尺寸跳过」，不发起传输
-        if (size > 0 && localDest.size >= size) {
-          transfers.pushHistory(
-            {
-              id: "",
-              sessionId,
-              kind: "download",
-              name: baseName(fullRemote),
-              localPath: fullLocal,
-              remotePath: fullRemote,
-              total: size,
-              offset: 0,
-              transferred: size,
-              speed: 0,
-              state: "done",
-              message: "",
-            },
-            true,
-            t("sftp.skipSameSize"),
-          );
-          return;
-        }
-        transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
-        return;
-      }
-      if (decision.type === "rename") {
-        const dir = localParent(fullLocal);
-        const unique = await uniqueLocalName(dir, decision.name);
-        transfers.enqueue(sessionId, "download", localJoin(dir, unique), fullRemote, size, 0);
-        return;
-      }
-      transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
-      return;
-    }
-    transfers.enqueue(sessionId, "download", fullLocal, fullRemote, size, 0);
-  }
-
-  async function uploadEntry(entry: Entry, panePath: string) {
-    const fullLocal = localJoin(panePath, entry.name);
-    const fullRemote = remoteJoin(remotePath, entry.name);
-    if (entry.isDir) {
-      const tree = await walkLocal(fullLocal);
-      await remoteCall({ op: "mkdir", path: fullRemote }).catch(() => {});
-      for (const dir of tree.dirs) {
-        await remoteCall({ op: "mkdir", path: remoteJoin(fullRemote, dir) }).catch(() => {});
-      }
-      for (const file of tree.files) {
-        await uploadFile(file.path, remoteJoin(fullRemote, file.rel));
-      }
-      return;
-    }
-    await uploadFile(fullLocal, fullRemote);
-  }
-
-  async function downloadEntry(entry: Entry, panePath = remotePath) {
-    if (!remoteReady() || !localReady()) {
-      onToast("info", t("sftp.remoteNotReady"));
-      return;
-    }
-    const fullRemote = remoteJoin(panePath, entry.name);
-    const fullLocal = localJoin(localPath, entry.name);
-    if (entry.isDir) {
-      const tree = await walkRemote(fullRemote);
-      await invoke("local_mkdir_all", { path: fullLocal }).catch(() => {});
-      for (const dir of tree.dirs) {
-        await invoke("local_mkdir_all", { path: localJoin(fullLocal, dir) }).catch(() => {});
-      }
-      for (const file of tree.files) {
-        await downloadFile(
-          remoteJoin(fullRemote, file.rel),
-          localJoin(fullLocal, file.rel),
-          file.size,
-          true,
-        );
-      }
-      return;
-    }
-    await downloadFile(fullRemote, fullLocal, entry.size);
-  }
-
-  async function walkLocal(root: string): Promise<{ dirs: string[]; files: { rel: string; path: string }[] }> {
-    const dirs: string[] = [];
-    const files: { rel: string; path: string }[] = [];
-    async function walk(dir: string, prefix: string) {
-      const entries = await invoke<Entry[]>("local_list", { path: dir }).catch(() => []);
-      for (const entry of entries) {
-        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-        if (entry.isDir) {
-          dirs.push(rel);
-          await walk(localJoin(dir, entry.name), rel);
-        } else {
-          files.push({ rel, path: localJoin(dir, entry.name) });
-        }
-      }
-    }
-    await walk(root, "");
-    return { dirs, files };
-  }
-
-  async function walkRemote(
-    root: string,
-  ): Promise<{ dirs: string[]; files: { rel: string; size: number }[] }> {
-    const dirs: string[] = [];
-    const files: { rel: string; size: number }[] = [];
-    async function walk(dir: string, prefix: string) {
-      const entries = await listRemote(dir).catch(() => []);
-      for (const entry of entries) {
-        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-        if (entry.isDir) {
-          dirs.push(rel);
-          await walk(remoteJoin(dir, entry.name), rel);
-        } else {
-          files.push({ rel, size: entry.size });
-        }
-      }
-    }
-    await walk(root, "");
-    return { dirs, files };
-  }
-
-  // 页内拖动固定来源条目与路径，松手时按目标栏的当前目录派发。
-  async function dispatchDrop(target: PaneSide, drag: PaneDrag) {
-    if (!visible || drag.panelToken !== panelToken) return;
-    if (!remoteReady() || (target === "local" && !localReady())) {
-      onToast("info", t("sftp.remoteNotReady"));
-      return;
-    }
-    batchDecision.current = null;
-    try {
-      if (target === "local") {
-        await downloadEntry(drag.entry, drag.sourcePath);
-        await refreshLocal(localPath);
-      } else {
-        await uploadEntry(drag.entry, drag.sourcePath);
-        await refreshRemote(remotePath);
-      }
-    } catch (error) {
-      onToast("err", String(error));
-    } finally {
-      batchDecision.current = null;
-    }
+  function dispatchDrop(target: PaneSide, drag: PaneDrag) {
+    if (!visible || drag.panelToken !== panelToken || target === drag.side) return;
+    submit(drag.side, drag.group, drag.sourcePath);
   }
 
   // MARK: 远端操作
@@ -1103,11 +933,7 @@ export default function SftpPanel({
         onToast("info", t("sftp.remoteNotReady"));
         return;
       }
-      for (const item of paths) {
-        void uploadFile(item, remoteJoin(remotePath, baseName(item))).catch((error) => {
-          onToast("err", t("sftp.uploadFailedName", baseName(item), String(error)));
-        });
-      }
+      startTransfer(true, paths.map((path) => ({ path, entry: mapEntry({ name: baseName(path) }) })));
     }).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
@@ -1121,7 +947,14 @@ export default function SftpPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, remotePath]);
   return (
-    <div className={`sftp-panel ${visible ? "" : "hidden"}`} onClick={() => setMenu(null)}>
+    <div className={`sftp-panel ${visible ? "" : "hidden"}`} onClick={() => setMenu(null)}
+      onKeyDownCapture={(event) => {
+        if (!visible || event.key !== "Escape" || (!menu && !conflict)) return;
+        event.stopPropagation();
+        event.preventDefault();
+        if (menu) setMenu(null);
+        else conflict?.resolve({ type: "skip" }, false);
+      }}>
       {dirtyCount > 0 && (
         <div className="edit-pending">
           <span>{t("sftp.edit.pending", dirtyCount)}</span>
@@ -1149,7 +982,7 @@ export default function SftpPanel({
           </div>
         </div>
       ))}
-      <div className={`sftp-panes ${externalDrag ? "external-drag" : ""}`}>
+      <div className={`sftp-panes ${externalDrag && remoteReady() && preparing === null ? "external-drag" : ""}`}>
         <FilePane
           title={t("sftp.pane.local")}
           side="local"
@@ -1166,7 +999,7 @@ export default function SftpPanel({
           showMode={false}
           useHiddenFlag
           selection={localSelection}
-          onSelect={(entry) => setLocalSelection(localJoin(localPath, entry.name))}
+          onSelect={setLocalSelection} enabled={enabled} blocked={!!(menu || conflict || editConflicts.length || renameTarget || newFolderSide || permTarget)}
           onOpen={(target) => openLocal(target)}
           join={(name) => localJoin(localPath, name)}
           onBack={backLocal}
@@ -1175,13 +1008,7 @@ export default function SftpPanel({
           onRefresh={() => void refreshLocal(localPath)}
           onMkdir={() => setNewFolderSide("local")}
           dblClickTransfer={settings.sftpDblClickTransfer}
-          onTransfer={(entry) => {
-            if (!remoteReady()) return;
-            batchDecision.current = null;
-            void uploadEntry(entry, localPath).finally(() => {
-              batchDecision.current = null;
-            });
-          }}
+          onTransfer={(group) => submit("local", group, localPath)}
           onRename={(entry) => setRenameTarget({ side: "local", entry, name: entry.name })}
           onDelete={(entry) => {
             void localAction("remove", {
@@ -1191,7 +1018,7 @@ export default function SftpPanel({
           }}
           onPerms={() => {}}
           onDropAt={dispatchDrop}
-          onMenu={(entry, x, y) => setMenu({ x, y, side: "local", entry })}
+          onMenu={(entry, group, x, y) => setMenu({ x, y, side: "local", entry, group })}
         />
 
         <div className="sftp-divider" />
@@ -1214,7 +1041,7 @@ export default function SftpPanel({
           useHiddenFlag={false}
           dirtyNames={dirtyRemoteNames}
           selection={remoteSelection}
-          onSelect={(entry) => setRemoteSelection(remoteJoin(remotePath, entry.name))}
+          onSelect={setRemoteSelection} enabled={enabled} blocked={!!(menu || conflict || editConflicts.length || renameTarget || newFolderSide || permTarget)}
           onOpen={(target) => openRemote(target)}
           join={(name) => remoteJoin(remotePath, name)}
           onBack={backRemote}
@@ -1223,26 +1050,40 @@ export default function SftpPanel({
           onRefresh={() => void refreshRemote(remotePath)}
           onMkdir={() => remoteReady() && setNewFolderSide("remote")}
           dblClickTransfer={settings.sftpDblClickTransfer}
-          onTransfer={(entry) => {
-            batchDecision.current = null;
-            void downloadEntry(entry).finally(() => {
-              batchDecision.current = null;
-            });
-          }}
+          onTransfer={(group) => submit("remote", group, remotePath)}
           onRename={(entry) => setRenameTarget({ side: "remote", entry, name: entry.name })}
           onDelete={(entry) => {
             void removeRemote(entry).catch((error) => onToast("err", String(error)));
           }}
           onPerms={(entry) => setPermTarget({ entry })}
           onDropAt={dispatchDrop}
-          onMenu={(entry, x, y) => setMenu({ x, y, side: "remote", entry })}
+          onMenu={(entry, group, x, y) => setMenu({ x, y, side: "remote", entry, group })}
         />
       </div>
 
+      {preparing !== null && <div className="sftp-detail">
+        <span>{t("sftp.batch.preparing", preparing)}</span>
+        <div className="sftp-detail-actions"><button onClick={transfers.cancelQueued}>{t("transfer.cancelQueued")}</button></div>
+      </div>}
+      {report && <div className="sftp-detail">
+        <span>{t("sftp.batch.result", report.success, report.skipped, report.failed, report.cancelled)}</span>
+        <div className="sftp-detail-actions"><button onClick={() => setReport(null)}>{t("common.close")}</button></div>
+        {!!report.details.length && <details className="sftp-batch-details">
+          <summary>{t("sftp.detail.expand")}</summary>{report.details.join("\n")}
+        </details>}
+      </div>}
       {menu && (
         <>
-          <div className="menu-backdrop" onClick={() => setMenu(null)} />
-          <div className="context-menu" style={{ left: menu.x, top: menu.y }}>
+          <div className="menu-backdrop" onMouseDown={(event) => event.preventDefault()} onClick={() => setMenu(null)} />
+          <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(event) => event.preventDefault()}>
+            {menu.group.length > 1 ? <>
+              <button disabled={!enabled} onClick={() => submit(menu.side, menu.group, menu.side === "local" ? localPath : remotePath)}>
+                {t(menu.side === "local" ? "sftp.batch.upload" : "sftp.batch.download", menu.group.length)}
+              </button>
+              <hr />
+              <button onClick={() => menu.side === "local" ? setLocalSelection(selectAll(localOrder)) : setRemoteSelection(selectAll(remoteOrder))}>{t("sftp.batch.all")}</button>
+              <button onClick={() => (menu.side === "local" ? setLocalSelection : setRemoteSelection)(selectAll())}>{t("sftp.batch.clear")}</button>
+            </> : <>
             {menu.entry.isDir ? (
               <button
                 onClick={() => {
@@ -1259,11 +1100,9 @@ export default function SftpPanel({
               </button>
             ) : (
               <button
-                disabled={!remoteReady() || (menu.side === "remote" && !localReady())}
+                disabled={!enabled}
                 onClick={() => {
-                  if (!remoteReady() || (menu.side === "remote" && !localReady())) return;
-                  if (menu.side === "local") void uploadEntry(menu.entry, localPath);
-                  else void downloadEntry(menu.entry);
+                  submit(menu.side, menu.group, menu.side === "local" ? localPath : remotePath);
                   setMenu(null);
                 }}
               >
@@ -1350,14 +1189,16 @@ export default function SftpPanel({
             >
               {t("common.delete")}
             </button>
+            </>}
           </div>
         </>
       )}
 
-      {conflict && (
+      {visible && conflict && (
         <ConflictDialog
           request={conflict}
-          onDecision={(decision, applyAll) => decideConflict(decision, applyAll)}
+          key={conflict.id}
+          onDecision={conflict.resolve}
         />
       )}
 
@@ -1430,7 +1271,10 @@ type PaneDrag = {
   pointerId: number;
   startX: number;
   startY: number;
-  entry: Entry;
+  side: PaneSide;
+  group: Entry[];
+  label: string;
+  activate: () => void;
   active: boolean;
   /// 拖动起点所在来源目录（按拖动开始时固定，不被中途刷新改写）
   sourcePath: string;
@@ -1444,11 +1288,11 @@ let activePaneDrag: { side: PaneSide; panelToken: string } | null = null;
 /// 拖动浮签（跟随指针的 ghost）
 let dragGhost: HTMLDivElement | null = null;
 
-function ensureGhost(drag: { entry: Entry }) {
+function ensureGhost(drag: PaneDrag) {
   if (dragGhost) return;
   const ghost = document.createElement("div");
   ghost.className = "drag-ghost";
-  ghost.textContent = drag.entry.name;
+  ghost.textContent = drag.label;
   document.body.appendChild(ghost);
   dragGhost = ghost;
 }
@@ -1491,6 +1335,8 @@ function FilePane({
   dirtyNames,
   selection,
   onSelect,
+  enabled,
+  blocked,
   onOpen,
   join,
   onBack,
@@ -1527,8 +1373,10 @@ function FilePane({
   /// 远程面板：有未回传修改的文件名集合（行首警示圆点）
   dirtyNames?: Set<string>;
   /// 选中完整路径（与父层两侧各自的完整路径一致）
-  selection: string;
-  onSelect: (entry: Entry) => void;
+  selection: Selection;
+  onSelect: (next: Selection) => void;
+  enabled: boolean;
+  blocked: boolean;
   onOpen: (target: string) => void;
   join: (name: string) => string;
   onBack: () => void;
@@ -1536,14 +1384,14 @@ function FilePane({
   onHome: () => void;
   onRefresh: () => void;
   onMkdir: () => void;
-  onTransfer: (entry: Entry) => void;
+  onTransfer: (group: Entry[]) => void;
   /// 双击文件是否触发传输（设置开关，默认关闭；双击目录始终进入）
   dblClickTransfer: boolean;
   onRename: (entry: Entry) => void;
   onDelete: (entry: Entry) => void;
   onPerms: (entry: Entry) => void;
   onDropAt: (target: PaneSide, drag: PaneDrag) => void;
-  onMenu: (entry: Entry, x: number, y: number) => void;
+  onMenu: (entry: Entry, group: Entry[], x: number, y: number) => void;
 }) {
   const t = useT();
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -1637,6 +1485,7 @@ function FilePane({
   /// 两栏共享模块级拖动标记（目标栏高亮用）；pointerdown 记录起点与会话来源，
   /// move 超阈值激活 ghost，up 时按真实落点的目标栏派发，负载保留来源路径与会话身份。
   const dragRef = useRef<PaneDrag | null>(null);
+  const suppressClick = useRef(false);
   const dropRef = useRef(onDropAt);
   dropRef.current = onDropAt;
 
@@ -1658,6 +1507,7 @@ function FilePane({
       if (!drag.active && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) {
         return;
       }
+      if (!drag.active) drag.activate();
       drag.active = true;
       activePaneDrag = { side: ownSide, panelToken: drag.panelToken };
       ensureGhost(drag);
@@ -1671,6 +1521,7 @@ function FilePane({
       if (!drag) return;
       releasePaneDrag(drag, ownSide);
       if (!drag.active) return;
+      suppressClick.current = true;
       const targetSide = paneSideAt(event.clientX, event.clientY);
       if (targetSide && targetSide !== ownSide) dropRef.current(targetSide, drag);
     }
@@ -1692,11 +1543,18 @@ function FilePane({
         activePaneDrag.panelToken === panelToken && activePaneDrag.side !== ownSide && side === ownSide,
       );
     }
+    function onBlur() {
+      if (dragRef.current) releasePaneDrag(dragRef.current, ownSide);
+      dragRef.current = null;
+      setDragOver(false);
+    }
+    window.addEventListener("blur", onBlur);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointermove", onHover);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
     return () => {
+      window.removeEventListener("blur", onBlur);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointermove", onHover);
       window.removeEventListener("pointerup", onUp);
@@ -1712,13 +1570,17 @@ function FilePane({
   /// 列表内宽先扣内边距(8)与行内边距(24)，得到表头/行共用的列宽预算
   const columnBudget = metrics.listWidth > 0 ? metrics.listWidth - 32 : 500;
   const columns = planColumns(columnBudget, showSize, showDate, showMode);
-  const selectedEntry = selection
-    ? entries.find((entry) => join(entry.name) === selection) ?? null
-    : null;
+  const order = entries.map((entry) => join(entry.name));
+  const selected = entries.filter((entry) => selection.paths.has(join(entry.name)));
+  const selectedEntry = selected.length === 1 ? selected[0] : null;
+  const selectedPath = selectedEntry ? join(selectedEntry.name) : "";
+  const folders = selected.filter((entry) => entry.isDir).length;
+  const total = selected.reduce((sum, entry) => sum + entry.size, 0);
+  const groupFor = (entry: Entry) => selection.paths.has(join(entry.name)) ? selected : [entry];
   const detailCopyText = selectedEntry
     ? [
         `${t("sftp.col.name")}: ${selectedEntry.name}`,
-        `${t("sftp.detail.path")}: ${selection}`,
+        `${t("sftp.detail.path")}: ${selectedPath}`,
         `${t("sftp.col.size")}: ${selectedEntry.isDir ? "-" : formatSize(selectedEntry.size)}`,
         `${t("sftp.col.mtime")}: ${formatDate(selectedEntry.mtime)}`,
         ...(showMode ? [`${t("sftp.col.mode")}: ${formatMode(selectedEntry.permissions)}`] : []),
@@ -1745,7 +1607,7 @@ function FilePane({
   return (
     <div
       ref={paneRef}
-      className={`sftp-pane ${dragOver ? "drag-over" : ""}`}
+      className={`sftp-pane ${dragOver && enabled ? "drag-over" : ""}`}
       data-side={ownSide}
       data-panel-token={panelToken}
       style={paneStyle}
@@ -1843,29 +1705,54 @@ function FilePane({
       {loading && <div className="sftp-hint">{t("sftp.loading")}</div>}
       {!loading && entries.length === 0 && <div className="sftp-hint">{t("sftp.emptyDir")}</div>}
 
-      <div className="sftp-list" ref={listRef}>
+      <div className="sftp-list" ref={listRef} tabIndex={0} role="listbox" aria-multiselectable="true" aria-label={title}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget || blocked || moreOpen || !panelVisible || loading) return;
+          if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === "a") onSelect(selectAll(order));
+          else if (event.key === "Escape") onSelect(selectAll());
+          else return;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+        onClick={(event) => {
+          if (!suppressClick.current && event.target === event.currentTarget) onSelect(selectAll());
+        }}
+        onPointerDownCapture={() => { suppressClick.current = false; }}
+      >
         {entries.map((entry) => (
           <div
             key={entry.name}
-            className={`sftp-row ${selection && selection === join(entry.name) ? "selected" : ""}`}
-            onClick={() => onSelect(entry)}
-            onDoubleClick={() => {
+            role="option" aria-selected={selection.paths.has(join(entry.name))}
+            className={`sftp-row ${selection.paths.has(join(entry.name)) ? "selected" : ""}`}
+            onClick={(event) => {
+              if (suppressClick.current || loading) return;
+              onSelect(pick(selection, order, join(entry.name), event.ctrlKey, event.shiftKey));
+            }}
+            onDoubleClick={(event) => {
+              if (event.ctrlKey || event.shiftKey || suppressClick.current || loading) return;
               if (entry.isDir) onOpen(join(entry.name));
-              else if (dblClickTransfer) onTransfer(entry);
+              else if (dblClickTransfer && enabled) onTransfer([entry]);
             }}
             onContextMenu={(event) => {
               event.preventDefault();
-              onSelect(entry);
-              onMenu(entry, event.clientX, event.clientY);
+              if (loading) return;
+              listRef.current?.focus({ preventScroll: true });
+              const group = groupFor(entry);
+              if (group.length === 1) onSelect(selectAll([join(entry.name)]));
+              onMenu(entry, group, event.clientX, event.clientY);
             }}
             onPointerDown={(event) => {
               // 左键记录拖动起点（move 超阈值激活；点击/双击不受影响）
-              if (event.button !== 0) return;
+              if (event.button !== 0 || loading) return;
+              listRef.current?.focus({ preventScroll: true });
+              const group = groupFor(entry);
               dragRef.current = {
                 pointerId: event.pointerId,
                 startX: event.clientX,
                 startY: event.clientY,
-                entry,
+                side, group,
+                label: group.length > 1 ? t("sftp.batch.drag", group.length) : entry.name,
+                activate: () => { if (group.length === 1) onSelect(selectAll([join(entry.name)])); },
                 active: false,
                 sourcePath: path,
                 panelToken,
@@ -1893,6 +1780,18 @@ function FilePane({
         ))}
       </div>
 
+      {selected.length > 1 && <div className="sftp-detail">
+        <span className="sftp-batch-summary">{folders === selected.length
+          ? t("sftp.batch.folders", folders)
+          : folders ? t("sftp.batch.mixed", selected.length, selected.length - folders, folders)
+          : t("sftp.batch.files", selected.length, total ? formatSize(total) : "0 B")}</span>
+        <div className="sftp-detail-actions">
+          <button onClick={() => onSelect(selectAll())}>{t("sftp.batch.clear")}</button>
+          <button disabled={!enabled} onClick={() => onTransfer(selected)}>
+            {t(side === "local" ? "sftp.menu.upload" : "sftp.menu.download")}
+          </button>
+        </div>
+      </div>}
       {selectedEntry && (
         <div className="sftp-detail">
           <div className="sftp-detail-main">
@@ -1933,7 +1832,7 @@ function FilePane({
               </div>
               <div className="sftp-detail-line">
                 <b>{t("sftp.detail.path")}</b>
-                <span>{selection}</span>
+                <span>{selectedPath}</span>
               </div>
               <div className="sftp-detail-line">
                 <b>{t("sftp.col.size")}</b>
@@ -1997,6 +1896,7 @@ function ConflictDialog({
             <b>{formatSize(request.destSize)}</b>
           </div>
         </div>
+        {request.protectedPath ? <p className="form-hint">{t("sftp.batch.busy")}</p> : (
         <label className="conflict-applyall">
           <input
             className="toggle"
@@ -2006,15 +1906,16 @@ function ConflictDialog({
           />
           <span>{t("sftp.conflict.applyAll")}</span>
         </label>
+        )}
         <div className="dialog-actions">
-          <button onClick={() => onDecision({ type: "skip" }, applyAll)}>{t("sftp.conflict.skip")}</button>
-          <button onClick={() => onDecision({ type: "merge" }, applyAll)}>{t("sftp.conflict.merge")}</button>
+          <button autoFocus onClick={() => onDecision({ type: "skip" }, applyAll)}>{t("sftp.conflict.skip")}</button>
+          {!request.multiple && !request.protectedPath && <button onClick={() => onDecision({ type: "merge" }, false)}>{t("sftp.conflict.merge")}</button>}
           <button onClick={() => onDecision({ type: "rename", name: renamed }, applyAll)}>
             {t("common.rename")}
           </button>
-          <button className="primary" onClick={() => onDecision({ type: "overwrite" }, applyAll)}>
+          {!request.protectedPath && <button className="primary" onClick={() => onDecision({ type: "overwrite" }, applyAll)}>
             {t("sftp.conflict.overwrite")}
-          </button>
+          </button>}
         </div>
         <div className="form-hint">{t("sftp.conflict.renameHint", renamed)}</div>
       </div>

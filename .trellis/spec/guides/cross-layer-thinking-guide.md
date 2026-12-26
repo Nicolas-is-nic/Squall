@@ -119,13 +119,18 @@
 
 ### 2. Signatures (command/API/DB)
 
-- Mac 入口为 `SftpStore.uploadDirByPath(localPath:remotePath:)`、`downloadByPath(remotePath:isDir:name:to:refreshLocal:)` 和 `TunnelStore.start(_:session:)`。
-- Windows 页内拖动走 `SftpPanel.dispatchDrop(target, drag)`，外部拖入走 `onDragDropEvent`。`App.onSessionEnd(sessionId)` 接收远端结束和组件卸载清理。
+- Mac 的 `SftpPanelView.submit(_:to:)` 调用 `SftpBatch.start(_:)`，隧道入口为 `TunnelStore.start(_:session:)`。
+- Windows 页内拖动走 `SftpPanel.dispatchDrop` 和 `submit`，外部拖入走 `onDragDropEvent`。两者经 `startTransfer` 进入 `prepareBatch`。`App.onSessionEnd(sessionId)` 接收远端结束和组件卸载清理。
+- 两端复用 `sftp_call` 的只读 `probe` 操作，Windows 本地用 `local_batch_names(path)` 和 `local_batch_probe(path)`。保留已有单文件任务及事件版本。
 - Rust 的 `sc_tunnel_new`、`sc_tunnel_close` 与宿主 `tunnel_new_shared`、`tunnel_close_shared` 共用 `tunnel_start`、`tunnel_shutdown`。`Session::mark_closed` 调用 `TunnelRegistry::cancel_all`。
 
 ### 3. Contracts (request/response/env)
 
 - 指针按下时保存来源路径、条目、指针号及面板身份，松手时检查目标栏和当前会话。目录下载只对存在的最终目标应用冲突策略。仅有 `.part` 时从偏移 0 派发，由核心确认能否续传。
+- 只有最新请求成功且路径匹配的目录可以收件，空列表也可就绪。首次异步等待前固定会话、方向、源项和目标。面板按会话保活，切换焦点不注销监听。
+- `{"op":"probe","path":"/file"}` 通过 `symlink_metadata` 读属性。只有 `NoSuchFile` 返回 `{"entry":null}`，存在时 `entry` 含 `is_dir`、`is_symlink`、`permissions` 和 `size`。保留权限类型位。Windows 本地属性仅 `NotFound` 返回空值，重解析点按链接处理。
+- `preparing` 按会话互斥，冲突决策限本批。`reserved` 覆盖文件和目录，下载按窗口内本地等价路径判重，上传按会话和远端精确路径判重。异步查询或确认后复核占用，再登记目标。整批枚举完且所有文件已结算才释放预留，按原目标合并刷新。
+- 队列以 `(sessionId, taskId)` 匹配事件，按条目只消费一次 `batchResult`。创建中和暂停等待停写时禁止继续，暂停的 4004 保留回调。主动取消后隐藏条目，迟到成功或受理失败仍结算为取消。清空排队同时停止准备并解除冲突等待，运行和暂停项保留。
 - `tunnel_state` 按会话和 `tunnel_id` 匹配。创建返回前按配置记录会话，返回后复查归属。同步失败不写入运行记录。
 - 取消与资源登记由同一把锁保护。R 注册成功后只有一个撤销方，网络请求放到锁外。L、D 监听在取消时释放，`watch` 唤醒等待者，单次 `poll_accept` 返回后释放锁。
 
@@ -133,7 +138,9 @@
 
 | 条件 | 预期结果 |
 | --- | --- |
-| Mac 远端目录创建失败 | 复查后仍非目录则提示并阻断当前分支，兄弟分支继续 |
+| 目录创建、枚举或单项属性查询失败 | 报告相对路径和原因，其他独立分支继续 |
+| 链接、断链、被预留的目标 | 来源链接跳过，目标只允许跳过或重命名，候选名重新查询 |
+| 远端类型缺失或为特殊文件 | 报告失败，禁止当作普通文件传输或覆盖 |
 | 指针取消、同栏、栏外、面板失效 | 不派发传输 |
 | 先停止再收到远端注册成功 | 由注册任务撤销一次，不发 `active` |
 | 创建失败或会话已结束 | 清理对应记录，保留其他会话的同号隧道 |
@@ -147,6 +154,7 @@
 ### 6. Tests Required (with assertion points)
 
 - `DirectoryTransferTests` 验证先有父目录再派发，跳过冲突后仍补齐缺失文件。Windows 核对拖动源路径、实际落点、每项入队次数、取消与切换会话。
+- `SftpSelectionTests` 和 `sftpSelection.test.mjs` 断言范围反向缩短、移除起点和过滤交集。`SftpLifecycleTests`、`sftpBatch.test.mjs` 和 `sftpQueue.test.mjs` 核对百项只有一次最终刷新、延迟受理、不同会话同号回执和取消只结算一次。核心 SFTP 测试分别断言 `probe` 的目录、缺失和拒绝访问。
 - `tunnel::tests` 检查原 SSH 保持在线时远端撤销次数及端口。已激活的空闲 L、D 在单停和关闭会话返回后直接重绑，不自拨唤醒。
 - `TunnelLifecycleTests` 验证无效端口不留运行记录。Windows 核对关闭 A、保留 B、重开同一配置及迟到结果。
 
@@ -155,5 +163,7 @@
 | 错误做法 | 正确做法 |
 | --- | --- |
 | 选择跳过就忽略目录内所有文件 | 逐个检查最终目标是否存在 |
+| 批量按文件长度跳过或合并 | 仅普通单文件可合并，批量覆盖从零开始 |
+| 以浮窗行消失当作实际停写 | 等待最终回执、受理失败或会话释放 |
 | 看到面板行消失就判定端口已释放 | 本地直接重绑，远端核对实际撤销及端口复用 |
 | 只按隧道号清理 | 同时匹配会话编号和隧道号 |

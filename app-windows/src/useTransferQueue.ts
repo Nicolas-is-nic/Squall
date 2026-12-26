@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import { makeT } from "./L10n";
 import type { HistoryEntry, TransferItem } from "./TransferFloat";
+import { targetKey } from "./SftpBatch";
 
 const HISTORY_KEY = "squall.transferHistory";
 
@@ -15,6 +16,13 @@ export function useTransferQueue(lang: string) {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const queueRef = useRef<TransferItem[]>([]);
   const endedSessions = useRef<Set<number>>(new Set());
+  const reserved = useRef(new Set<string>());
+  const preparing = useRef(new Map<number, () => void>());
+
+  function occupied(key: string) {
+    return reserved.current.has(key) || queueRef.current.some((item) =>
+      !item.finishedAt && targetKey(item.kind, item.sessionId, item.kind === "upload" ? item.remotePath : item.localPath) === key);
+  }
   /// 完成事件早于 taskId 回填时的缓存
   const doneCache = useRef<Map<string, { ok: boolean; code?: number; message?: string }>>(new Map());
   /// 会话完成回调（SftpPanel 注册）：上传完成后刷新远程目录、下载完成后刷新本地目录
@@ -32,7 +40,11 @@ export function useTransferQueue(lang: string) {
   /// 完成回调只触发一次：先摘除再调用，避免重入/重复结算（外部编辑器下载等待用）
   function settle(id: string, ok: boolean) {
     const entry = queueRef.current.find((item) => item.id === id);
-    if (!entry?.onFinish) return;
+    if (!entry) return;
+    const result = entry.batchResult;
+    entry.batchResult = undefined;
+    result?.(ok ? "done" : entry.state === "failed" ? "failed" : "cancelled", entry.message);
+    if (!entry.onFinish) return;
     const callback = entry.onFinish;
     entry.onFinish = undefined;
     try {
@@ -79,8 +91,14 @@ export function useTransferQueue(lang: string) {
     offset: number,
     onFinish?: (ok: boolean) => void,
     displayName?: string,
+    batchResult?: TransferItem["batchResult"],
   ) {
     if (endedSessions.current.has(sessionId)) {
+      batchResult?.("cancelled", "");
+      onFinish?.(false);
+      return;
+    }
+    if (!batchResult && occupied(targetKey(kind, sessionId, kind === "upload" ? remotePathValue : localPathValue))) {
       onFinish?.(false);
       return;
     }
@@ -99,6 +117,7 @@ export function useTransferQueue(lang: string) {
       state: "queued",
       message: "",
       onFinish,
+      batchResult,
     };
     setQueue([...queueRef.current, item]);
     void pump();
@@ -112,7 +131,7 @@ export function useTransferQueue(lang: string) {
     );
     if (!item) return;
     patchQueue((entries) =>
-      entries.map((entry) => (entry.id === item.id ? { ...entry, state: "running" } : entry)),
+      entries.map((entry) => (entry.id === item.id ? { ...entry, state: "running", creating: true } : entry)),
     );
     try {
       const taskId = await invoke<number>("sftp_task_new", {
@@ -126,20 +145,27 @@ export function useTransferQueue(lang: string) {
       });
       // 任务受理期间用户已暂停/取消：立即撤销刚创建的任务
       const current = queueRef.current.find((entry) => entry.id === item.id);
-      if (!current || current.state !== "running") {
+      if (!current) {
         await invoke("transfer_cancel", { sessionId: item.sessionId, taskId }).catch(() => {});
         return;
       }
       patchQueue((entries) =>
-        entries.map((entry) => (entry.id === item.id ? { ...entry, taskId } : entry)),
+        entries.map((entry) => (entry.id === item.id ? { ...entry, taskId, creating: false } : entry)),
       );
       const cached = doneCache.current.get(`${item.sessionId}:${taskId}`);
       if (cached) {
         doneCache.current.delete(`${item.sessionId}:${taskId}`);
         finishTransfer(item.sessionId, taskId, cached.ok, cached.code, cached.message);
+      } else if (current.state === "paused" || current.state === "cancelled") {
+        await invoke("transfer_cancel", { sessionId: item.sessionId, taskId }).catch(() => {});
       }
     } catch (error) {
-      if (!queueRef.current.some((entry) => entry.id === item.id)) return;
+      const current = queueRef.current.find((entry) => entry.id === item.id);
+      if (!current) return;
+      if (current.state === "cancelled") {
+        finishCancellation(current);
+        return;
+      }
       // 派发失败：不静默吞掉，进入 4 秒失败停留态让用户看见原因
       markFailed(item, String(error));
     }
@@ -153,6 +179,7 @@ export function useTransferQueue(lang: string) {
           ? {
               ...entry,
               state: "failed",
+              creating: false,
               message: text,
               taskId: undefined,
               speed: 0,
@@ -166,6 +193,13 @@ export function useTransferQueue(lang: string) {
     void pump();
   }
 
+  function finishCancellation(item: TransferItem) {
+    settle(item.id, false);
+    patchQueue((entries) => entries.filter((entry) => entry.id !== item.id));
+    historyPush(item, false, t("transfer.cancelledMsg"));
+    void pump();
+  }
+
   function finishTransfer(sessionId: number, taskId: number, ok: boolean, code?: number, message?: string) {
     const item = queueRef.current.find(
       (entry) => entry.taskId === taskId && entry.sessionId === sessionId,
@@ -173,6 +207,10 @@ export function useTransferQueue(lang: string) {
     if (!item) {
       // 条目已被其他路径移除：仍要驱动队列，避免停摆
       void pump();
+      return;
+    }
+    if (item.state === "cancelled") {
+      finishCancellation(item);
       return;
     }
     if (ok) {
@@ -191,8 +229,8 @@ export function useTransferQueue(lang: string) {
         ),
       );
       historyPush({ ...item, transferred: item.total }, true, "");
+      if (!item.batchResult) refreshHooks.current.get(sessionId)?.(item.kind);
       settle(item.id, true);
-      refreshHooks.current.get(sessionId)?.(item.kind);
       void pump();
       return;
     }
@@ -205,21 +243,20 @@ export function useTransferQueue(lang: string) {
             : entry,
         ),
       );
+      void pump();
       return;
     }
     if (code === 4004) {
-      // 用户主动取消：不停留，直接移除
-      settle(item.id, false);
-      patchQueue((entries) => entries.filter((entry) => entry.id !== item.id));
-      historyPush(item, false, t("transfer.cancelledMsg"));
-      void pump();
+      finishCancellation(item);
       return;
     }
     markFailed(item, message || t("transfer.failedMsg"));
   }
 
   async function pauseTransfer(item: TransferItem) {
-    const taskId = item.taskId;
+    const current = queueRef.current.find((entry) => entry.id === item.id);
+    if (current?.state !== "running") return;
+    const taskId = current.taskId;
     // 保留 taskId 直到 4004 回执（对齐 macOS）：期间「继续」置灰，
     // 避免用户在取消回执到达前续传，两个任务同时 append 同一个本地文件
     patchQueue((entries) =>
@@ -238,7 +275,9 @@ export function useTransferQueue(lang: string) {
 
   async function resumeTransfer(item: TransferItem) {
     // 进度用上次已知值，核心核对实际残片后从正确位置续传。
-    const offset = item.offset;
+    const current = queueRef.current.find((entry) => entry.id === item.id);
+    if (current?.state !== "paused" || current.creating || current.taskId !== undefined) return;
+    const offset = current.offset;
     patchQueue((entries) =>
       entries.map((entry) =>
         entry.id === item.id
@@ -257,13 +296,20 @@ export function useTransferQueue(lang: string) {
   }
 
   async function cancelTransfer(item: TransferItem) {
-    settle(item.id, false);
-    if (item.taskId !== undefined) {
-      await invoke("transfer_cancel", { sessionId: item.sessionId, taskId: item.taskId }).catch(
-        () => {},
-      );
+    const current = queueRef.current.find((entry) => entry.id === item.id);
+    if (!current || current.finishedAt !== undefined || current.state === "cancelled") return;
+    if (current.creating || current.taskId !== undefined) {
+      const callback = current.onFinish;
+      patchQueue((entries) => entries.map((entry) => entry.id === item.id
+        ? { ...entry, state: "cancelled", onFinish: undefined } : entry));
+      callback?.(false);
+      if (current.taskId !== undefined) {
+        await invoke("transfer_cancel", { sessionId: current.sessionId, taskId: current.taskId }).catch(() => {});
+      }
+    } else {
+      settle(item.id, false);
+      patchQueue((entries) => entries.filter((entry) => entry.id !== item.id));
     }
-    patchQueue((entries) => entries.filter((entry) => entry.id !== item.id));
     void pump();
   }
 
@@ -271,6 +317,8 @@ export function useTransferQueue(lang: string) {
   /// 会话关闭/断线：移除该会话全部条目（含停留态），并继续驱动其他会话
   function dropSession(sessionId: number) {
     endedSessions.current.add(sessionId);
+    preparing.current.get(sessionId)?.();
+    preparing.current.delete(sessionId);
     refreshHooks.current.delete(sessionId);
     for (const key of doneCache.current.keys()) {
       if (key.startsWith(`${sessionId}:`)) doneCache.current.delete(key);
@@ -284,6 +332,7 @@ export function useTransferQueue(lang: string) {
 
   /// 一次性移除全部排队项（用户主动的可见操作，不弹确认）
   function cancelQueued() {
+    for (const stop of [...preparing.current.values()]) stop();
     for (const entry of queueRef.current) {
       if (entry.state === "queued") settle(entry.id, false);
     }
@@ -344,7 +393,7 @@ export function useTransferQueue(lang: string) {
                 payload.code as number | undefined,
                 payload.message as string | undefined,
               );
-            } else {
+            } else if (queueRef.current.some((entry) => entry.sessionId === sessionId && entry.creating)) {
               // 缓存早到的完成事件；上限清理防取消任务无限堆积
               if (doneCache.current.size > 128) {
                 const oldest = doneCache.current.keys().next().value;
@@ -416,7 +465,10 @@ export function useTransferQueue(lang: string) {
   return {
     items,
     /// 浮窗可见条目：活动三态（running/queued/paused）+ 停留期的完成/失败态
-    visibleItems: items,
+    visibleItems: items.filter((item) => item.state !== "cancelled"),
+    reserved: reserved.current,
+    preparing: preparing.current,
+    occupied,
     history,
     enqueue,
     pauseTransfer,

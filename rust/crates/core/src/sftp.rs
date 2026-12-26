@@ -213,6 +213,16 @@ async fn call_inner(
             let attrs = client.symlink_metadata(&path).await.map_err(sftp_err)?;
             Ok(attrs_json(&attrs))
         }
+        "probe" => {
+            use russh_sftp::{client::error::Error, protocol::StatusCode};
+            match client.symlink_metadata(op_path(op)?).await {
+                Ok(attrs) => Ok(serde_json::json!({ "entry": attrs_json(&attrs) })),
+                Err(Error::Status(s)) if s.status_code == StatusCode::NoSuchFile => {
+                    Ok(serde_json::json!({ "entry": null }))
+                }
+                Err(e) => Err(sftp_err(e)),
+            }
+        }
         "exists" => {
             let path = op_path(op)?;
             let exists = client.try_exists(&path).await.map_err(sftp_err)?;
@@ -895,7 +905,10 @@ mod tests {
         }
 
         async fn lstat(&mut self, _id: u32, path: String) -> Result<Attrs, Self::Error> {
-            let meta = std::fs::symlink_metadata(self.real(&path)).map_err(io_err)?;
+            if path == "/denied" { return Err(StatusCode::PermissionDenied.into()); }
+            let meta = std::fs::symlink_metadata(self.real(&path)).map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound { StatusCode::NoSuchFile.into() } else { io_err(err) }
+            })?;
             Ok(Attrs { id: _id, attrs: FileAttributes::from(&meta) })
         }
 
@@ -1219,6 +1232,10 @@ mod tests {
         // mkdir
         call_inner(&client, &json_op("mkdir", "\"path\":\"/d1\"")).await.unwrap();
         assert!(root.join("d1").is_dir());
+        let probe = |path| serde_json::json!({"op": "probe", "path": path});
+        assert_eq!(call_inner(&client, &probe("/d1")).await.unwrap()["entry"]["is_dir"], true);
+        assert!(call_inner(&client, &probe("/missing")).await.unwrap()["entry"].is_null());
+        assert!(call_inner(&client, &probe("/denied")).await.is_err());
         // stat
         let out = call_inner(&client, &json_op("stat", "\"path\":\"/d1\"")).await.unwrap();
         assert_eq!(out["is_dir"], true);

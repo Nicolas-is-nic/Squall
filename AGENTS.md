@@ -45,19 +45,20 @@ Squall/
 
 | Action | Command |
 |--------|---------|
-| 构建 Rust 核心 | `./scripts/build-core.sh`（改任何 .rs 后必须重跑） |
+| 构建 Rust 核心 | `./scripts/build-core.sh`（修改共享核心后在构建 Mac 端前重跑，Windows 宿主改动除外） |
 | 构建 App | `cd app && swift build` |
 | 装 App 测试 | `./scripts/build-app.sh`（验收一律用 `/Applications/Squall.app`；`swift run` 会被单实例锁激活旧进程） |
 | Rust 测试 | `cd rust && cargo test` |
 | Rust lint | `cd rust && cargo clippy --all-targets`（零告警） |
 | Swift 测试 | `cd app && swift test` 前先隔离数据目录、偏好域和凭据。SFTP 历史用 `historyURL` 注入，旧测试的标准偏好副作用及隔离方法见 2.0.0 执行记录第 14.2 节 |
 | 性能基准 | `./scripts/benchmark.sh` |
-| Windows 本机预览 | `cd app-windows && npm run tauri dev`（仅 UI 预览，不安装） |
-| Windows 前端校验 | `cd app-windows && npm run build`（tsc + vite，提交前必跑） |
-| Windows Rust 校验 | `cd app-windows/src-tauri && cargo check` |
-| Windows Rust 单测 | `cd app-windows/src-tauri && cargo test`（覆盖书签导入、快速命令、启动参数和外部编辑等） |
-| Windows 正式打包 | `scripts/build-windows.ps1`（需 Windows 机器） |
-| Windows CI 出包 | Actions 手动触发 windows-build（默认 arm64，可勾 x64）；或 push tag `v*`；push main 不触发 |
+| Windows 构建和打包 | 统一在 GitHub Actions 完成。`windows-build` 支持手动触发或推送 `v*` 标签触发，`windows-x86-build` 仅手动触发。触发工作流或推送标签均需用户明确授权。 |
+
+**Windows 开发限制**
+
+- 本地禁止安装或恢复 Windows 端依赖，包括 `npm install`、`npm ci`。缺少依赖时也不要安装。
+- 本地禁止编译、构建和打包 Windows 前端及 Tauri 宿主，包括 `npm run build`、`tsc`、`cargo check`、`cargo test`、`tauri build` 和 `scripts/build-windows.ps1`。提交前不要求本地构建。
+- 本地只做源码核对和无需安装依赖、无需构建的检查。构建与打包结果以 GitHub Actions 记录为准。未执行的项目注明待验证。上述限制优先于其他规范中的本地 Windows 构建要求。
 
 ## GIT 规则
 
@@ -151,12 +152,12 @@ Squall/
 - **远程**。`origin = git@github.com:Nicolas-is-nic/Squall.git`。项目根目录的 `AGENTS.md` 已纳入版本管理，Trellis 任务记录随仓库提交。`agent_docs/` 和 `agent_scripts/` 按 `.gitignore` 仅在本地维护。
 - **行为基准**：功能对齐 Electerm 5.3.14。
 - **SwiftTerm 锁死 v1.20.0**：上游 main 需 tools 6.2，本机 Xcode 16.2 只有 6.0。
-- **改 Rust 后忘跑 `build-core.sh`** 是最常见翻车点（Swift 链接旧 .a）。
-- 大改文件优先整文件重写，小改后立即 build；批量改写后必须 grep 复验 + 编译。
+- 修改 `rust/` 共享核心后，构建 Mac 端前必须重跑 `./scripts/build-core.sh`，避免 Swift 链接旧 `.a`。仅修改 Windows 宿主时无需运行。
+- 大改文件优先整文件重写，小改后立即 build；批量改写后必须 grep 复验 + 编译。 Windows 端遵循上文的 GitHub Actions 构建规则。
 - **GUI 调试**：AX/System Events 对 Squall 失灵；用「NSLog + `log show --process Squall` + 用户复现」，定位后删诊断日志。
 - 删除文件用 `trash`；临时文件放 `agent_scripts/tmp/`。
 - **导出解密核对**：`agent_scripts/decrypt_export.py`；CommonCrypto 的 PBKDF2 与标准/openssl 不一致，勿用于密钥推导。
-- **打包口径**：macOS = `./scripts/build-app.sh`（装 `/Applications`）；分发给他人 = `./scripts/build-dmg.sh`（先跑 build-app 再出 `app/dist/Squall-<版本>-arm64.dmg`，含拖拽安装布局；仅 Apple Silicon，Apple Development 签名未公证，接收方首次需右键→打开放行一次）；Windows = `scripts/build-windows.ps1`（需 Windows）。macOS 上 `tauri build --bundles app` 只是临时预览，不正式。两端 bundle id 同为 `com.yangming.squall`。
+- **打包口径**：macOS = `./scripts/build-app.sh`（装 `/Applications`）；分发给他人 = `./scripts/build-dmg.sh`（先跑 build-app 再出 `app/dist/Squall-<版本>-arm64.dmg`，含拖拽安装布局；仅 Apple Silicon，Apple Development 签名未公证，接收方首次需右键→打开放行一次）；Windows 仅由 GitHub Actions 构建和打包。两端 bundle id 同为 `com.yangming.squall`。
 - **CI 成本**：`windows-arm64.yml` 只认手动触发与 tag；用户额度 $12/月；job 级 `if` 不能引用 matrix（已拆双 job）。
 - **Windows 分发**：NSIS 包未做代码签名，Chrome 会以「已屏蔽危险的下载内容」拦截（Safe Browsing 对未签名 exe + 新哈希的启发式判定，非代码问题）；放行方式：`chrome://downloads` 保留、换 Edge、或用命令行下载。长期需 Azure Trusted Signing 或 OV/EV 证书。
 - **2.1.0 传输验证**。Windows 修复包通过上传暂停续传、取消排队项验证。Mac 同源核心通过真实回环 SFTP 验证，未进行对应 GUI 复验。运行中直接取消只记录了界面调用返回后仍有写入，缺少 4004 时间，无法判定回执后是否仍写入。用户决定不再追查。长文件名和英文换行等未测场景保留在归档记录中。

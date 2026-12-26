@@ -911,6 +911,8 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
               view: tab.view === "sftp" ? "terminal" : "sftp",
               sftpOpened: true,
               sftpSessionId: tab.panes[tab.focusedPane]?.sessionId ?? undefined,
+              sftpSessions: tab.panes.flatMap((pane) => pane.sessionId !== null &&
+                (pane === tab.panes[tab.focusedPane] || tab.sftpSessions?.includes(pane.sessionId)) ? [pane.sessionId] : []),
             }
           : tab,
       ),
@@ -1894,23 +1896,23 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
               />
             )}
 
-            {tabs.map((tab) => {
-              /// SFTP 挂聚焦窗格的 SSH 会话（分屏后每窗格独立会话）
-              const sftpPane = tab.panes[tab.focusedPane];
-              const sftpSessionId = sftpPane?.sessionId ?? null;
-              const sftpReady = tab.sftpOpened && sftpSessionReady(tab);
+            {tabs.flatMap((tab) => tab.panes.map((sftpPane) => {
+              const sftpSessionId = sftpPane.sessionId;
+              const sftpReady = tab.sftpOpened && sftpPane.connection?.kind === "ssh" &&
+                sftpSessionId !== null && tab.sftpSessions?.includes(sftpSessionId);
+              const visible = tab.id === activeId && tab.view === "sftp" && tab.sftpSessionId === sftpSessionId && sftpSessionReady(tab);
               return sftpReady && sftpPane && sftpSessionId !== null ? (
                 <div
-                  key={`sftp-${tab.id}`}
+                  key={`sftp-${tab.id}-${sftpSessionId}`}
                   className={`sftp-layer ${
-                    tab.id === activeId && tab.view === "sftp" ? "" : "hidden"
+                    visible ? "" : "hidden"
                   }`}
                 >
                   <SftpPanel
                     key={sftpSessionId}
                     sessionId={sftpSessionId}
                     clientKey={sftpPane.clientKey}
-                    visible={tab.id === activeId && tab.view === "sftp"}
+                    visible={visible}
                     settings={settings}
                     onSettingsChange={updateSettings}
                     transfers={transfers}
@@ -1918,7 +1920,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
                   />
                 </div>
               ) : null;
-            })}
+            }))}
 
             {showManager && (
               <ManagerView

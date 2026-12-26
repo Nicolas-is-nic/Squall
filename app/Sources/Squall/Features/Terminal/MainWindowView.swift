@@ -736,13 +736,16 @@ struct MainWindowView: View {
                             .allowsHitTesting(item.id == store.selectedTabID && !item.showsSftp)
                             .accessibilityHidden(!(item.id == store.selectedTabID && !item.showsSftp))
                         // 面板只读缓存里的 store（创建只发生在切换按钮的事件上下文）；
-                        // 打开过即随 tab 保活，切回终端页不销毁（传输不中断）
-                        if let session = store.sftpSession(for: item),
-                           let sftp = sftpStores[session.id] {
-                            SftpPanelView(store: sftp, transfers: transfers, editor: sftp.editor)
-                                .opacity(item.id == store.selectedTabID && item.showsSftp ? 1 : 0)
-                                .allowsHitTesting(item.id == store.selectedTabID && item.showsSftp)
-                                .accessibilityHidden(!(item.id == store.selectedTabID && item.showsSftp))
+                        // 按会话保留已打开的面板，切换分屏时保留原选区和后台刷新标记。
+                        ForEach(item.panes.compactMap(\.session), id: \.id) { session in
+                            if let sftp = sftpStores[session.id] {
+                                let active = item.id == store.selectedTabID && item.showsSftp
+                                    && store.sftpSession(for: item)?.id == session.id
+                                SftpPanelView(store: sftp, transfers: transfers, editor: sftp.editor, active: active)
+                                    .opacity(active ? 1 : 0)
+                                    .allowsHitTesting(active)
+                                    .accessibilityHidden(!active)
+                            }
                         }
                     }
                     .offset(y: item.id == store.selectedTabID ? 0 : 4)

@@ -11,6 +11,83 @@ struct SftpPanelView: View {
     @ObservedObject var transfers: TransferQueue
     /// 外部编辑状态单独观察：它不走 SftpStore 的 @Published，绑定到 store 不会触发刷新
     @ObservedObject var editor: ExternalEditStore
+    let active: Bool
+    @State private var panelID = UUID()
+    @State private var expanded = false
+    @State private var localSelection = SftpSelection()
+    @State private var remoteSelection = SftpSelection()
+    @State private var decoding = false
+    @State private var foreground = false
+    @State private var deferredLocal: String?
+    @State private var deferredRemote: String?
+
+    private var canTransfer: Bool {
+        active && store.ready && local.readyPath == local.path && store.preparingCount == nil && !decoding
+    }
+
+    private func submit(_ payloads: [DragPayload], to destination: String) {
+        guard foreground, canTransfer, let first = payloads.first else { return }
+        let upload = first.side == .local
+        let root = upload ? local.path : store.path
+        let entries = upload ? local.entries : store.entries
+        let hidden = upload ? local.showHidden : storeRemoteHidden
+        let available = Dictionary(grouping: entries.filter { hidden || !$0.isHidden }, by: { Data($0.name.utf8) })
+        let selection = upload ? localSelection : remoteSelection
+        var sources: [(FileEntry, String)] = []
+        guard destination.utf8.elementsEqual((upload ? store.path : local.path).utf8) else {
+            store.errorText = L10n.t("sftp.batch.invalid")
+            return
+        }
+        for payload in payloads {
+            if payload.panel == nil && upload {
+                let path = SftpPath.join(payload.panePath, payload.name)
+                let file = FileEntry(name: payload.name, isDir: payload.isDir, isSymlink: false, size: 0, permissions: 0, mtime: 0)
+                sources.append((file, path))
+            } else {
+                guard payload.panel == panelID, payload.side == first.side, payload.panePath.utf8.elementsEqual(root.utf8),
+                      let entry = available[Data(payload.name.utf8)]?.first, entry.isDir == payload.isDir,
+                      entry.size == payload.size, entry.isSymlink == payload.link,
+                      payloads.count == 1 || (selection.paths.count == payloads.count &&
+                          selection.paths.contains(Data(entry.fullPath(under: root).utf8))) else {
+                    store.errorText = L10n.t("sftp.batch.invalid"); return
+                }
+                sources.append((entry, entry.fullPath(under: root)))
+            }
+        }
+        SftpBatch(store: store, kind: upload ? .upload : .download, target: destination) { [weak store, weak local] in
+            if !foreground {
+                if upload && store?.path.utf8.elementsEqual(destination.utf8) == true { deferredRemote = destination }
+                if !upload && local?.path == destination { deferredLocal = destination }
+                return
+            }
+            if upload {
+                Task { if let store, store.path.utf8.elementsEqual(destination.utf8) { await store.reload() } }
+            } else if local?.path == destination { local?.reload() }
+        }.start(sources)
+    }
+
+    @ViewBuilder private var batchStatus: some View {
+        if let count = store.preparingCount {
+            HStack {
+                Text(L10n.t("sftp.batch.preparing", count))
+                Spacer()
+                PaneIconButton(title: L10n.t("sftp.transfer.cancelQueued"), disabled: false) { transfers.cancelQueued() }
+            }.padding(.horizontal, 12)
+        }
+        if let result = store.batchReport {
+            HStack {
+                Text(result.summary)
+                Spacer()
+                if !result.details.isEmpty {
+                    PaneIconButton(title: L10n.t(expanded ? "sftp.batch.hide" : "sftp.batch.details"), disabled: false) { expanded.toggle() }
+                }
+                PaneIconButton(title: L10n.t("sftp.clearHistory"), disabled: false) { store.batchReport = nil }
+            }.padding(.horizontal, 12)
+            if expanded && !result.details.isEmpty {
+                ScrollView { Text(result.details.joined(separator: "\n")).textSelection(.enabled) }.frame(maxHeight: 100)
+            }
+        }
+    }
     /// 设置项观察（显示隐藏文件等需要随设置即时生效，见 onChange）
     @ObservedObject private var settings = SettingsStore.shared
 
@@ -28,7 +105,7 @@ struct SftpPanelView: View {
         let entry: FileEntry
     }
 
-    enum PaneSide: String, Identifiable { case local, remote; var id: String { rawValue } }
+    enum PaneSide: String, Identifiable, Codable { case local, remote; var id: String { rawValue } }
 
     struct RenameTarget: Identifiable {
         let id = UUID()
@@ -74,31 +151,9 @@ struct SftpPanelView: View {
                     onRename: { entry in renameTarget = RenameTarget(side: .local, entry: entry, name: entry.name) },
                     onDelete: { entry in local.remove(entry) },
                     onPerms: { entry in permTarget = PermTarget(side: .local, entry: entry) },
-                    onTransfer: { entry in
-                        Task {
-                            // 批作用域开始/结束：清「全部应用」决策残留（曾全 app 永久残留致冲突弹窗静默）
-                            store.transfers.endBatch()
-                            await store.upload(local: entry, from: local.path)
-                            store.transfers.endBatch()
-                        }
-                    },
-                    dragSide: .local,
-                    onDropEntries: { payloads in
-                        // 拖到本地面板 = 从远端下载（单 Task 串行派发：多文件共享同一批作用域，逐个冲突确认）
-                        Task {
-                            store.transfers.endBatch()
-                            for payload in payloads where payload.side == .remote {
-                                let remotePath = payload.panePath == "/"
-                                    ? "/" + payload.name
-                                    : payload.panePath + "/" + payload.name
-                                await store.downloadByPath(remotePath: remotePath, isDir: payload.isDir,
-                                                           name: payload.name, to: local.path) {
-                                    local.reload()
-                                }
-                            }
-                            store.transfers.endBatch()
-                        }
-                    },
+                    dragSide: .local, panel: panelID, selection: $localSelection, decoding: $decoding,
+                    enabled: canTransfer, active: active && store.batchConflict == nil,
+                    onTransfer: { submit($0, to: store.path) }, onDropEntries: submit,
                     onEditExternal: { entry in
                         NSWorkspace.shared.open(URL(fileURLWithPath: entry.fullPath(under: local.path)))
                     },
@@ -124,35 +179,9 @@ struct SftpPanelView: View {
                     onRename: { entry in renameTarget = RenameTarget(side: .remote, entry: entry, name: entry.name) },
                     onDelete: { entry in Task { try? await store.remove(entry: entry) } },
                     onPerms: { entry in permTarget = PermTarget(side: .remote, entry: entry) },
-                    onTransfer: { entry in
-                        Task {
-                            // 批作用域开始/结束：清「全部应用」决策残留（曾全 app 永久残留致冲突弹窗静默）
-                            store.transfers.endBatch()
-                            await store.download(remote: entry, to: local.path) {
-                                local.reload()
-                            }
-                            store.transfers.endBatch()
-                        }
-                    },
-                    dragSide: .remote,
-                    onDropEntries: { payloads in
-                        // 拖到远程面板 = 上传（本地面板条目或 Finder 文件；单 Task 串行派发共享批作用域）
-                        Task {
-                            store.transfers.endBatch()
-                            for payload in payloads where payload.side == .local {
-                                let localFull = (payload.panePath as NSString).appendingPathComponent(payload.name)
-                                if payload.isDir {
-                                    await store.uploadDirByPath(localPath: localFull,
-                                                                remotePath: SftpPath.join(store.path, payload.name))
-                                } else {
-                                    await store.uploadFileByPath(localPath: localFull,
-                                                                 remotePath: SftpPath.join(store.path, payload.name))
-                                }
-                            }
-                            await store.reload()
-                            store.transfers.endBatch()
-                        }
-                    },
+                    dragSide: .remote, panel: panelID, selection: $remoteSelection, decoding: $decoding,
+                    enabled: canTransfer, active: active && store.batchConflict == nil,
+                    onTransfer: { submit($0, to: local.path) }, onDropEntries: submit,
                     onEditExternal: { entry in
                         Task { await store.editRemote(entry: entry) }
                     },
@@ -174,6 +203,7 @@ struct SftpPanelView: View {
                     showDateColumn: SettingsStore.shared.fileProps.contains("modifyTime")
                 )
             }
+            batchStatus.font(.system(size: 11)).foregroundStyle(p.fog)
             if let err = store.errorText ?? local.errorText {
                 Text(err)
                     .font(.system(size: 11))
@@ -185,6 +215,19 @@ struct SftpPanelView: View {
             }
         }
         .background(p.ink0)
+        .onAppear { foreground = active }
+        .onDisappear { foreground = false }
+        .onChange(of: active) { value in
+            foreground = value
+            if value {
+                if deferredLocal == local.path { local.reload() }
+                if let target = deferredRemote {
+                    Task { if store.path.utf8.elementsEqual(target.utf8) { await store.reload() } }
+                }
+                deferredLocal = nil
+                deferredRemote = nil
+            }
+        }
         .task {
             await store.loadHomeIfNeeded()
             if SettingsStore.shared.autoRefreshSftp && !store.entries.isEmpty {
@@ -256,8 +299,9 @@ struct SftpPanelView: View {
             }, onCancel: { permTarget = nil })
         }
         .overlay(alignment: .top) {
-            if let conflict = transfers.currentConflict {
-                ConflictDialog(request: conflict, queue: transfers)
+            if active, let conflict = store.batchConflict {
+                ConflictDialog(request: conflict) { store.answer(conflict, $0, $1) }
+                    .id(conflict.id)
                     .padding(.top, 60)
             }
         }
@@ -290,12 +334,14 @@ struct FilePaneView: View {
     let onRename: (FileEntry) -> Void
     let onDelete: (FileEntry) -> Void
     let onPerms: (FileEntry) -> Void
-    /// 传输动作：本地面板=上传该条目，远程面板=下载该条目
-    let onTransfer: (FileEntry) -> Void
-    /// 拖拽源载荷（本地面板=本地条目可拖上传；远程面板=远端条目可拖下载）
     let dragSide: SftpPanelView.PaneSide
-    /// 放落处理：收到拖入条目（来自对侧面板或 Finder）
-    var onDropEntries: (([DragPayload]) -> Void)?
+    let panel: UUID
+    @Binding var selection: SftpSelection
+    @Binding var decoding: Bool
+    let enabled: Bool
+    let active: Bool
+    let onTransfer: ([DragPayload]) -> Void
+    let onDropEntries: ([DragPayload], String) -> Void
     /// 外部编辑器入口（本地：直接打开；远端：暂存下载后打开）
     var onEditExternal: ((FileEntry) -> Void)?
     /// 回传 / 放弃（仅远端且该文件有未回传修改时可用）
@@ -310,19 +356,48 @@ struct FilePaneView: View {
     var showSizeColumn = true
     var showDateColumn = true
 
-    /// 选中项完整路径（不保存条目快照；详情从当前目录最新可见条目解析）
-    @State private var selectedPath: String?
+    @FocusState private var focused: Bool
     /// 窄栏「更多」菜单展开态
     @State private var showMore = false
+    @State private var targeted = false
+    private var incomingType: UTType { dragSide == .local ? DragPayload.remoteType : DragPayload.localType }
+    private var dropTypes: [UTType] { dragSide == .local ? [incomingType] : [incomingType, .fileURL] }
 
     private var visible: [FileEntry] {
         showHidden ? entries : entries.filter { !$0.isHidden }
     }
 
-    /// 当前选中完整路径对应的最新可见条目；切换目录/刷新/改名/删除/过滤/加载中都会失效清空
-    private var selectedEntry: FileEntry? {
-        guard !loading, let selectedPath else { return nil }
-        return visible.first { $0.fullPath(under: path) == selectedPath }
+    private func key(_ entry: FileEntry) -> Data { Data(entry.fullPath(under: path).utf8) }
+    private var order: [Data] { visible.map(key) }
+    private var selected: [FileEntry] { visible.filter { selection.paths.contains(key($0)) } }
+    private var actionTitle: String { L10n.t(dragSide == .local ? "sftp.upload" : "sftp.download") }
+    private func payloads(_ files: [FileEntry]) -> [DragPayload] {
+        files.map { DragPayload(side: dragSide, name: $0.name, isDir: $0.isDir, panePath: path,
+                                panel: panel, size: $0.size, link: $0.isSymlink) }
+    }
+    private func select(_ entry: FileEntry, modifiers: NSEvent.ModifierFlags = []) {
+        focused = true
+        selection.select(key(entry), in: order, toggle: modifiers.contains(.command), range: modifiers.contains(.shift))
+    }
+    private func multiBar(_ files: [FileEntry]) -> some View {
+        let dirs = files.filter(\.isDir).count
+        let size = files.reduce(UInt64(0)) { $0 &+ $1.size }
+        let summary: String
+        if dirs == 0 {
+            summary = L10n.t("sftp.batch.files", String(files.count), size == 0 ? "0 B" : FileFormat.size(size))
+        } else if dirs == files.count {
+            summary = L10n.t("sftp.batch.folders", dirs)
+        } else {
+            summary = String(format: L10n.t("sftp.batch.mixed"), files.count, files.count - dirs, dirs)
+        }
+        let actions = HStack {
+            PaneIconButton(title: L10n.t("sftp.batch.clear"), disabled: false) { selection = SftpSelection() }
+            PaneIconButton(title: actionTitle, disabled: !enabled) { if enabled { onTransfer(payloads(files)) } }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack { Text(summary).fixedSize(); Spacer(); actions }
+            VStack(alignment: .leading) { Text(summary); actions }
+        }.font(.system(size: 11)).foregroundStyle(p.fog).padding(8).background(p.ink1)
     }
 
     var body: some View {
@@ -354,39 +429,55 @@ struct FilePaneView: View {
                         ScrollView {
                             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                                 Section {
-                                    ForEach(visible) { entry in
+                                    ForEach(visible, id: \.byteID) { entry in
                                         let fullPath = entry.fullPath(under: path)
                                         FileRow(entry: entry,
-                                                selected: selectedPath == fullPath,
+                                                selected: selection.paths.contains(Data(fullPath.utf8)),
                                                 layout: layout,
                                                 edited: editedPaths.contains(fullPath))
                                             .contentShape(Rectangle())
                                             .onDrag {
-                                                let payload = DragPayload(side: dragSide, name: entry.name,
-                                                                          isDir: entry.isDir, panePath: path)
-                                                return NSItemProvider(item: payload.encoded as NSString,
-                                                                      typeIdentifier: DragPayload.typeId)
+                                                let group = selection.paths.contains(key(entry)) ? selected : [entry]
+                                                if group.count == 1 { select(entry) }
+                                                let provider = NSItemProvider()
+                                                let data = try? JSONEncoder().encode(payloads(group))
+                                                let type = dragSide == .local ? DragPayload.localType : DragPayload.remoteType
+                                                provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .ownProcess) { load in
+                                                    load(data, nil)
+                                                    return nil
+                                                }
+                                                return provider
+                                            } preview: {
+                                                Text(L10n.t("sftp.batch.drag", selection.paths.contains(key(entry)) ? selection.paths.count : 1)).padding(8)
                                             }
-                                            .onTapGesture {
-                                                // 保存完整路径：同名条目在不同目录/过滤变化后不会误用旧详情
-                                                selectedPath = fullPath
-                                            }
+                                            .onTapGesture { select(entry, modifiers: NSEvent.modifierFlags) }
                                             .simultaneousGesture(
                                                 // 双击：开目录/传输文件（对齐 TreeRowView 已验收模式，
                                                 // onTapGesture(count:2) 挂外层会被单击手势吞掉）
                                                 TapGesture(count: 2).onEnded {
+                                                    guard NSEvent.modifierFlags.intersection([.command, .shift, .control]).isEmpty else { return }
                                                     if entry.isDir {
                                                         onOpen(entry.fullPath(under: path))
                                                     } else {
                                                         if SettingsStore.shared.dblClickTransfer {
-                                                            onTransfer(entry)
+                                                            if enabled { onTransfer(payloads([entry])) }
                                                         }
                                                     }
                                                 }
                                             )
                                             .contextMenu {
-                                                // 右键操作直接使用当前行对象
-                                                contextItems(entry)
+                                                if selection.paths.contains(key(entry)), selected.count > 1 {
+                                                    let group = payloads(selected)
+                                                    Button(L10n.t(dragSide == .local ? "sftp.batch.upload" : "sftp.batch.download", group.count)) {
+                                                        onTransfer(group)
+                                                    }.disabled(!enabled)
+                                                    Divider()
+                                                    Button(L10n.t("sftp.batch.all")) { selection.all(order) }
+                                                    Button(L10n.t("sftp.batch.clear")) { selection = SftpSelection() }
+                                                } else {
+                                                    contextItems(entry)
+                                                        .onAppear { select(entry) }
+                                                }
                                             }
                                     }
                                 } header: {
@@ -398,15 +489,31 @@ struct FilePaneView: View {
                                 }
                             }
                         }
-                        .onDrop(of: [DragPayload.dropType, .fileURL], isTargeted: nil) { providers in
-                            handleDrop(providers)
+                        .contentShape(Rectangle())
+                        .onTapGesture { focused = true; selection = SftpSelection() }
+                        .focusable()
+                        .focused($focused)
+                        .onCommand(#selector(NSResponder.selectAll(_:))) {
+                            if active && focused && !showMore { selection.all(order) }
+                        }
+                        .onExitCommand {
+                            if showMore { showMore = false }
+                            else if active && focused { selection = SftpSelection() }
                         }
                     }
-                    if let selected = selectedEntry {
-                        detailBar(selected)
+                    if !loading && selected.count > 1 { multiBar(selected) }
+                    else if !loading, let file = selected.first {
+                        detailBar(file)
                     }
                 }
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                .onDrop(of: dropTypes, isTargeted: $targeted, perform: handleDrop)
+                .overlay {
+                    if targeted && active && enabled {
+                        Rectangle().strokeBorder(p.amber, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            .padding(3).allowsHitTesting(false)
+                    }
+                }
                 .background(p.ink0)
 
                 // 窄栏「更多」菜单：弹层挂在面板顶层，点击空白关闭；宽栏不保留孤立菜单
@@ -426,17 +533,13 @@ struct FilePaneView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(p.ink0)
         // 切换目录清空选择
-        .onChange(of: path) { _ in
-            selectedPath = nil
+        .onChange(of: Data(path.utf8)) { _ in
+            selection = SftpSelection()
             showMore = false
         }
-        // 刷新后同一完整路径按最新可见条目解析；删除、改名或被过滤后自动清空
-        // （加载期间 selectedEntry 因 loading 守卫不展示旧详情，但保留选中路径以便刷新后读新属性）
-        .onChange(of: visible) { current in
-            guard let selectedPath else { return }
-            if !current.contains(where: { $0.fullPath(under: path) == selectedPath }) {
-                self.selectedPath = nil
-            }
+        .onChange(of: order) { selection.retain($0) }
+        .onChange(of: active) { value in
+            if !value { focused = false; showMore = false }
         }
     }
 
@@ -472,30 +575,35 @@ struct FilePaneView: View {
 
     /// 解析拖入载荷（对侧面板条目 + Finder 文件）
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        var payloads: [DragPayload] = []
-        let group = DispatchGroup()
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(DragPayload.typeId) {
-                group.enter()
-                provider.loadObject(ofClass: NSString.self) { obj, _ in
-                    if let text = obj as? String, let payload = DragPayload.decode(text) {
-                        payloads.append(payload)
-                    }
-                    group.leave()
-                }
-            } else if provider.canLoadObject(ofClass: NSURL.self) {
-                group.enter()
-                provider.loadObject(ofClass: NSURL.self) { obj, _ in
-                    if let url = obj as? URL {
-                        payloads.append(DragPayload(side: .local, name: url.lastPathComponent,
-                                                    isDir: false, panePath: url.deletingLastPathComponent().path))
-                    }
-                    group.leave()
-                }
-            }
+        guard active, !providers.isEmpty, !decoding else { return false }
+        guard enabled else {
+            ToastManager.shared.show(.error, L10n.t("sftp.batch.invalid"))
+            return false
         }
-        group.notify(queue: .main) {
-            if !payloads.isEmpty { onDropEntries?(payloads) }
+        let destination = path
+        decoding = true
+        Task { @MainActor in
+            var result: [DragPayload] = []
+            for provider in providers {
+                if provider.hasItemConformingToTypeIdentifier(incomingType.identifier) {
+                    let data: Data? = await withCheckedContinuation { cont in
+                        provider.loadDataRepresentation(forTypeIdentifier: incomingType.identifier) { data, _ in cont.resume(returning: data) }
+                    }
+                    guard providers.count == 1, let data, let group = try? JSONDecoder().decode([DragPayload].self, from: data),
+                          !group.isEmpty, group.allSatisfy({ $0.panel == panel && $0.side != dragSide }) else { result = []; break }
+                    result = group
+                } else if dragSide == .remote && provider.canLoadObject(ofClass: NSURL.self) {
+                    let url: URL? = await withCheckedContinuation { cont in
+                        provider.loadObject(ofClass: NSURL.self) { object, _ in cont.resume(returning: object as? URL) }
+                    }
+                    guard let url, url.isFileURL else { result = []; break }
+                    result.append(DragPayload(side: .local, name: url.lastPathComponent, isDir: url.hasDirectoryPath,
+                                              panePath: url.deletingLastPathComponent().path))
+                } else { result = []; break }
+            }
+            decoding = false
+            if result.isEmpty { ToastManager.shared.show(.error, L10n.t("sftp.batch.invalid")) }
+            else { onDropEntries(result, destination) }
         }
         return true
     }
@@ -627,7 +735,7 @@ struct FilePaneView: View {
         if entry.isDir {
             Button(L10n.t("sftp.open")) { onOpen(entry.fullPath(under: path)) }
         } else {
-            Button(L10n.t(dragSide == .local ? "sftp.upload" : "sftp.download")) { onTransfer(entry) }
+            Button(actionTitle) { onTransfer(payloads([entry])) }.disabled(!enabled)
         }
         if !entry.isDir {
             if editedPaths.contains(entry.fullPath(under: path)) {
@@ -781,6 +889,7 @@ final class LocalPaneModel: ObservableObject {
     }()
     @Published var entries: [FileEntry] = []
     @Published var errorText: String?
+    @Published private(set) var readyPath: String?
     @Published var showHidden = UserDefaults.standard.object(forKey: "sftpShowHidden") as? Bool ?? true
     private(set) var backStack: [String] = []
 
@@ -789,8 +898,10 @@ final class LocalPaneModel: ObservableObject {
     }
 
     func reload() {
+        readyPath = nil
         do {
             entries = try LocalFileStore.list(path: path)
+            readyPath = path
             errorText = nil
         } catch {
             errorText = "\(error)"
@@ -898,10 +1009,9 @@ struct NewFolderSheet: View {
 
 // MARK: - 拖拽载荷（跨面板拖拽互传；类型标识同进程注册即用）
 
-struct DragPayload {
-    static let typeId = "com.squall.sftpentry"
-    /// 导出类型声明：UTType(typeId) 对未注册标识返回 nil（曾致面板一渲染即崩溃），exportedAs 恒可用
-    static let dropType = UTType(exportedAs: typeId)
+struct DragPayload: Codable {
+    static let localType = UTType(exportedAs: "com.squall.sftpentry.local")
+    static let remoteType = UTType(exportedAs: "com.squall.sftpentry.remote")
 
     let side: SftpPanelView.PaneSide
     let name: String
@@ -909,17 +1019,14 @@ struct DragPayload {
     /// 来源面板当前路径（本地面板为绝对路径前缀；远程面板为远端目录）
     let panePath: String
 
-    /// 编码为字符串载荷
-    var encoded: String {
-        let sideKey = side == .local ? "local" : "remote"
-        return "squall|\(sideKey)|\(isDir ? 1 : 0)|\(panePath)|\(name)"
-    }
+    var panel: UUID?
+    var size: UInt64 = 0
+    var link = false
 
+    var encoded: String { (try? JSONEncoder().encode(self).base64EncodedString()) ?? "" }
     static func decode(_ text: String) -> DragPayload? {
-        let parts = text.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 5, parts[0] == "squall" else { return nil }
-        let side: SftpPanelView.PaneSide = parts[1] == "local" ? .local : .remote
-        return DragPayload(side: side, name: parts[4], isDir: parts[2] == "1", panePath: parts[3])
+        guard let data = Data(base64Encoded: text) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
     }
 }
 
@@ -927,7 +1034,7 @@ struct DragPayload {
 
 extension SftpStore {
     func loadHomeIfNeeded() async {
-        if entries.isEmpty && backStack.isEmpty && path == "/" {
+        if !sessionEnded && !loading && readyPath == nil && backStack.isEmpty && path == "/" {
             await loadHome()
         }
     }

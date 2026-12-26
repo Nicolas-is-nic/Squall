@@ -261,7 +261,7 @@ struct TransferFloatView: View {
                 return L10n.t("sftp.state.pauseStalled")
             }
             // 取消回执未回时旧任务仍在收尾，此刻不能续传（防两任务写同一文件）
-            return item.taskId != nil ? L10n.t("sftp.state.pausing") : L10n.t("sftp.state.paused")
+            return item.creating || item.taskId != nil ? L10n.t("sftp.state.pausing") : L10n.t("sftp.state.paused")
         case .done:
             return L10n.t("sftp.state.done")
         case .failed:

@@ -212,7 +212,7 @@ final class SftpLifecycleTests: XCTestCase {
                 "is_dir": false,
                 "is_symlink": false,
                 "size": NSNumber(value: 1),
-                "permissions": NSNumber(value: 0o644),
+                "permissions": NSNumber(value: 0o100644),
                 "mtime": NSNumber(value: 1),
             ] as [String: Any]
         }]
@@ -225,12 +225,113 @@ final class SftpLifecycleTests: XCTestCase {
             .appendingPathComponent("squall-b6-local-\(UUID().uuidString)").path
         let task = Task {
             await queue.enqueue(kind, localPath: local, remotePath: "/remote/file",
-                                total: 100, offset: 0, session: session) { recorder.record($0) }
+                                total: 100, offset: 0, session: session, onFinish: { recorder.record($0) })
         }
         await task.value
         try await waitUntil("传输任务已登记任务号") {
             queue.items.contains(where: { $0.state == .running && $0.taskId != nil })
         }
+    }
+
+    @MainActor
+    func test批量下载等长冲突取消后只等实际停写() async throws {
+        let session = FakeSession()
+        let suite = "Squall.batch.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("ask", forKey: "dragDropBehavior")
+        let queue = TransferQueue(historyURL: makeTempHistoryURL(), defaults: defaults)
+        let store = try await makeStore(session: session, queue: queue)
+        let loading = Task { await store.reload() }
+        try await waitUntil("初始列目录") { session.createdCount == 1 }
+        session.emit(doneEvent(taskId: 1, ok: true, data: entriesData(["a", "b", "c"])))
+        await loading.value
+        let target = makeTempHistoryURL().deletingLastPathComponent()
+        try Data([1]).write(to: target.appendingPathComponent("b"))
+        var refreshes = 0
+        let batch = SftpBatch(store: store, kind: .download, target: target.path) { refreshes += 1 }
+        batch.start(store.entries.map { ($0, $0.fullPath(under: "/")) })
+        try await waitUntil("第二项冲突") { store.batchConflict != nil }
+        let request = try XCTUnwrap(store.batchConflict)
+        XCTAssertTrue(request.batch)
+        XCTAssertEqual(queue.items.count, 1)
+        queue.cancelQueued()
+        store.answer(request, .overwrite, true)
+        try await waitUntil("停止后续派发") { store.preparingCount == nil }
+        XCTAssertEqual(session.createdCount, 2)
+        XCTAssertEqual(refreshes, 0)
+        let running = try XCTUnwrap(queue.items.first)
+        await queue.cancel(running)
+        XCTAssertTrue(queue.visibleItems.isEmpty)
+        XCTAssertFalse(queue.reserved.isEmpty)
+        session.emit(doneEvent(taskId: 2, ok: false, code: 4004))
+        try await waitUntil("实际停写后释放占用") { queue.reserved.isEmpty }
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(store.batchReport?.success, 0)
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("b")), Data([1]))
+    }
+
+    @MainActor
+    func test批量取消后迟到成功不重复结算() async throws {
+        let session = FakeSession()
+        let queue = makeQueue()
+        var results: [TransferItem.State] = []
+        let path = makeTempHistoryURL().deletingLastPathComponent().appendingPathComponent("a").path
+        await queue.enqueue(.download, localPath: path, remotePath: "/a", total: 1, offset: 0,
+                            session: session, batchResult: { status, _ in results.append(status) })
+        let running = try XCTUnwrap(queue.items.first)
+        await queue.cancel(running)
+        XCTAssertTrue(results.isEmpty)
+        XCTAssertTrue(queue.occupied(SftpBatch.key(.download, session.id, path)))
+        queue.finish(taskId: 1, sessionId: session.id, ok: true, code: 0, message: "")
+        queue.finish(taskId: 1, sessionId: session.id, ok: false, code: 4004, message: "")
+        XCTAssertEqual(results, [.cancelled])
+        XCTAssertFalse(queue.occupied(SftpBatch.key(.download, session.id, path)))
+    }
+
+    @MainActor
+    func test目录乱序返回只接受最新路径() async throws {
+        let session = FakeSession()
+        let store = try await makeStore(session: session, queue: makeQueue())
+        store.open("/a")
+        try await waitUntil("第一目录开始") { session.createdCount == 1 }
+        store.open("/b")
+        try await waitUntil("第二目录开始") { session.createdCount == 2 }
+        session.emit(doneEvent(taskId: 2, ok: true, data: entriesData([])))
+        try await waitUntil("空目录就绪") { store.ready }
+        session.emit(doneEvent(taskId: 1, ok: true, data: entriesData(["old"])))
+        await drainMainActor()
+        XCTAssertEqual(store.readyPath, "/b")
+        XCTAssertTrue(store.entries.isEmpty)
+    }
+
+    @MainActor
+    func test百项批量下载只在最后一项完成后刷新() async throws {
+        let session = FakeSession()
+        let queue = makeQueue()
+        let store = try await makeStore(session: session, queue: queue)
+        let target = makeTempHistoryURL().deletingLastPathComponent()
+        let load = Task { await store.reload() }
+        try await waitUntil("列目录开始") { session.createdCount == 1 }
+        session.emit(doneEvent(taskId: 1, ok: true, data: entriesData((0..<100).map { "f\($0)" })))
+        await load.value
+        var refreshes = 0
+        let batch = SftpBatch(store: store, kind: .download, target: target.path) { refreshes += 1 }
+        let sources = store.entries.map { ($0, $0.fullPath(under: "/")) }
+        batch.start(sources)
+        batch.start(sources)
+        try await waitUntil("百项入队") { store.preparingCount == nil && queue.items.count == 100 }
+        XCTAssertEqual(queue.items.map(\.remotePath), sources.map { $0.1 })
+        for id in 2...101 {
+            try await waitUntil("串行受理文件") { queue.items.contains { $0.taskId == Int64(id) } }
+            XCTAssertEqual(refreshes, 0)
+            session.emit(doneEvent(taskId: Int64(id), ok: true))
+        }
+        try await waitUntil("整批完成") { store.batchReport != nil }
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(store.batchReport?.success, 100)
+        XCTAssertEqual(session.createdCount, 101)
+        XCTAssertTrue(queue.reserved.isEmpty)
     }
 
     // MARK: - F09 列表早到结果
@@ -362,7 +463,7 @@ final class SftpLifecycleTests: XCTestCase {
         session.blockNextCreations()
         let task = Task {
             await queue.enqueue(.download, localPath: makeTempHistoryURL().path, remotePath: "/file",
-                                total: 10, offset: 0, session: session) { recorder.record($0) }
+                                total: 10, offset: 0, session: session, onFinish: { recorder.record($0) })
         }
         try await waitUntil("任务正在创建") { session.creationStartedCount == 1 }
         await queue.pause(try XCTUnwrap(queue.items.first))
@@ -386,7 +487,7 @@ final class SftpLifecycleTests: XCTestCase {
             .appendingPathComponent("squall-b6-download-\(UUID().uuidString)").path
         let first = Task {
             await queue.enqueue(.download, localPath: local, remotePath: "/remote/a",
-                                total: 100, offset: 0, session: session) { recorder.record($0) }
+                                total: 100, offset: 0, session: session, onFinish: { recorder.record($0) })
         }
         try await waitUntil("下载进入受理门") {
             queue.items.first?.creating == true && session.creationStartedCount == 1
@@ -422,7 +523,7 @@ final class SftpLifecycleTests: XCTestCase {
             .appendingPathComponent("squall-b6-upload-\(UUID().uuidString)").path
         let first = Task {
             await queue.enqueue(.upload, localPath: local, remotePath: "/remote/fail",
-                                total: 100, offset: 0, session: session) { recorder.record($0) }
+                                total: 100, offset: 0, session: session, onFinish: { recorder.record($0) })
         }
         try await waitUntil("上传进入受理门") {
             queue.items.first?.creating == true && session.creationStartedCount == 1
@@ -461,7 +562,7 @@ final class SftpLifecycleTests: XCTestCase {
             .appendingPathComponent("squall-b6-drop-\(UUID().uuidString)").path
         let first = Task {
             await queue.enqueue(.upload, localPath: local, remotePath: "/remote/drop",
-                                total: 100, offset: 0, session: session) { recorder.record($0) }
+                                total: 100, offset: 0, session: session, onFinish: { recorder.record($0) })
         }
         try await waitUntil("上传进入受理门") {
             queue.items.first?.creating == true && session.creationStartedCount == 1
@@ -609,7 +710,7 @@ final class SftpLifecycleTests: XCTestCase {
         let local = FileManager.default.temporaryDirectory
             .appendingPathComponent("squall-b6-create-fail-\(UUID().uuidString)").path
         await queue.enqueue(.download, localPath: local, remotePath: "/remote/x",
-                            total: 10, offset: 0, session: session) { recorder.record($0) }
+                            total: 10, offset: 0, session: session, onFinish: { recorder.record($0) })
         try await waitUntil("受理失败落态") { queue.items.first?.state == .failed }
         XCTAssertEqual(recorder.values, [false])
         XCTAssertNil(queue.items.first?.onFinish)

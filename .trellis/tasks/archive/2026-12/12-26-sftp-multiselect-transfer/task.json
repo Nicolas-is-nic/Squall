@@ -1,0 +1,28 @@
+{
+  "id": "sftp-multiselect-transfer",
+  "name": "sftp-multiselect-transfer",
+  "title": "SFTP 文件列表多选与批量传输",
+  "description": "对应 GitHub Issue #6，按方案 B 在 macOS 和 Windows 的本地与远程文件列表中支持多选、跨栏拖拽和批量上传下载。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "yangming",
+  "assignee": "yangming",
+  "createdAt": "2026-12-26",
+  "completedAt": "2026-12-26",
+  "branch": "dev",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": "c619e19031dd48678eb7468a76f78bffeb968a21",
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "issue": "https://github.com/Nicolas-is-nic/Squall/issues/6"
+  }
+}

@@ -30,6 +30,7 @@ export type Tab = {
   sftpOpened: boolean;
   /// 打开时的目标会话，目标消失时禁止自动改投邻格。
   sftpSessionId?: number;
+  sftpSessions?: number[];
   /// 跳板层数（仅书签连接，用于 TARGET 地址行）
   hopCount: number;
 };

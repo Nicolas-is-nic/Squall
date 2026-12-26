@@ -1,0 +1,5 @@
+{"file":".trellis/spec/macos/swiftui-and-state.md","reason":"保持会话状态、焦点、命中区域和浮层行为。"}
+{"file":".trellis/spec/macos/l10n-and-theme.md","reason":"复用双语词条、主题和尺寸。"}
+{"file":".trellis/spec/windows/react-ui.md","reason":"核对原生拖入、面板归属和列表就绪条件。"}
+{"file":".trellis/spec/windows/tauri-host.md","reason":"约束本地目录查询、异步调用和会话清理。"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"沿用 SFTP 任务归属、早到事件和暂停回执契约。"}
