@@ -1,0 +1,4 @@
+{"file":".trellis/spec/macos/storage.md","reason":"核对产品不回写偏好，测试不接触实际用户数据。"}
+{"file":".trellis/spec/macos/l10n-and-theme.md","reason":"核对双语键一致性和页脚版本。"}
+{"file":".trellis/spec/macos/swiftui-and-state.md","reason":"复核首次展示和导航时的状态一致性。"}
+{"file":".trellis/spec/windows/index.md","reason":"复核 Windows 版本同步范围与验证边界。"}

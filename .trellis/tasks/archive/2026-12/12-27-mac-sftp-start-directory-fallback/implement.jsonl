@@ -1,0 +1,4 @@
+{"file":".trellis/spec/macos/swiftui-and-state.md","reason":"面板初始化、状态更新和提示的展示时机。"}
+{"file":".trellis/spec/macos/storage.md","reason":"起始目录偏好与测试数据隔离。"}
+{"file":".trellis/spec/macos/l10n-and-theme.md","reason":"中英提示、版本页脚及语言测试隔离。"}
+{"file":".trellis/spec/windows/index.md","reason":"仅同步产品版本，遵守 Windows 本地构建限制。"}
