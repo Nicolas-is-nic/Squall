@@ -1,9 +1,12 @@
 #!/bin/bash
-# 打包 Squall.app（release 构建 + 组装 bundle 到 app/dist/）
-# 用法: scripts/build-app.sh   产出 app/dist/Squall.app，可双击或 open 启动
+# 构建并签名后直接安装到 /Applications，避免搜索到多份应用。
+# 用法: scripts/build-app.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+FINAL="/Applications/Squall.app"
+[[ -w /Applications ]] || { echo "错误：无法写入 /Applications，已停止安装" >&2; exit 1; }
+command -v trash >/dev/null || { echo "错误：缺少 trash，无法回收暂存目录" >&2; exit 1; }
 
 echo "[1/3] Swift release 构建..."
 cd "$ROOT/app"
@@ -18,8 +21,18 @@ IDENTITY="$(security find-identity -v -p codesigning | awk '/Apple Development/ 
 [[ -n "$IDENTITY" ]] || { echo "错误: 未找到 Apple Development 签名身份（钥匙串里需已导入）"; exit 1; }
 
 echo "[2/3] 组装 .app bundle..."
-mkdir -p "$ROOT/app/dist" "$ROOT/agent_scripts/tmp"
+mkdir -p "$ROOT/agent_scripts/tmp"
 STAGE="$(mktemp -d "$ROOT/agent_scripts/tmp/app-stage.XXXXXX")"
+cleanup_app_stage() {
+    if [[ -d "$STAGE/previous.app" && ! -e "$FINAL" ]]; then
+        mv "$STAGE/previous.app" "$FINAL" || {
+            echo "恢复失败，旧版保留在 $STAGE/previous.app" >&2
+            return 1
+        }
+    fi
+    trash "$STAGE" || echo "暂存目录保留在 $STAGE" >&2
+}
+trap cleanup_app_stage EXIT
 DIST="$STAGE/Squall.app"
 mkdir -p "$DIST/Contents/MacOS" "$DIST/Contents/Resources"
 cp "$BIN" "$DIST/Contents/MacOS/Squall"
@@ -69,29 +82,11 @@ codesign --verify --strict --deep "$DIST"
 codesign --display --extract-certificates="$STAGE/cert" "$DIST"
 ACTUAL="$(shasum -a 1 "$STAGE/cert0" | awk '{print toupper($1)}')"
 [[ "$ACTUAL" == "$IDENTITY" ]] || { echo "错误：签名证书与选定身份不一致" >&2; exit 1; }
-FINAL="$ROOT/app/dist/Squall.app"
+echo "签名和身份核验通过"
+
+echo "[3/3] 安装到 $FINAL ..."
 if [[ -e "$FINAL" ]]; then
     mv "$FINAL" "$STAGE/previous.app"
 fi
-if ! mv "$DIST" "$FINAL"; then
-    if [[ -e "$STAGE/previous.app" ]]; then
-        mv "$STAGE/previous.app" "$FINAL"
-    fi
-    exit 1
-fi
-if command -v trash >/dev/null; then
-    trash "$STAGE" || echo "暂存目录保留在 $STAGE" >&2
-else
-    echo "暂存目录保留在 $STAGE"
-fi
-DIST="$FINAL"
-echo "签名和身份核验通过"
-
-# 安装到 /Applications（存在即覆盖）：启动台/Spotlight 可见，可拖程序坞固定，免去命令行启动
-if [[ -w /Applications ]]; then
-    rm -rf /Applications/Squall.app
-    cp -R "$DIST" /Applications/Squall.app
-    echo "已安装: /Applications/Squall.app"
-else
-    echo "跳过安装: /Applications 不可写，可手动执行 cp -R $DIST /Applications/"
-fi
+mv "$DIST" "$FINAL"
+echo "已安装：$FINAL"

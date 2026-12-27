@@ -14,16 +14,16 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # 复用正式打包链路：release 构建 + 组装 bundle + 签名 + 装 /Applications
 "$ROOT/scripts/build-app.sh"
 
-APP="$ROOT/app/dist/Squall.app"
+APP="/Applications/Squall.app"
 [[ -d "$APP" ]] || { echo "错误: 未找到 $APP"; exit 1; }
 
 VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")"
+mkdir -p "$ROOT/app/dist"
 DMG="$ROOT/app/dist/Squall-$VERSION-arm64.dmg"
 
 # 暂存目录：只放 app 与 Applications 软链（拖拽安装布局）
-STAGE="$ROOT/agent_scripts/tmp/dmg-stage"
-rm -rf "$STAGE"
-mkdir -p "$STAGE"
+STAGE="$(mktemp -d "$ROOT/agent_scripts/tmp/dmg-stage.XXXXXX")"
+trap 'trash "$STAGE" || echo "暂存目录保留在 $STAGE" >&2' EXIT
 cp -R "$APP" "$STAGE/"
 codesign --verify --strict --deep "$STAGE/Squall.app"
 ln -s /Applications "$STAGE/Applications"
@@ -35,8 +35,6 @@ hdiutil create \
     -ov \
     -format UDZO \
     "$DMG" > /dev/null
-
-rm -rf "$STAGE"
 
 echo "已产出: $DMG"
 ls -lh "$DMG" | awk '{print "大小:", $5}'
