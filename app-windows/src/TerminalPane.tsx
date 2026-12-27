@@ -78,6 +78,7 @@ const RETRY_DELAYS = [1, 2, 4, 8, 16];
 type Props = {
   tabId: string;
   connection: Connection;
+  restored?: boolean;
   active: boolean;
   visible: boolean;
   /// 其他窗口浮层（管理器/设置/隧道/弹窗等）打开时，终端提示让出 Esc 与交互
@@ -120,6 +121,7 @@ type Props = {
 export default function TerminalPane({
   tabId,
   connection,
+  restored,
   active,
   visible,
   overlayOpen,
@@ -453,6 +455,11 @@ export default function TerminalPane({
             reportPhase("closed", keyError);
             onSession(tabId, null);
             abandon(keyError);
+            return;
+          }
+          if (restored && reconnectAttempt === undefined) {
+            reportPhase("closed", tRef.current("workspace.startFailed"));
+            abandon(tRef.current("workspace.startFailed"));
             return;
           }
           term.writeln(tRef.current("pane.connectFailed", String(error)));

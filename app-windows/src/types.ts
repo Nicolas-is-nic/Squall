@@ -251,11 +251,20 @@ export type PaneSlot = {
   /// 窗格级事件通道键（每窗格独立订阅，避免多窗格事件互串）
   clientKey: string;
   connection: Connection | null;
+  restored?: boolean;
   /// 连接相位（行为判定一律用它，与显示文案解耦）
   phase: PanePhase;
   /// 状态明细（断开原因/瞬态错误等，已翻译）
   detail?: string;
   sessionId: number | null;
+};
+
+export type WorkspacePane = { kind: "empty" } | { kind: "local" } | { kind: "bookmark"; bookmarkId: string };
+export type Workspace = {
+  version: 1;
+  name: string;
+  selectedTab: number;
+  tabs: Array<Pick<Tab, "title" | "focusedPane" | "split"> & { panes: WorkspacePane[] }>;
 };
 
 /// 分屏预设（对齐 macOS 七种）

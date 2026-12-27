@@ -130,6 +130,7 @@ final class BookmarkStore: ObservableObject {
                     t.column("id", .blob).primaryKey()
                     t.column("name", .text).notNull()
                 }
+                try WorkspaceStore.createTable(db)
                 // 旧库补列（GRDB 无 ifNotExists 的 addColumn 需自检）
                 let cols = try db.columns(in: "bookmark").map(\.name)
                 if !cols.contains("hops") {

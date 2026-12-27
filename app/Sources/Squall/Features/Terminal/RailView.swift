@@ -22,9 +22,10 @@ struct RailView: View {
     let target: RailTarget?
     /// TREND 仓库（M-T3）：nil = 本地窗格/无会话，区块整体隐藏
     let telemetry: TelemetryStore?
+    let onOpenWorkspaces: () -> Void
     let onOpenSettings: () -> Void
 
-    @State private var settingsHover = false
+    @State private var hoveredAction: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -35,27 +36,15 @@ struct RailView: View {
                 RailDiskBlock(store: telemetry)
             }
             Spacer(minLength: 0)
-            // 底部：脚注 + 设置按钮
+            // 底部操作共用一行，保留遥测区高度。
             VStack(alignment: .leading, spacing: 8) {
                 Text(L10n.t("rail.foot"))
                     .font(FontAssets.plexMono(10))
                     .foregroundStyle(p.tertiaryText)
-                Button(action: onOpenSettings) {
-                    Text(L10n.t("settings.title"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(settingsHover ? p.amber : p.fog)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(settingsHover ? p.amber : p.line, lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
+                HStack(spacing: 6) {
+                    railAction("workspace.title", action: onOpenWorkspaces)
+                    railAction("settings.title", action: onOpenSettings)
                 }
-                .buttonStyle(.plain)
-                .onHover { settingsHover = $0 }
-                .animation(p.hoverAnimation, value: settingsHover)
-                .accessibilityLabel(Text(L10n.t("settings.title")))
             }
         }
         .padding(12)
@@ -65,6 +54,25 @@ struct RailView: View {
         .overlay(alignment: .trailing) {
             Rectangle().fill(p.line).frame(width: 1)
         }
+    }
+
+    private func railAction(_ key: String, action: @escaping () -> Void) -> some View {
+        let hovered = hoveredAction == key
+        return Button(action: action) {
+            Text(L10n.t(key))
+                .font(.system(size: 12))
+                .foregroundStyle(hovered ? p.amber : p.fog)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(hovered ? p.amber : p.line, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside { hoveredAction = key }
+            else if hoveredAction == key { hoveredAction = nil }
+        }
+        .animation(p.hoverAnimation, value: hovered)
     }
 
     // MARK: TARGET 区块（5.2 rail 区块）

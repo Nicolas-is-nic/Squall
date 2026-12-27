@@ -3,6 +3,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import RailView, { type RailTarget } from "./RailView";
+import WorkspaceDialog from "./WorkspaceDialog";
+import { bookmarkConnection, restoreWorkspace } from "./Workspace";
 import HomeView from "./HomeView";
 import ManagerView, { type DeleteOutcome } from "./ManagerView";
 import SettingsDrawer from "./SettingsDrawer";
@@ -213,6 +215,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
   const t = useMemo(() => makeT(lang), [lang]);
   const [showManager, setShowManager] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showWorkspaces, setShowWorkspaces] = useState(false);
   const [managerDraft, setManagerDraft] = useState<Bookmark>(emptyBookmark);
   const [managerCredentials, setManagerCredentials] = useState<CredentialState>(() =>
     initialCredentialState(null),
@@ -1055,14 +1058,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
   }
 
   function connectBookmark(bookmark: Bookmark) {
-    const connection: Connection = {
-      kind: "ssh",
-      host: bookmark.host,
-      port: bookmark.port || 22,
-      username: bookmark.username,
-      password: "",
-      bookmarkId: bookmark.id,
-    };
+    const connection = bookmarkConnection(bookmark);
     const hopCount = hopCountOf(bookmarks, bookmark.id, new Set());
     // 空窗格引导页发起的连接：填入目标窗格而非新开 tab
     const pending = pendingPaneRef.current;
@@ -1240,6 +1236,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
             ? {
                 ...pane,
                 connection,
+                restored: false,
                 phase: "connecting" as PanePhase,
                 detail: undefined,
                 sessionId: null,
@@ -1379,7 +1376,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       // 收缩/克隆确认层是模态：确认期间不响应全局快捷键，避免切标签后标记错位
-      if (pendingSplit || cloneTabId || themeMenu) return;
+      if (showWorkspaces || pendingSplit || cloneTabId || themeMenu) return;
       // F11 全屏切换（Windows 无绿钮，键盘为唯一全屏入口）
       if (event.key === "F11") {
         event.preventDefault();
@@ -1448,7 +1445,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [tabs, activeId, pendingSplit, cloneTabId, showManager, themeMenu]);
+  }, [tabs, activeId, pendingSplit, cloneTabId, showManager, showWorkspaces, themeMenu]);
 
   const pendingTab = pendingSplit
     ? tabs.find((tab) => tab.id === pendingSplit.tabId) ?? null
@@ -1487,6 +1484,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
     themeMenu ||
     showManager ||
     showSettings ||
+    showWorkspaces ||
     showExport ||
     showImport ||
     (showTunnel &&
@@ -1521,6 +1519,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
           telemetry={telemetry}
           disconnected={!activeConnection && activePane?.detail ? activePane : null}
           onDismissDetail={() => activePane && setPhase(activePane.id, "closed")}
+          onOpenWorkspaces={() => { if (!windowOverlayOpen) setShowWorkspaces(true); }}
           onOpenSettings={() => setShowSettings(true)}
         />
 
@@ -1782,6 +1781,7 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
                               key={pane.id}
                               tabId={pane.id}
                               connection={pane.connection}
+                              restored={pane.restored}
                               active={
                                 tab.id === activeId &&
                                 tab.view === "terminal" &&
@@ -2090,6 +2090,16 @@ function SquallWindow({ initial, systemTheme }: { initial: AppSettings; systemTh
         </div>
       )}
 
+      {showWorkspaces && (
+        <WorkspaceDialog tabs={tabs} activeId={activeId} onClose={() => setShowWorkspaces(false)}
+          onOpen={(item, current) => {
+            const restored = restoreWorkspace(item, current);
+            setTabs(prev => [...prev, ...restored.tabs]);
+            setActiveId(restored.activeId);
+            setShowWorkspaces(false);
+            if (restored.skipped) showToast("err", t("workspace.skipped", restored.skipped));
+          }} />
+      )}
       {showSettings && (
         <SettingsDrawer
           systemTheme={systemTheme}

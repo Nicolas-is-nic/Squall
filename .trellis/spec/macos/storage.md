@@ -5,6 +5,7 @@
 | 约束 | 依据 |
 |---|---|
 | 库文件为用户数据目录下的 `bookmarks.sqlite`，队列由 `BookmarkStore` 持有并经 `database` 暴露；其他本地表建在同一队列 | `app/Sources/Squall/Storage/BookmarkStore.swift`；AGENTS.md 契约 25f |
+| 工作区 | `WorkspaceStore` 复用书签队列，表结构与恢复校验见[工作区快照与恢复](../guides/workspace.md) |
 | 新表在 `BookmarkStore.init` 里用 `create(table:ifNotExists:)` 建 | `app/Sources/Squall/Storage/BookmarkStore.swift` 的 `init` |
 | 新列不能只改建表语句：先 `db.columns(in:)` 自检，缺列再 `db.alter(table:)` 补，否则旧库读不出 | `app/Sources/Squall/Storage/BookmarkStore.swift` 的「旧库补列」段 |
 | 列名沿用既有写法（既有列混用 `auth_kind` 与 `keyPath` 两种风格），模型侧映射写在 `CodingKeys` | `app/Sources/Squall/Storage/BookmarkStore.swift` 的 `Bookmark` 与建表语句 |

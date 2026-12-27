@@ -12,6 +12,13 @@ final class SessionStore: ObservableObject {
         var reconnectConfig: SessionConfigSwift?
         /// 书签来源（1.3.0 RECENT 真实化；session_opened 回填 lastConnectedAt 用，随槽位生灭）
         var bookmarkID: UUID?
+        var pendingSource: Workspace.Pane?
+
+        var workspaceSource: Workspace.Pane {
+            if let pendingSource { return pendingSource }
+            guard session != nil, let config = reconnectConfig else { return .empty }
+            return .source(kind: config.kind, bookmarkID: bookmarkID)
+        }
 
         init(id: UUID = UUID(), session: TerminalSession? = nil,
              reconnectConfig: SessionConfigSwift? = nil, bookmarkID: UUID? = nil) {
@@ -45,6 +52,15 @@ final class SessionStore: ObservableObject {
 
         /// 主会话（首个槽位；空窗格 tab 为 nil）
         var session: TerminalSession? { panes.first?.session }
+
+        init(workspaceTab tab: Workspace.Tab) {
+            id = UUID()
+            panes = tab.panes.map { _ in PaneSlot() }
+            title = tab.title
+            kind = tab.panes.first == .local ? "local" : "ssh"
+            layout = tab.layout
+            focusedPane = tab.focusedPane
+        }
 
         init(id: UUID = UUID(), session: TerminalSession, title: String, kind: String,
              layout: SplitNode = .pane(0), reconnectConfig: SessionConfigSwift? = nil,
@@ -450,6 +466,35 @@ final class SessionStore: ObservableObject {
         tabItems = items
     }
 
+    func workspace(name: String) -> Workspace {
+        let tabs = tabItems.map { tab in
+            Workspace.Tab(title: tab.title, layout: tab.layout, focusedPane: tab.focusedPane,
+                          panes: tab.panes.map(\.workspaceSource))
+        }
+        return Workspace(name: name, selectedTab: tabItems.firstIndex { $0.id == selectedTabID } ?? 0, tabs: tabs)
+    }
+
+    /// 先一次性追加布局，异步建连只填充自己的槽位。
+    func restore(_ workspace: Workspace, resolve: (UUID) throws -> SessionConfigSwift?) throws -> Int {
+        try workspace.validate()
+        let items = workspace.tabs.map(TabItem.init(workspaceTab:))
+        tabItems.append(contentsOf: items)
+        selectedTabID = items[workspace.selectedTab].id
+        var skipped = 0
+        for (tab, item) in zip(workspace.tabs, items) {
+            for (source, slot) in zip(tab.panes, item.panes) {
+                switch source {
+                case .empty: continue
+                case .local: connectPane(tabID: item.id, slotID: slot.id, config: .local(), restoring: true)
+                case .bookmark(let id):
+                    guard let config = try? resolve(id) else { skipped += 1; continue }
+                    connectPane(tabID: item.id, slotID: slot.id, config: config, bookmarkID: id, restoring: true)
+                }
+            }
+        }
+        return skipped
+    }
+
     /// 新建本地会话
     func newLocalSession() {
         newSession(SessionConfigSwift.local())
@@ -533,7 +578,12 @@ final class SessionStore: ObservableObject {
     }
 
     /// 空窗格连接（引导页选择后调用）：建连流程与 newSession 相同，结果写回指定槽位
-    func connectPane(tabID: UUID, slotID: UUID, config: SessionConfigSwift, bookmarkID: UUID? = nil) {
+    func connectPane(tabID: UUID, slotID: UUID, config: SessionConfigSwift,
+                     bookmarkID: UUID? = nil, restoring: Bool = false) {
+        guard let tab = tabItems.firstIndex(where: { $0.id == tabID }),
+              let pane = tabItems[tab].panes.firstIndex(where: { $0.id == slotID }),
+              tabItems[tab].panes[pane].session == nil, tabItems[tab].panes[pane].pendingSource == nil else { return }
+        tabItems[tab].panes[pane].pendingSource = .source(kind: config.kind, bookmarkID: bookmarkID)
         Task.detached(priority: .userInitiated) {
             var created: TerminalSession?
             do {
@@ -551,6 +601,7 @@ final class SessionStore: ObservableObject {
                         return
                     }
                     self.tabItems[idx].panes[k].session = session
+                    self.tabItems[idx].panes[k].pendingSource = nil
                     // 配置随槽位留存：分屏窗格也能断线重连
                     self.tabItems[idx].panes[k].reconnectConfig = config
                     // 书签来源随槽位留存（重连换会话 id 也能回填 RECENT）
@@ -562,6 +613,10 @@ final class SessionStore: ObservableObject {
                 let failed = created
                 await MainActor.run {
                     if let failed { self.unregisterPane(failed) }
+                    guard let idx = self.tabItems.firstIndex(where: { $0.id == tabID }),
+                          let k = self.tabItems[idx].panes.firstIndex(where: { $0.id == slotID }) else { return }
+                    self.tabItems[idx].panes[k].pendingSource = nil
+                    if restoring { ToastManager.shared.show(.error, L10n.t("workspace.startFailed")) }
                     self.lastError = "\(error)"
                 }
             }

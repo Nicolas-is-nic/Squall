@@ -14,6 +14,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+pub mod workspace;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bookmark {
@@ -364,6 +366,7 @@ pub struct Store {
     tunnels: Mutex<Vec<TunnelConfig>>,
     /// 快速命令库（quick_commands.json，1.3.0；与书签同 data_dir 体系）
     quick: Mutex<QuickData>,
+    workspace_lock: Mutex<()>,
     secret_ready: bool,
 }
 
@@ -398,6 +401,7 @@ impl Store {
             settings: Mutex::new(settings),
             tunnels: Mutex::new(tunnels),
             quick: Mutex::new(quick),
+            workspace_lock: Mutex::new(()),
             secret_ready,
         }
     }
@@ -1650,6 +1654,37 @@ mod tests {
 
     fn cleanup(store: &Store) {
         let _ = fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn 工作区字段往返与损坏保护() {
+        use super::workspace::Workspace;
+        let store = test_store("workspace");
+        let data = serde_json::json!({
+            "name": "测试", "version": 1, "selectedTab": 0,
+            "tabs": [{"title": "终端", "focusedPane": 1,
+                "split": {"kind":"split", "axis":"horizontal", "ratio":0.4,
+                    "top":{"kind":"pane", "index":0}, "bottom":{"kind":"pane", "index":1}},
+                "panes":[{"kind":"local"}, {"kind":"bookmark", "bookmarkId":"1"}]}]
+        });
+        let item = || serde_json::from_value::<Workspace>(data.clone()).unwrap();
+        assert!(store.list_workspaces().unwrap().is_empty());
+        store.save_workspace(item(), false).unwrap();
+        assert!(store.save_workspace(item(), false).is_err());
+        store.save_workspace(item(), true).unwrap();
+        assert_eq!(serde_json::to_value(&store.list_workspaces().unwrap()[0]).unwrap(), data);
+        let mut bad = data.clone();
+        bad["tabs"][0]["split"]["bottom"]["index"] = 0.into();
+        assert!(store.save_workspace(serde_json::from_value(bad).unwrap(), true).is_err());
+        let mut extra = data.clone();
+        extra["tabs"][0]["panes"][0]["password"] = "".into();
+        assert!(serde_json::from_value::<Workspace>(extra).is_err());
+        assert!(store.delete_workspace("测试").unwrap().is_empty());
+        let path = store.dir.join("workspaces.json");
+        fs::write(&path, "[").unwrap();
+        assert!(store.save_workspace(item(), false).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "[");
+        cleanup(&store);
     }
 
     #[test]

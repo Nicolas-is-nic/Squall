@@ -11,6 +11,7 @@
 | 设置 | `settings.json` | 启动时做一次性迁移并立即落盘 |
 | 隧道 | `tunnels.json` | 结构对齐 macOS |
 | 快速命令 | `quick_commands.json` | 命令与文件夹同文件 |
+| 工作区 | `workspaces.json` | [工作区快照与恢复](../guides/workspace.md)，读取失败禁止覆盖 |
 
 ## 结构体写法
 

@@ -12,6 +12,7 @@ struct MainWindowView: View {
     @StateObject private var bookmarksStore = BookmarkStore()
     @State private var showSettings = false
     @State private var showManager = false
+    @State private var showWorkspaces = false
     // SFTP（M2）：传输队列 + 各会话的远程浏览器 + 面板开关
     @StateObject private var transfers = TransferQueue()
     @State private var sftpStores: [UUID: SftpStore] = [:]
@@ -62,11 +63,14 @@ struct MainWindowView: View {
     /// 克隆确认层挂起的 tab（1.3.0 条目三；多窗格标签克隆前确认）
     @State private var cloneTabID: UUID?
     @State private var renameText = ""
-    var body: some View {
+    private var windowContent: some View {
         VStack(spacing: 0) {
             TitlebarView()
             HStack(spacing: 0) {
-                RailView(target: railTarget, telemetry: railTelemetry) { showSettings = true }
+                RailView(target: railTarget, telemetry: railTelemetry, onOpenWorkspaces: {
+                    guard !hasBlockingFloatingOverlay, windowPrompts.isEmpty else { return }
+                    showWorkspaces = true
+                }, onOpenSettings: { showSettings = true })
                 VStack(spacing: 0) {
                     TabbarView(
                         tabs: store.tabItems,
@@ -124,6 +128,10 @@ struct MainWindowView: View {
                 }
             }
         }
+    }
+
+    private var windowWithPanels: some View {
+        windowContent
         .background(p.ink0.ignoresSafeArea())
         .background(WindowConfigurator())
         // 主题切换 0.18s 全窗口过渡（7 章）
@@ -241,7 +249,15 @@ struct MainWindowView: View {
             }
         }
         .animation(p.menuAnimation, value: pendingSplitPreset != nil)
+    }
 
+    var body: some View {
+        windowWithPanels
+        .overlay {
+            if showWorkspaces {
+                WorkspaceDialog(sessions: store, bookmarks: bookmarksStore, onDismiss: { showWorkspaces = false })
+            }
+        }
         // 重命名标签页弹窗（右键菜单入口）
         .overlay {
             if let tabID = renameTabID {
@@ -793,7 +809,7 @@ struct MainWindowView: View {
 
     /// 除终端提示外的窗口级浮层（用于重连卡片可见性与窗口提示 Esc 裁决）
     private var hasBlockingFloatingOverlay: Bool {
-        showSettings || showManager || showTunnels || showBroadcast || showSplitMenu || showThemeMenu
+        showWorkspaces || showSettings || showManager || showTunnels || showBroadcast || showSplitMenu || showThemeMenu
             || transferHovered
             || pendingSplitPreset != nil
             || renameTabID != nil
@@ -850,13 +866,7 @@ struct MainWindowView: View {
                                 onFocus: { store.focusPane(session) },
                                 onOpenQuickCommands: { toggleQuickSidebar() },
                                 onOpenBroadcast: { showBroadcast = true },
-                                floatingLayerActive: showSettings || showManager || showTunnels
-                                    || showBroadcast || showSplitMenu || showThemeMenu
-                                    || transferHovered
-                                    || pendingSplitPreset != nil
-                                    || renameTabID != nil
-                                    || cloneTabID != nil || cmdEditorOpen || folderEditorOpen || folderDeleting != nil
-                                    || !windowPrompts.isEmpty,
+                                floatingLayerActive: hasBlockingFloatingOverlay || !windowPrompts.isEmpty,
                                 // 侧栏占位区让出命中，避免终端抢走侧栏的点击。
                                 trailingHitInset: quickSidebarInset,
                                 onPromptVisibilityChange: { visible in
@@ -878,6 +888,8 @@ struct MainWindowView: View {
                                 }
                             )
                             .id(session.id)
+                        } else if slot.pendingSource != nil {
+                            ProgressView()
                         } else {
                             PaneGuideView(
                                 onLocal: {

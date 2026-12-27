@@ -13,6 +13,7 @@ use store::QuickData;
 use store::Settings;
 use store::TunnelConfig;
 use store::Store;
+use store::workspace::Workspace;
 use std::sync::Arc;
 use tauri::ipc::Channel;
 use tauri::ipc::InvokeResponseBody;
@@ -180,6 +181,25 @@ fn get_bookmark_password(
 #[tauri::command]
 fn delete_bookmark(store: State<'_, Arc<Store>>, id: String) -> Result<(), String> {
     store.delete_bookmark(&id)
+}
+
+#[tauri::command]
+fn list_workspaces(store: State<'_, Arc<Store>>) -> Result<Vec<Workspace>, String> {
+    store.list_workspaces()
+}
+
+#[tauri::command]
+fn save_workspace(
+    store: State<'_, Arc<Store>>,
+    item: Workspace,
+    overwrite: bool,
+) -> Result<Vec<Workspace>, String> {
+    store.save_workspace(item, overwrite)
+}
+
+#[tauri::command]
+fn delete_workspace(store: State<'_, Arc<Store>>, name: String) -> Result<Vec<Workspace>, String> {
+    store.delete_workspace(&name)
 }
 
 /// 连接成功回填：RECENT 排序依据（session_opened 驱动，含断线重连成功）
@@ -491,6 +511,9 @@ pub fn run() {
             get_bookmark_password,
             delete_bookmark,
             mark_bookmark_connected,
+            list_workspaces,
+            save_workspace,
+            delete_workspace,
             list_quick_commands,
             save_quick_command,
             delete_quick_command,
