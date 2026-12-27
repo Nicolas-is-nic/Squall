@@ -641,7 +641,7 @@ final class SshTestConnectionTests: XCTestCase {
         defer { l10n.restore() }
         for language in ["zh", "en"] {
             l10n.set(language)
-            XCTAssertEqual(L10n.t("rail.foot"), "Squall v2.2.0", "\(language) 页脚版本同步")
+            XCTAssertEqual(L10n.t("rail.foot"), "Squall v2.3.1", "\(language) 页脚版本同步")
             let keys = Set(L10n.allKeys(language: language))
             for key in ["ssh.test.button", "ssh.test.stop", "ssh.test.success.title",
                         "ssh.test.failed.title", "ssh.test.hostkey.onlyOnce",

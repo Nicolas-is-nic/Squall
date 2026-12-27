@@ -22,6 +22,14 @@
 | 回传快照 | 准备失败用 `sftp.edit.snapshotFailed` 提示，释放占位、保留草稿。历史仅对符合快照前后缀和 UUID 的上传记录显示远端目标名，另存显示副本名，不增加持久化字段 | `SftpStore.uploadStaged`、`TransferHistoryEntry.displayName`，核对成功、失败、重载和普通上传 |
 | 测试隔离 | `TransferQueue` 传入临时 `historyURL`。会修改偏好的测试还需传独立 `defaults`，仅清理对应套件。独立 SwiftPM 构建目录不能隔离标准偏好 | `DirectoryTransferTests` |
 
+## SFTP 本地起始目录
+
+`LocalPaneModel.init(defaults:homeDirectory:)` 读取 `startDirectoryLocal`。留空时打开主目录。已配置的目录即使内容为空也应保留。仅首次列出自定义目录时遇到 `CocoaError.fileReadNoSuchFile` 或 `.fileNoSuchFile` 才回退到主目录，不回写偏好，不把失效路径加入返回历史。
+
+主目录读取成功后，`readyPath` 与 `path` 一致，前台面板通过 `takeStartDirectoryNotice()` 取一次提示。读取失败时保留错误，`readyPath` 为 `nil`，不能发起批量传输。权限不足和手动导航失败均保留原行为，不能用 `fileExists` 返回 `false` 代替错误码判断。
+
+`LocalPaneStartDirectoryTests` 使用独立偏好套件和临时主目录，核对回退、目录恢复、提示次数、权限错误及导航历史。
+
 ## 资源文件
 
 | 约束 | 依据 |

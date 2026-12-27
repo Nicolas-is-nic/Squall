@@ -228,6 +228,11 @@ struct SftpPanelView: View {
                 deferredRemote = nil
             }
         }
+        .task(id: active) {
+            if active && local.takeStartDirectoryNotice() {
+                ToastManager.shared.show(.warn, L10n.t("sftp.startDirectoryMissing"))
+            }
+        }
         .task {
             await store.loadHomeIfNeeded()
             if SettingsStore.shared.autoRefreshSftp && !store.entries.isEmpty {
@@ -883,29 +888,48 @@ struct FileRow: View {
 
 @MainActor
 final class LocalPaneModel: ObservableObject {
-    @Published var path = {
-        let custom = UserDefaults.standard.string(forKey: "startDirectoryLocal") ?? ""
-        return custom.isEmpty ? LocalFileStore.homeDirectory : custom
-    }()
+    @Published var path: String
     @Published var entries: [FileEntry] = []
     @Published var errorText: String?
     @Published private(set) var readyPath: String?
-    @Published var showHidden = UserDefaults.standard.object(forKey: "sftpShowHidden") as? Bool ?? true
+    @Published var showHidden: Bool
     private(set) var backStack: [String] = []
+    private let homeDirectory: String
+    private var startDirectoryNotice = false
 
-    init() {
-        reload()
+    init(defaults: UserDefaults = .standard, homeDirectory: String = LocalFileStore.homeDirectory) {
+        self.homeDirectory = homeDirectory
+        let custom = defaults.string(forKey: "startDirectoryLocal") ?? ""
+        path = custom.isEmpty ? homeDirectory : custom
+        showHidden = defaults.object(forKey: "sftpShowHidden") as? Bool ?? true
+        // 仅首次读取自定义目录时允许回退，保留偏好以便磁盘重新挂载后使用。
+        let failure = loadDirectory()
+        guard path != homeDirectory, let reason = failure as? CocoaError,
+              reason.code == .fileReadNoSuchFile || reason.code == .fileNoSuchFile else { return }
+        path = homeDirectory
+        startDirectoryNotice = loadDirectory() == nil
+    }
+
+    func takeStartDirectoryNotice() -> Bool {
+        defer { startDirectoryNotice = false }
+        return startDirectoryNotice && path == homeDirectory && readyPath == path
     }
 
     func reload() {
+        _ = loadDirectory()
+    }
+
+    private func loadDirectory() -> Error? {
         readyPath = nil
         do {
             entries = try LocalFileStore.list(path: path)
             readyPath = path
             errorText = nil
+            return nil
         } catch {
             errorText = "\(error)"
             entries = []
+            return error
         }
     }
 
@@ -927,7 +951,7 @@ final class LocalPaneModel: ObservableObject {
     }
 
     func goHome() {
-        open(LocalFileStore.homeDirectory)
+        open(homeDirectory)
     }
 
     func mkdir(name: String) throws {
