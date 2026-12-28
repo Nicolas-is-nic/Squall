@@ -264,7 +264,8 @@ struct MainWindowView: View {
                 SquallModal(title: L10n.t("tab.renameTitle"), width: 360,
                             onDismiss: { renameTabID = nil }) {
                     VStack(alignment: .leading, spacing: 14) {
-                        SquallTextField(placeholder: L10n.t("tab.renameHint"), text: $renameText)
+                        SquallTextField(placeholder: L10n.t("tab.renameHint"), text: $renameText,
+                                        focusOnAppear: true)
                         ModalButtonRow(
                             cancelTitle: L10n.t("common.cancel"),
                             onCancel: { renameTabID = nil },

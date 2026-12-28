@@ -99,6 +99,7 @@ struct SquallTextField: View {
     var secure = false
     /// 等宽字体（命令文本等场景）
     var mono = false
+    var focusOnAppear = false
 
     @State private var focused = false
     @FocusState private var keyFocused: Bool
@@ -136,6 +137,12 @@ struct SquallTextField: View {
         )
         .focused($keyFocused)
         .onChange(of: keyFocused) { focused = $0 }
+        .task {
+            guard focusOnAppear else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            keyFocused = true
+        }
     }
 }
 
