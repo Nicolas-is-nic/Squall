@@ -1,0 +1,8 @@
+{"file":".trellis/spec/core/index.md","reason":"共享核心与构建规则"}
+{"file":".trellis/spec/core/ffi-and-session.md","reason":"会话生命周期、关闭去重与显式关闭静默"}
+{"file":".trellis/spec/core/errors-and-events.md","reason":"沿用现有关闭原因、错误码及事件版本"}
+{"file":".trellis/spec/core/testing.md","reason":"使用进程内 SSH 服务验证事件和回收"}
+{"file":".trellis/spec/macos/index.md","reason":"macOS 版本同步与隔离检查"}
+{"file":".trellis/spec/windows/index.md","reason":"Windows 版本同步，按项目顶层规则仅核对源码"}
+{"file":".trellis/tasks/archive/2026-12/12-31-ssh-logout-reconnect/research/协议与服务端.md","reason":"EOF 与退出状态的协议约束和服务端路径"}
+{"file":".trellis/tasks/archive/2026-12/12-31-ssh-logout-reconnect/research/退出时序.md","reason":"两端 russh 事件处理与测试服务端的时序限制"}

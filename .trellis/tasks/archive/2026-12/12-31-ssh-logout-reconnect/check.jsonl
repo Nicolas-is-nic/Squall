@@ -1,0 +1,8 @@
+{"file":".trellis/spec/core/index.md","reason":"共享核心的质量检查"}
+{"file":".trellis/spec/core/testing.md","reason":"检查回环覆盖、终态次数、资源回收和测试隔离"}
+{"file":".trellis/spec/core/ffi-and-session.md","reason":"显式关闭和传输清理不可退化"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"确认跨端 reason 与 code 契约一致"}
+{"file":".trellis/spec/macos/c-abi-bridge.md","reason":"核查 macOS 断线分发与回调回收"}
+{"file":".trellis/spec/windows/react-ui.md","reason":"仅核查 Windows 重连条件与事件消费源码"}
+{"file":".trellis/tasks/archive/2026-12/12-31-ssh-logout-reconnect/research/协议与服务端.md","reason":"核对正常退出先后顺序和无退出码的边界"}
+{"file":".trellis/tasks/archive/2026-12/12-31-ssh-logout-reconnect/research/重连归因.md","reason":"区分看门狗与读泵路径，检查两端重连条件"}
