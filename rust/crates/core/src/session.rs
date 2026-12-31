@@ -141,6 +141,8 @@ pub struct Session {
     pump: Mutex<Option<std::thread::JoinHandle<()>>>,
     // SSH 传输
     pub(crate) ssh: Mutex<Option<SshTransport>>,
+    #[cfg(test)]
+    pub(crate) ssh_eof_received: tokio::sync::Notify,
     // SFTP 子系统（懒初始化；close 时取消全部任务）
     pub(crate) sftp: Mutex<Option<Arc<crate::sftp::SftpState>>>,
     // 隧道注册表（close 时取消全部隧道）
@@ -188,6 +190,8 @@ impl Session {
             close_emitted: std::sync::atomic::AtomicBool::new(false),
             pump: Mutex::new(None),
             ssh: Mutex::new(None),
+            #[cfg(test)]
+            ssh_eof_received: tokio::sync::Notify::new(),
             sftp: Mutex::new(None),
             tunnels: crate::tunnel::TunnelRegistry::new(),
             xfer: Mutex::new(crate::xfer::XferState::new()),
@@ -335,34 +339,50 @@ impl Session {
         // 读泵可能立即收到握手，首次回包须等写端登记完成。
         let mut transport = self.ssh.lock().unwrap();
         let pump = crate::ssh::runtime().spawn(async move {
-            // 远端退出码（收到即视为远端主动结束，reason=normal）
-            let mut last_exit: Option<u32> = None;
+            use russh::ChannelMsg;
+            use tokio::time::{Duration, Instant, sleep_until};
+
+            let mut last_exit = None;
+            let mut exit_deadline = None;
             loop {
-                match read_half.wait().await {
-                    Some(russh::ChannelMsg::Data { data }) => {
+                let message = if let Some(deadline) = exit_deadline {
+                    tokio::select! {
+                        biased;
+                        _ = sleep_until(deadline) => break,
+                        message = read_half.wait() => message,
+                    }
+                } else {
+                    read_half.wait().await
+                };
+                match message {
+                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
                         session.dispatch_bytes_async(&data).await;
                     }
-                    Some(russh::ChannelMsg::ExtendedData { data, .. }) => {
-                        session.dispatch_bytes_async(&data).await;
-                    }
-                    Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
-                        // 退出码只在远端主动结束时出现；记下来用于区分「正常登出」与「网络断开」
-                        // （Swift 侧据此决定是否自动重连：normal 不重连）
+                    Some(ChannelMsg::ExitStatus { exit_status }) => {
+                        // 退出码可能先于最后一段输出到达，等输出结束后再清理。
                         last_exit = Some(exit_status);
+                        if exit_deadline.is_some() {
+                            break;
+                        }
                     }
-                    Some(russh::ChannelMsg::ExitSignal { .. }) => {
-                        // 信号结束（被 kill 等）不记退出码，按异常断开处理
+                    Some(ChannelMsg::Eof) => {
+                        if last_exit.is_some() {
+                            break;
+                        }
+                        // EOF 只结束输出，退出码仍可随后到达。重复 EOF 不延长等待。
+                        exit_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(3));
+                        #[cfg(test)]
+                        session.ssh_eof_received.notify_one();
                     }
-                    Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => {
-                        let reason = if last_exit.is_some() { "normal" } else { "peer_closed" };
-                        session.flush_pending_suffix();
-                        session.mark_closed();
-                        session.emit_closed_once(reason, last_exit.unwrap_or(0), None);
-                        break;
-                    }
+                    Some(ChannelMsg::Close) | None => break,
                     _ => {}
                 }
             }
+            // 信号终止、断流或超时且没有退出码时，沿用异常断线策略。
+            let reason = if last_exit.is_some() { "normal" } else { "peer_closed" };
+            session.flush_pending_suffix();
+            session.mark_closed();
+            session.emit_closed_once(reason, last_exit.unwrap_or(0), None);
         });
         *transport = Some(SshTransport {
             write_half: Arc::new(write_half), handle: ping_handle, pump, watchdog: watchdog.abort_handle(),

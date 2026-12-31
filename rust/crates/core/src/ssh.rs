@@ -2635,8 +2635,20 @@ pub(crate) mod lifecycle_tests {
     // 与现有隧道测试相同的一次性测试密钥，无真实主机或用户凭据。
     const TEST_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACAaa6OP4UTLxDuh3wO+roQU2fkqADgYF7isaKs/u5fdoAAAAJAHAVD+BwFQ\n/gAAAAtzc2gtZWQyNTUxOQAAACAaa6OP4UTLxDuh3wO+roQU2fkqADgYF7isaKs/u5fdoA\nAAAECqMbEvX2M26CUN+7i1gso0hlLWtsFpmjCISuIeGm7vjBpro4/hRMvEO6HfA76uhBTZ\n+SoAOBgXuKxoqz+7l92gAAAAC3NxdWFsbC10ZXN0AQI=\n-----END OPENSSH PRIVATE KEY-----";
 
+    #[derive(Clone, Copy)]
+    enum ShellEnd {
+        KeepOpen,
+        StatusFirst,
+        EofFirst,
+        StatusThenData,
+        EofOnly,
+        StatusThenClose,
+        SignalThenClose,
+        CloseOnly,
+    }
+
     #[derive(Clone)]
-    struct PromptServer { finish_shell: bool }
+    struct PromptServer { shell_end: ShellEnd }
 
     impl russh::server::Server for PromptServer {
         type Handler = Self;
@@ -2670,16 +2682,58 @@ pub(crate) mod lifecycle_tests {
 
         async fn shell_request(&mut self, channel: russh::ChannelId, session: &mut russh::server::Session) -> Result<(), Self::Error> {
             let _ = session.channel_success(channel);
-            if self.finish_shell {
-                session.exit_status_request(channel, 7)?;
-                session.eof(channel)?;
-                session.close(channel)?;
+            match self.shell_end {
+                ShellEnd::KeepOpen => {}
+                ShellEnd::StatusFirst => {
+                    session.exit_status_request(channel, 7)?;
+                    session.eof(channel)?;
+                    session.close(channel)?;
+                }
+                ShellEnd::EofFirst => {
+                    // 无待发数据，避免库因输出缓冲而推迟 EOF。
+                    session.eof(channel)?;
+                    session.exit_status_request(channel, 7)?;
+                    session.close(channel)?;
+                }
+                ShellEnd::StatusThenData => {
+                    session.exit_status_request(channel, 7)?;
+                    session.data(channel, b"tail-output".to_vec())?;
+                    session.extended_data(channel, 1, b"tail-error".to_vec())?;
+                    session.eof(channel)?;
+                    session.close(channel)?;
+                }
+                ShellEnd::EofOnly => session.eof(channel)?,
+                ShellEnd::StatusThenClose => {
+                    session.exit_status_request(channel, 7)?;
+                    session.close(channel)?;
+                }
+                ShellEnd::SignalThenClose => {
+                    session.exit_signal_request(channel, russh::Sig::TERM, false, "", "")?;
+                    session.close(channel)?;
+                }
+                ShellEnd::CloseOnly => session.close(channel)?,
+            }
+            Ok(())
+        }
+
+        // 客户端确认读到 EOF 后，才通过仍开放的反向通道触发下一步。
+        async fn data(
+            &mut self, channel: russh::ChannelId, data: &[u8], session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            match data {
+                b"status" => session.exit_status_request(channel, 0)?,
+                b"eof" => session.eof(channel)?,
+                b"close" => session.close(channel)?,
+                b"disconnect" => session.disconnect(russh::Disconnect::ByApplication, "", "")?,
+                // 模拟服务端停止处理消息，覆盖探针的一轮发送和等待。
+                b"stall" => tokio::time::sleep(Duration::from_secs(3)).await,
+                _ => unreachable!(),
             }
             Ok(())
         }
     }
 
-    async fn prompt_server(finish_shell: bool) -> (u16, tokio::task::JoinHandle<()>) {
+    async fn prompt_server(shell_end: ShellEnd) -> (u16, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server_cfg = Arc::new(russh::server::Config {
@@ -2688,14 +2742,14 @@ pub(crate) mod lifecycle_tests {
             ..Default::default()
         });
         let server = runtime().spawn(async move {
-            let _ = PromptServer { finish_shell }.run_on_socket(server_cfg, &listener).await;
+            let _ = PromptServer { shell_end }.run_on_socket(server_cfg, &listener).await;
         });
         (port, server)
     }
 
     #[tokio::test]
     async fn 关闭早于最终挂接时晚成功不重新装入传输() {
-        let (port, server) = prompt_server(false).await;
+        let (port, server) = prompt_server(ShellEnd::KeepOpen).await;
         let mut cfg = config(port);
         cfg.ssh_ready_timeout = 500;
         let session = Session::new_shell_state(80, 24);
@@ -2720,32 +2774,135 @@ pub(crate) mod lifecycle_tests {
         server.abort();
     }
 
-    #[tokio::test]
-    async fn 远端正常退出只发一次退出码并回收传输() {
-        let (port, server) = prompt_server(true).await;
+    async fn start_shell(shell_end: ShellEnd, probe: bool) -> (Arc<Session>, tokio::task::JoinHandle<()>) {
+        let (port, server) = prompt_server(shell_end).await;
         let mut cfg = config(port);
-        cfg.ssh_ready_timeout = 500;
+        cfg.ssh_ready_timeout = 1000;
+        if probe {
+            // 禁用库自身的断线阈值，只让应用探针在一次无应答后判死。
+            cfg.keepalive_interval_ms = 1000;
+            cfg.keepalive_count_max = 0;
+        }
         let session = Session::new_ssh(&cfg, cfg.ssh.clone().unwrap());
         wait_for(&session, || has_event(&session, "host_key_prompt")).await;
         session.confirm_host_key(true, false).unwrap();
         wait_for(&session, || has_event(&session, "auth_prompt")).await;
         session.answer_interactive(vec!["123456".into()]).unwrap();
+        if matches!(shell_end, ShellEnd::EofOnly) {
+            tokio::time::timeout(Duration::from_secs(2), session.ssh_eof_received.notified()).await.unwrap();
+            assert!(!session.is_closed());
+            assert!(!has_event(&session, "session_closed"));
+        }
+        (session, server)
+    }
+
+    async fn check_shell_end(shell_end: ShellEnd, reason: &str, code: u32, expected_data: &[u8]) {
+        let (session, server) = start_shell(shell_end, false).await;
+        check_closed(session, server, reason, code, expected_data).await;
+    }
+
+    async fn check_closed(
+        session: Arc<Session>, server: tokio::task::JoinHandle<()>,
+        reason: &str, code: u32, expected_data: &[u8],
+    ) {
         wait_for(&session, || has_event(&session, "session_closed")).await;
-        assert!(session.is_closed());
-        assert!(!session.ssh_ready());
-        let events: Vec<serde_json::Value> = session.test_pending_events().iter().map(|e| serde_json::from_str(e).unwrap()).filter(|e: &serde_json::Value| e["type"] == "session_closed").collect();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0]["payload"]["reason"], "normal");
-        assert_eq!(events[0]["payload"]["code"], 7);
+        let closed = session.is_closed();
+        let ready = session.ssh_ready();
+        let events: Vec<serde_json::Value> = session.test_pending_events().iter()
+            .map(|event| serde_json::from_str(event).unwrap())
+            .filter(|event: &serde_json::Value| event["type"] == "session_closed")
+            .collect();
+        extern "C" fn collect(user: *mut std::ffi::c_void, bytes: *const u8, len: usize) {
+            // 安全：捕获器存活到关闭返回，数据仅在回调期间复制。
+            let output = unsafe { &*(user as *const std::sync::Mutex<Vec<u8>>) };
+            // 安全：字节指针与长度由核心在当前回调期间保证有效。
+            let data = unsafe { std::slice::from_raw_parts(bytes, len) };
+            output.lock().unwrap().extend_from_slice(data);
+        }
+        let output = std::sync::Mutex::new(Vec::<u8>::new());
+        // 自然关闭后补投缓冲，核对尾部数据仍可供晚注册的宿主读取。
+        session.set_data_cb(collect, std::ptr::from_ref(&output).cast_mut().cast());
+        // 先释放资源再断言，旧实现失败时也不遗留连接或回调上下文。
         session.close();
         session.close();
         wait_for(&session, || Arc::strong_count(&session) == 1).await;
         server.abort();
+        assert!(closed);
+        assert!(!ready);
+        assert_eq!(events.len(), 1, "关闭事件：{events:?}");
+        assert_eq!(events[0]["payload"]["reason"], reason, "关闭事件：{events:?}");
+        assert_eq!(events[0]["payload"]["code"], code);
+        assert_eq!(*output.lock().unwrap(), expected_data);
+    }
+
+    #[tokio::test]
+    async fn 远端正常退出只发一次退出码并回收传输() {
+        check_shell_end(ShellEnd::StatusFirst, "normal", 7, b"").await;
+    }
+
+    #[tokio::test]
+    async fn 先收到eof再收到退出码仍按正常退出处理() {
+        check_shell_end(ShellEnd::EofFirst, "normal", 7, b"").await;
+    }
+
+    #[tokio::test]
+    async fn 退出状态后的普通与扩展尾部数据完整保留() {
+        check_shell_end(ShellEnd::StatusThenData, "normal", 7, b"tail-outputtail-error").await;
+    }
+
+    #[tokio::test]
+    async fn 收到eof后分批返回退出状态或断开均立即收尾() {
+        for (command, reason) in [
+            ("status", "normal"), ("close", "peer_closed"), ("disconnect", "peer_closed"),
+        ] {
+            let (session, server) = start_shell(ShellEnd::EofOnly, false).await;
+            session.write_async(command.as_bytes()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(2), check_closed(session, server, reason, 0, b""))
+                .await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn 重复eof不延长首次等待的三秒期限() {
+        let (session, server) = start_shell(ShellEnd::EofOnly, false).await;
+        let start = tokio::time::Instant::now();
+        // 在期限中点再次发送 EOF，若重置计时则需等待约四秒半。
+        tokio::time::sleep_until(start + Duration::from_millis(1500)).await;
+        session.write_async(b"eof").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), session.ssh_eof_received.notified()).await.unwrap();
+        tokio::time::timeout_at(start + Duration::from_secs(4), check_closed(session, server, "peer_closed", 0, b""))
+            .await.unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(2900));
+    }
+
+    #[tokio::test]
+    async fn 等待退出码时显式关闭立即释放且无迟到事件() {
+        let (session, server) = start_shell(ShellEnd::EofOnly, false).await;
+        session.close();
+        assert!(!session.ssh_ready());
+        tokio::time::timeout(Duration::from_secs(1), wait_for(&session, || Arc::strong_count(&session) == 1))
+            .await.unwrap();
+        assert!(session.test_pending_events().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn 等待退出码时保活先判死只发一次探针错误() {
+        let (session, server) = start_shell(ShellEnd::EofOnly, true).await;
+        session.write_async(b"stall").await.unwrap();
+        check_closed(session, server, "peer_closed", codes::PEER_CLOSED as u32, b"").await;
+    }
+
+    #[tokio::test]
+    async fn 无eof直接关闭时只有退出码能判定正常登出() {
+        check_shell_end(ShellEnd::StatusThenClose, "normal", 7, b"").await;
+        check_shell_end(ShellEnd::SignalThenClose, "peer_closed", 0, b"").await;
+        check_shell_end(ShellEnd::CloseOnly, "peer_closed", 0, b"").await;
     }
 
     #[tokio::test]
     async fn 主机保存失败反馈错误且本次仍接受() {
-        let (port, server) = prompt_server(false).await;
+        let (port, server) = prompt_server(ShellEnd::KeepOpen).await;
         let mut cfg = config(port);
         cfg.ssh_ready_timeout = 1000;
         let mut ssh = cfg.ssh.clone().unwrap();
@@ -2761,7 +2918,7 @@ pub(crate) mod lifecycle_tests {
 
     #[tokio::test]
     async fn 主机保存按提示所属跳板写入并在下次识别() {
-        let (port, server) = prompt_server(false).await;
+        let (port, server) = prompt_server(ShellEnd::KeepOpen).await;
         let cfg = config(port);
         let mut ssh = cfg.ssh.clone().unwrap();
         let destination = ssh.known_hosts_path.clone().unwrap();
@@ -2829,7 +2986,7 @@ pub(crate) mod lifecycle_tests {
 
     #[tokio::test]
     async fn 主机提示和交互提示可等待拒绝取消关闭并重建连接() {
-        let (port, server) = prompt_server(false).await;
+        let (port, server) = prompt_server(ShellEnd::KeepOpen).await;
         for mode in 0..5 {
             let mut cfg = config(port);
             cfg.ssh_ready_timeout = 500;

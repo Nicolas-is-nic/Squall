@@ -40,6 +40,19 @@
 | 回调未注册期间数据进 `BoundedBuffer`、事件进 `pending_events`，注册后先事件后数据补投 | `rust/crates/core/src/session.rs` 的 `set_data_cb`、`set_event_cb`、`rust/crates/core/src/ringbuf.rs` |
 | 回调内不调用 `sc_*`、不阻塞；传入指针仅回调期间有效 | `rust/crates/core/include/squall_core.h` 文件头 |
 
+## SSH 登录终端的远端退出
+
+`Session::attach_ssh` 的读泵要分别处理 `ChannelMsg::Eof` 和 `ExitStatus`。EOF 只表示远端输出结束，服务端仍可报告退出码。两端根据 `session_closed.payload.reason` 和 `code` 决定是否重连，不能根据命令文本或退出码是否为零判断登出。
+
+| 消息顺序 | 读泵行为和终态 |
+| --- | --- |
+| 先收到 `ExitStatus` | 记录原始退出码，继续分发末尾数据。收到 EOF、Close 或流结束时发 `normal` 和原退出码 |
+| 先收到 EOF | 自首次 EOF 起最多等 3 秒，重复 EOF 不延长。收到退出码立即发 `normal`，不再等 Close |
+| 缺少退出码 | Close、流结束或等待到期时发 `peer_closed` 和 0。`ExitSignal` 不产生退出码 |
+| 等待期间显式关闭或保活先判死 | 显式关闭中止读泵且不补发事件。探针先判死仍为 `peer_closed` 和 3003 |
+
+读泵自然结束时先交还未匹配的尾部字节，再经 `mark_closed` 和 `emit_closed_once` 清理并通知。`ssh::lifecycle_tests` 使用回环 SSH 服务检查两种顺序、分批消息、尾部输出、重复 EOF、主动关闭与保活竞争。只测先发退出码会漏掉 EOF 先到时的误重连。
+
 ## 本地 PTY 关闭顺序
 
 `Session::new_local` 为 `run_pump` 克隆独立读端。`mark_closed` 持有 `cleanup` 锁等待子进程退出。持续输出时，读泵如果停止读取却仍持有主端副本等锁，子进程可能无法退出。读泵结束读取时必须显式 `drop(reader)`，不能等函数返回再析构。

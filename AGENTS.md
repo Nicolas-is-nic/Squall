@@ -68,6 +68,8 @@
 20. **传输浮窗清单卡（两端一致）**：表头计数 + 最多 3 行 + 排队汇总行；完成/失败停留 4 秒后清扫，主动取消（4004）不停留直接移除；暂停保留 `taskId` 直到 4004 回执（期间「继续」置灰防续传双写），`pause()` 额外起 1s 兜底泵；30s 未回执只把文案切成「停止中（网络阻塞）」，不得强清 `taskId`（上传按内存 offset 追加写，会远端重复字节）；Windows `TransferFloat` 的 `items` 必须传 `visibleItems`。
 21. **分屏几何单一来源**：窗格与分隔条矩形只由 `SplitLayoutMath`（`panes`/`divisions`）推导，真实布局、收缩标记、预设缩略图共用同一算法；分隔栏拖动用 `.global` 坐标 + 绝对位置换算，命中区固定、只移动指示线；拖动期间不写布局树、不触发 SIGWINCH。
 22. **断线重连与检测**：建连配置存窗格级 `PaneSlot.reconnectConfig`，`init` 必须真正赋值；重连成功只能由 `session_opened` 确认，禁止以 `start()` 返回当成功；每次失败尝试先 `close()` 旧会话；`reason=normal`（远端 ExitStatus）与认证失败 2001 都不重连；keepalive 默认 10s×3，两端设置页默认值必须一致；探针 2 次无应答发 `session_unstable`、达上限判死；重连覆盖层挂窗格容器层（键=槽位 id）并并入 `overlayHitTestGate`。
+    - **SSH 主动登出**由 `Session::attach_ssh` 根据通道消息判定。若 EOF 先于 `ExitStatus` 到达，从首次 EOF 起最多等 3 秒，重复 EOF 不延期。退出码先到时继续接收末尾输出。两者齐备即按 `normal` 结束，保留原退出码（含非零值）。通道关闭、消息流结束或超时时仍无退出码，沿用 `peer_closed/0`。显式关闭和保活判死无需等满 3 秒。
+    - 不解析 `logout`、`exit` 等输入来判断登出。改动读泵时运行 `ssh::lifecycle_tests`，覆盖两种消息顺序、缺失退出码和关闭竞争，详见 `.trellis/spec/core/ffi-and-session.md`。
 23. **外部编辑器**：远端文件下载到 `~/Library/Application Support/Squall/editor-staging/<sessionId>/<完整远端路径对应隔离目录>/<安全文件名>`；回传用独立快照，上传或暂停期间禁止放弃草稿；基线用下载前那次 `stat` 的 `(size, mtime)`，不得用文件列表值；`TransferQueue.enqueue` 的 `onFinish` 必须在 `finish`/`cancel`/`cancelQueued`/`dropSession` 四条路径都回调（暂停 4004 不算完成）；回传前再 `stat` 比对，不一致走「覆盖/另存副本/放弃」；放弃修改用 `NSWorkspace.recycle`，禁止手拼 `~/.Trash`；单文件上限 20MB；启动清空 staging 根、会话结束删该会话目录；冲突续体在会话结束前必须 resume。
 24. **Windows 同步防坑（基础）**：a) 核心主动 `close_session` 不发 `session_closed`（SSH 分支 `pump.abort()`），依赖该事件的清理必须双挂点：App 级 `session_closed` 监听 + `TerminalPane` 卸载清理；b) Tauri 同步命令在主线程执行，长命令（进程 spawn、PowerShell）必须 `async fn` + `spawn_blocking`；c) 暂存路径镜像用百分号转义（`ExternalEdit.ts` 的 `encodeSegment`，`%` 亦转义 + 截断附哈希），简单替换 `_` 会让 `a:b` 与 `a_b` 撞暂存；d) 冲突弹窗续体存模块级注册表，`SftpPanel` 卸载不得 resolve，只有会话结束按「中止」收尾；e) 重连状态机在 `TerminalPane` 组件内，沿窗格 `clientKey` 路由；Windows 图标从 Mac `app/Assets/AppIcon.icns` 提取生成，不用 Tauri 默认图标。
 25. **Mac 快速命令侧栏与 RECENT 回填**
@@ -101,7 +103,7 @@
 - 大改文件优先整文件重写，批量改写后必须 grep 复验。Windows 端遵循上文的 GitHub Actions 构建规则。
 - GUI 调试：AX/System Events 对 Squall 失灵；用「NSLog + `log show --process Squall` + 用户复现」，定位后删诊断日志。
 - 删除文件用 `trash`；临时文件放 `agent_scripts/tmp/`。
-- SwiftTerm 锁定 `v1.20.0`（上游 main 需 tools 6.2，本机 Xcode 16.2 只有 6.0），勿换 `vendor/SwiftTerm/`。
+- SwiftTerm 锁定 `v1.20.0`，勿换 `vendor/SwiftTerm/`。若默认构建因缺少 Metal Toolchain 在 `Shaders.metal` 处失败，依赖已就绪时可给 `swift build` 或 `swift test` 加 `--build-system native --disable-automatic-resolution`。安装仍走 `./scripts/build-app.sh`，该脚本默认不带这两个参数。
 - 导出解密核对：`agent_scripts/decrypt_export.py`；CommonCrypto 的 PBKDF2 与标准/openssl 不一致，勿用于密钥推导。
 - 打包口径：macOS 用 `./scripts/build-app.sh`（装 `/Applications`）；分发用 `./scripts/build-dmg.sh`（仅 Apple Silicon，签名未公证，接收方首次需右键→打开）；Windows 仅由 GitHub Actions 构建和打包。两端 bundle id 同为 `com.yangming.squall`。
 - Windows 分发：NSIS 包未做代码签名，Chrome 会按 Safe Browsing 拦截未签名 exe；放行用 `chrome://downloads` 保留、换 Edge 或命令行下载。CI 成本：`windows-arm64.yml` 仅手动与 tag 触发，额度 $12/月。
